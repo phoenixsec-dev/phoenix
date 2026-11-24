@@ -62,8 +62,8 @@ type Options struct {
 	// the store lock at create/approve and outside it at Match. nil = always.
 	// It must not call back into the Store.
 	AgentExists func(name string) bool
-	// Always adds and removes the standing access an "always" answer gives.
-	// nil = "always" is refused.
+	// Always puts what an answer adds on the agent's record: the standing
+	// access of an "always", and a key a request brings. nil = both are refused.
 	Always AlwaysRules
 	Logf   func(format string, args ...any) // nil = log.Printf
 
@@ -498,12 +498,15 @@ type CreateInput struct {
 	CredentialFP string // BearerFingerprint(hash) of the agent's token
 	Labels       Labels // the agent's
 	IssueFP      string // which issue of that token; tells A from A given out again after B
+	SealKey      string // public key to register with a yes; "" = none, or the agent has it already
 }
 
 // Create files a new pending request. It returns created=true for a new
 // request, or the existing request with created=false when the agent already
-// has an identical pending one (same sorted paths and action). Limits,
-// cooldown and dedup are all checked under the store lock.
+// has an identical pending one (same sorted paths and action). While a request
+// that brings a key is waiting, the same token asking with a different key is
+// refused and noted on it (SEAL_KEY_CONFLICT). Limits, cooldown and dedup are
+// all checked under the store lock.
 func (s *Store) Create(in CreateInput) (Request, bool, error) {
 	if in.Agent == "" {
 		return Request{}, false, newErr(CodeInvalidRequest, "agent is required")
@@ -550,7 +553,8 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 	now := s.now()
 	cur := s.snapshot()
 
-	var agentPending, allPending, recent, stale []*Request
+	var same *Request
+	var agentPending, allPending, recent, stale, otherKey []*Request
 	var cooldownUntil time.Time
 	for _, r := range cur.Requests {
 		pending := r.Status == StatusPending && now.Before(r.ExpiresAt)
@@ -567,8 +571,11 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 			continue
 		}
 		if pending {
+			if r.SealKey != "" && in.SealKey != "" && r.SealKey != in.SealKey {
+				otherKey = append(otherKey, r)
+			}
 			if r.Action == in.Action && slices.Equal(r.Paths, paths) {
-				return r.clone(now), false, nil // identical pending request
+				same = r
 			}
 			agentPending = append(agentPending, r)
 		}
@@ -580,6 +587,14 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 				cooldownUntil = until
 			}
 		}
+	}
+	if len(otherKey) > 0 {
+		s.noteOtherKey(otherKey, in)
+		return Request{}, false, newErr(CodeSealKeyConflict, "a request from this agent is already waiting with a different key, so this one was refused "+
+			"and the human is told. If two copies of this agent share a token, they must use the same key file")
+	}
+	if same != nil {
+		return same.clone(now), false, nil // identical pending request
 	}
 	if !cooldownUntil.IsZero() {
 		return Request{}, false, &Error{Code: CodeRequestCooldown, RetryAfter: cooldownUntil.Sub(now),
@@ -607,7 +622,7 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 	r := &Request{
 		ID: newID("req_"), Agent: in.Agent, Paths: paths, Action: in.Action, Reason: reason,
 		RequestedTTL: ttl, SourceIP: in.SourceIP, AuthMethod: in.AuthMethod, CredentialFP: in.CredentialFP, IssueFP: in.IssueFP,
-		Status: StatusPending, CreatedAt: now, ExpiresAt: now.Add(s.opts.RequestTTL),
+		Status: StatusPending, CreatedAt: now, ExpiresAt: now.Add(s.opts.RequestTTL), SealKey: in.SealKey,
 	}
 	next := cur.clone()
 	next.Requests[r.ID] = r
@@ -623,10 +638,34 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 	ev := s.newEvent(EventRequestCreated, PhaseCommitted, r.Agent, r.Agent, r.SourceIP).by(in.Labels)
 	ev.RequestID, ev.Paths, ev.Action = r.ID, paths, r.Action
 	ev.Detail = map[string]string{"requested_ttl": ttl.String(), "auth_method": r.AuthMethod}
+	if r.SealKey != "" {
+		ev.Detail["seal_public_key"] = r.SealKey
+	}
 	if err := s.commit(next, opCreate, ev); err != nil {
 		return Request{}, false, err
 	}
 	return r.clone(now), true, nil
+}
+
+// noteOtherKey marks the waiting requests that in's key differs from, once each,
+// so the human sees it. The refusal stands whether or not that could be saved.
+// Caller holds s.mu.
+func (s *Store) noteOtherKey(waiting []*Request, in CreateInput) {
+	for _, r := range waiting {
+		if !r.OtherKeyAt.IsZero() {
+			continue
+		}
+		nr := *r
+		nr.OtherKeyAt, nr.OtherKeyIP = s.now(), in.SourceIP
+		next := s.snapshot().clone()
+		next.Requests[r.ID] = &nr
+		ev := s.newEvent(EventOtherKeyRefused, PhaseCommitted, r.Agent, r.Agent, in.SourceIP).by(in.Labels)
+		ev.RequestID, ev.Paths, ev.Action = r.ID, r.Paths, r.Action
+		ev.Detail = map[string]string{"seal_public_key": in.SealKey}
+		if err := s.commit(next, opOtherKey, ev); err != nil {
+			s.logf("WARNING: grant store: noting a refused key on request %s: %v", r.ID, err)
+		}
+	}
 }
 
 func overlaps(a, b []string) bool {
@@ -738,7 +777,15 @@ func (s *Store) Approve(in ApproveInput) (Request, Grant, error) {
 	if g.MaxUses > 0 {
 		ev.Detail["max_uses"] = fmt.Sprint(g.MaxUses)
 	}
-	if err := s.commit(next, opApprove, ev); err != nil {
+	if nr.SealKey != "" {
+		if s.opts.Always == nil {
+			return Request{}, Grant{}, newErr(CodeInvalidRequest, "this request brings a key and keys cannot be registered here")
+		}
+		err = s.commitStaged(next, &nr, ev, nil)
+	} else {
+		err = s.commit(next, opApprove, ev)
+	}
+	if err != nil {
 		return Request{}, Grant{}, err
 	}
 	return nr.clone(now), s.grantView(g), nil

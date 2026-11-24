@@ -22,6 +22,7 @@ const (
 	opCreate      = "access_request.create"
 	opApprove     = "access_request.approve"
 	opDeny        = "access_request.deny"
+	opOtherKey    = "access_request.other_key"
 	opRevoke      = "grant.revoke"
 	opDeleteAgent = "grant.agent_delete"
 
@@ -29,6 +30,7 @@ const (
 	EventRequestApproved = "access_request.approved"
 	EventRequestDenied   = "access_request.denied"
 	EventRequestExpired  = "access_request.expired"
+	EventOtherKeyRefused = "access_request.other_key_refused"
 	EventGrantRevoked    = "grant.revoked"
 	EventGrantExpired    = "grant.expired"
 	EventGrantUsedUp     = "grant.used_up"

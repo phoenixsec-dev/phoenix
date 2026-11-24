@@ -111,6 +111,13 @@ type Request struct {
 	// the agent may read now; this only records the answer.
 	Always       bool     `json:"always,omitempty"`
 	GrantedPaths []string `json:"granted_paths,omitempty"`
+	// SealKey is the public key this request brings, for an agent that had
+	// none. A yes registers it. It never changes once the request is made.
+	SealKey string `json:"seal_key,omitempty"`
+	// The first time the same token asked with a different key while this was
+	// waiting. That was refused, and the human is told.
+	OtherKeyAt time.Time `json:"other_key_at,omitzero"`
+	OtherKeyIP string    `json:"other_key_ip,omitempty"`
 }
 
 // Grant is an approved permission limited by time, and by uses when MaxUses is
@@ -227,6 +234,9 @@ type Approval struct {
 	TTL    time.Duration // 0 = the requested time
 	Uses   int64         // uses allowed per path; 0 = any number until the time ends
 	Always bool          // standing read access instead of a grant; TTL and Uses do not apply
+	// SealKey is the new key the human was shown; it must be the one the
+	// request brings ("" when it brings none).
+	SealKey string
 }
 
 // Code is a stable error code. internal/api maps each to an HTTP status and
@@ -254,6 +264,8 @@ const (
 	CodeCredentialChanged  Code = "CREDENTIAL_CHANGED"      // 409: the agent's token is not the one that asked
 	CodeAlwaysNotAllowed   Code = "ALWAYS_NOT_ALLOWED"      // 400: this kind of request has no "always"
 	CodeACLWriteFailed     Code = "ACL_WRITE_FAILED"        // 500: the agent's access list could not be saved
+	CodeSealKeyExists      Code = "SEAL_KEY_EXISTS"         // 409: the agent has another seal key; only an admin replaces it
+	CodeSealKeyConflict    Code = "SEAL_KEY_CONFLICT"       // 409: the same token has a request waiting that brings another key
 	// Why Spend refused a use. They end up as denial reasons, not HTTP codes.
 	CodeGrantUsedUp Code = "GRANT_USED_UP"
 	CodeGrantEnded  Code = "GRANT_ENDED"
@@ -313,6 +325,8 @@ var (
 	ErrCredentialChanged  = &Error{Code: CodeCredentialChanged}
 	ErrAlwaysNotAllowed   = &Error{Code: CodeAlwaysNotAllowed}
 	ErrACLWriteFailed     = &Error{Code: CodeACLWriteFailed}
+	ErrSealKeyExists      = &Error{Code: CodeSealKeyExists}
+	ErrSealKeyConflict    = &Error{Code: CodeSealKeyConflict}
 )
 
 // CodeOf returns the Code of a grant error, or "" for nil / foreign errors.
