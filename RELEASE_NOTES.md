@@ -60,6 +60,13 @@ first saved in `<key>.new`, readable by the key's owner only, and removed at the
 end. After an interruption the server uses that and logs a warning; running
 `--reissue-cert` again repairs the files.
 
+### Fixed: a revoked session looked merely invalid after `rotate-master`
+
+Rotating the master key changes the key that signs sessions, so after the next
+restart every old token got `SESSION_INVALID`, which clients answer by minting a
+new session. A revoked one now keeps getting `SESSION_REVOKED` ("ask a human").
+The same goes for every restart with the 1Password backend.
+
 ## v0.25.0 (2026-11-24)
 
 In short: find and use secrets from a phone, answer agents' requests on one live

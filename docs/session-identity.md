@@ -301,7 +301,8 @@ Sessions survive a server restart:
 
 Sessions still end when the signing key changes: after `phoenix rotate-master`
 (at the next restart) and at every restart with the 1Password backend, which
-has no master key (the server logs a warning at start).
+has no master key (the server logs a warning at start). A revoked session's token
+keeps getting `SESSION_REVOKED` then too.
 
 The CLI and `phoenix mcp-server` recover from that on their own. When a role
 session gets `SESSION_INVALID` or `SESSION_EXPIRED`, they drop it from
