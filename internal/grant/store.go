@@ -685,12 +685,16 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 // different key. The registered key may still ask for other things meanwhile; a
 // key that is not the registered one conflicts with everything waiting.
 func keyConflict(r *Request, in CreateInput, paths []string) bool {
+	offered := r.OfferedKey
+	if offered == "" {
+		offered = r.SealKey
+	}
 	switch {
-	case in.SealKey == "" || in.SealKey == r.OfferedKey:
+	case in.SealKey == "" || in.SealKey == offered:
 		return false
 	case in.KeyRefused:
 		return true
-	case r.OfferedKey == "":
+	case offered == "":
 		return false
 	}
 	return !in.KeyRegistered || (r.Action == in.Action && slices.Equal(r.Paths, paths))
@@ -705,7 +709,7 @@ type otherKeyNote struct {
 }
 
 // NoteOtherKey marks the agent's waiting requests that in conflicts with, for a
-// request that may be refused before it reaches Create.
+// request that was refused for another reason. Create does it for its own.
 func (s *Store) NoteOtherKey(in CreateInput) {
 	paths, err := NormalizePaths(in.Paths)
 	if err != nil {

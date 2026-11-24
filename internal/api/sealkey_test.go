@@ -244,28 +244,66 @@ func TestSessionIsNotToldTheKey(t *testing.T) {
 
 // A different key is shown also when the request is refused for another reason.
 func TestOtherKeyOnAnEarlyRefusal(t *testing.T) {
-	for name, setup := range map[string]func(*grantEnv) string{
+	plain := func(path string) string { return askBody(otherKey(), path) }
+	for name, body := range map[string]func(*grantEnv) string{
 		CodeAlreadyAllowed: func(e *grantEnv) string {
 			if err := e.srv.acl.UpdateAgent("fresh", freshTok, []acl.Permission{{Path: "dev/**", Actions: []acl.Action{acl.ActionReadValue}}}); err != nil {
 				t.Fatal(err)
 			}
-			return "dev/db"
+			return plain("dev/db")
 		},
 		CodeNotRequestable: func(e *grantEnv) string {
 			e.set(func(c *config.AccessRequestsSettings) { c.DenyPaths = []string{"phoenix/**"} })
-			return "phoenix/x"
+			return plain("phoenix/x")
 		},
+		"bad ttl":   func(*grantEnv) string { return strings.Replace(plain("infra/x"), `"30m"`, `"soon"`, 1) },
+		"no reason": func(*grantEnv) string { return strings.Replace(plain("infra/x"), `"first use"`, `""`, 1) },
 	} {
 		e := newKeyEnv(t)
-		path := setup(e)
+		send := body(e)
 		id := e.ask(t, e.sealPub, "infra/other")
-		w := e.do("POST", "/v1/access-requests", freshTok, askBody(otherKey(), path))
-		if m := jsonBody(t, w); m["code"] != name {
+		if m := jsonBody(t, e.do("POST", "/v1/access-requests", freshTok, send)); m["code"] != name && m["code"] != CodeInvalidRequest {
 			t.Errorf("%s: got %v", name, m["code"])
 		}
 		if v := expect(t, e.do("GET", "/v1/access-requests/"+id, approverTok, ""), http.StatusOK, ""); v["other_key_refused_at"] == nil {
 			t.Errorf("%s: not shown", name)
 		}
+	}
+}
+
+// expireOnNote lets the waiting requests expire the moment a refused key is
+// noted, which is when an answer could come in between too.
+type expireOnNote struct {
+	grant.AuditSink
+	e     *grantEnv
+	noted bool
+}
+
+func (x *expireOnNote) Append(ev grant.Event) error {
+	if ev.Name == grant.EventOtherKeyRefused && !x.noted {
+		x.noted = true
+		x.e.clock.Advance(time.Hour)
+	}
+	return x.AuditSink.Append(ev)
+}
+
+// A request is refused or accepted, and the record says which: an accepted one
+// is never noted as refused, even when what it conflicted with ended meanwhile.
+func TestAcceptedKeyIsNotRecordedAsRefused(t *testing.T) {
+	sink := &expireOnNote{}
+	var rules lateRules
+	e := newGrantEnv(t, func(o *grant.Options) {
+		o.Always = &rules
+		sink.AuditSink, o.Audit = o.Audit, sink
+	})
+	sink.e, rules.AlwaysRules = e, NewAlwaysRules(e.srv.acl)
+	if err := e.srv.acl.AddAgent("fresh", freshTok, nil); err != nil {
+		t.Fatal(err)
+	}
+	e.ask(t, otherKey(), "infra/other")
+	w := e.do("POST", "/v1/access-requests", freshTok, askBody(otherKey(), "infra/b2/app-key"))
+	if !sink.noted || w.Code != http.StatusConflict {
+		t.Fatalf("noted as refused: %v, answered %d", sink.noted, w.Code)
 	}
 }
 
@@ -282,12 +320,12 @@ func TestWeakKeyInTheHeader(t *testing.T) {
 	hdr := "X-Phoenix-Seal-Key: " + strings.Repeat("A", 43) + "="
 	for _, tok := range []string{courierTok, e.mintSession(t, "")} {
 		for _, path := range []string{"/v1/metadata/dev/", "/v1/metadata/dev/db", "/v1/secrets/dev/"} {
-			if w := e.do("GET", path, tok, "", hdr); w.Code != http.StatusBadRequest {
-				t.Errorf("GET %s: %d", path, w.Code)
+			if w := e.do("GET", path, tok, "", hdr); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "protect nothing") {
+				t.Errorf("GET %s: %d %s", path, w.Code, failBody(w.Body.String()))
 			}
 		}
-		if w := e.do("POST", "/v1/resolve?dry_run=true", tok, `{"refs":["phoenix://dev/db"]}`, hdr); w.Code != http.StatusBadRequest {
-			t.Errorf("dry run: %d", w.Code)
+		if w := e.do("POST", "/v1/resolve?dry_run=true", tok, `{"refs":["phoenix://dev/db"]}`, hdr); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "protect nothing") {
+			t.Errorf("dry run: %d %s", w.Code, failBody(w.Body.String()))
 		}
 	}
 }

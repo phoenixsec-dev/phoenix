@@ -3,6 +3,8 @@ package grant
 import (
 	"errors"
 	"fmt"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -264,5 +266,35 @@ func TestKeyReplacesAKeylessRequest(t *testing.T) {
 	e.reopen()
 	if n := len(e.s.ListRequests("courier", StatusPending)); n != 1 {
 		t.Fatalf("%d pending", n)
+	}
+}
+
+// A record that names the key it brings but not the key it sent is compared by
+// the one it brings.
+func TestOtherKeyOnARecordWithoutOfferedKey(t *testing.T) {
+	for _, path := range []string{"infra/a", "infra/b"} {
+		e, _ := alwaysEnv(t)
+		r := e.createWithKey(t, "key-1", "infra/a")
+		raw, err := os.ReadFile(e.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = regexp.MustCompile(`\s*"offered_key": "key-1",?`).ReplaceAll(raw, nil)
+		raw = regexp.MustCompile(`,(\s*})`).ReplaceAll(raw, []byte("$1"))
+		if err := os.WriteFile(e.path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		e.reopen()
+		if got, _ := e.s.GetRequest(r.ID); got.OfferedKey != "" || got.SealKey != "key-1" {
+			t.Fatal("the record is not as it should be")
+		}
+		other := bearerIn("courier", path)
+		other.SealKey = "key-2"
+		e.s.NoteOtherKey(other)
+		if got, _ := e.s.GetRequest(r.ID); got.OtherKeyAt.IsZero() {
+			t.Errorf("%s: not noted", path)
+		}
+		_, _, err = e.s.Create(other)
+		wantCode(t, err, CodeSealKeyConflict)
 	}
 }

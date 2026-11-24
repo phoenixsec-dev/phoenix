@@ -681,7 +681,16 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 	if body.Action == "" {
 		body.Action = grant.ActionReadValue
 	}
+	// Whatever refuses a request, a different key in it is shown on the ones
+	// that wait. Only then: an accepted one was not refused.
+	var in grant.CreateInput
+	noteKey := func() {
+		if in.SealKey != "" {
+			s.grants.NoteOtherKey(in)
+		}
+	}
 	reject := func(code, detail string, status int) {
+		noteKey()
 		s.auditRequestRejected(r, info, "access_request.create", body.Paths, ip, code)
 		writeAccessError(w, code, detail, status)
 	}
@@ -715,7 +724,7 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 		return // looked up by name, which may be another's now
 	}
 	c := s.grantCaller(info, ip)
-	in := grant.CreateInput{
+	in = grant.CreateInput{
 		Labels: grantLabels(info.Caller),
 		Agent:  info.Agent, Paths: paths, Action: body.Action, Reason: body.Reason,
 		SourceIP: ip, AuthMethod: c.AuthMethod, CredentialFP: c.CredentialFP, IssueFP: c.IssueFP,
@@ -723,9 +732,6 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 		Current: func() bool { return s.sessionCredentialCurrent(info.Agent, info.SessionFP) },
 	}
 	in.KeyRefused = key != "" && registered != "" && key != registered
-	if key != "" {
-		s.grants.NoteOtherKey(in) // whatever else refuses it below
-	}
 	if in.KeyRefused {
 		reject(CodeSealKeyExists, sealKeyExistsDetail, http.StatusConflict)
 		return
@@ -762,6 +768,7 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 	}
 	ttl, ok := parseTTL(w, body.TTL)
 	if !ok {
+		noteKey()
 		return
 	}
 	if s.writeLoginEnded(w, r, info) {
@@ -770,6 +777,7 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 	in.TTL = ttl
 	rq, created, err := s.grants.Create(in)
 	if err != nil {
+		noteKey()
 		s.auditRequestRejected(r, info, "access_request.create", paths, ip, string(grant.CodeOf(err)))
 		writeGrantError(w, err)
 		return
