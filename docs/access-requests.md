@@ -164,8 +164,10 @@ to set that up:
 If the key cannot be kept, the request says why and goes out without one; the
 server then refuses it with `SEAL_KEY_NOT_REGISTERED` when it needs one.
 
-The file is never replaced. Its name is the agent's, so agents that share an
-account keep separate keys. Two machines that share one token must use the same
+The file is never replaced. Its name is the agent's when that is lower-case letters,
+digits and `. _ @ -`; any other name is hashed, so that agents sharing an account
+keep separate keys also where file names ignore case. `phoenix request` and
+`phoenix keypair generate` print the path. Two machines that share one token must use the same
 file: copy it, or give each its own identity. The file and folder must belong to
 the account (or root).
 
@@ -182,7 +184,9 @@ out, the command fails; it does not fall back to reading plain.
   `phoenix keypair generate <agent> --force`. That is also the way out when the
   private half is lost.
 - **One new key at a time.** While a request waits, the same token asking with a
-  different key is refused (`SEAL_KEY_CONFLICT`) and the card says so, with the
+  different key is refused (`SEAL_KEY_CONFLICT`) and noted on the card (if the
+  grants file cannot be saved right then: later, or not at all after a restart;
+  the audit log has it and the refusal says the human may not see it), with the
   address it came from. Two copies of the agent, or somebody else with its token.
 - **The answer says what it saw.** An API approver sends back `seal_public_key`
   and, when another key was refused, `other_key_seen`; `phoenix approve` shows

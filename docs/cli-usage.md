@@ -289,7 +289,8 @@ recursively. `agent create` takes the `agent set` options too. What they mean:
 # Generate a seal key pair for an agent
 phoenix keypair generate myagent -o /etc/phoenix/keys/myagent.seal.key
 
-# The private key is written to -o (default ~/.config/phoenix/keys/<name>.seal.key)
+# The private key is written to -o (default ~/.config/phoenix/keys/<name>.seal.key;
+# a name that is not plain lower case is hashed, and the path printed)
 # The public key is printed to stdout
 ```
 
