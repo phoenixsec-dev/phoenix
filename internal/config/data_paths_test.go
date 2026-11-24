@@ -74,9 +74,13 @@ func TestDataPathCollisionsAreRefused(t *testing.T) {
 		"settings over the TLS key":   func(c *Config) { c.Dashboard.SettingsPath = c.HTTPSListener.Key },
 		"settings over the sessions":  func(c *Config) { c.Dashboard.SettingsPath = in("role-sessions.json") },
 		"settings over the grants":    func(c *Config) { c.Dashboard.SettingsPath = c.GrantStorePath() },
-		"store over the settings":     func(c *Config) { c.Store.Path = in("dashboard-settings.json") },
-		"key over the settings lock":  func(c *Config) { c.Store.MasterKey = in("dashboard-settings.json.lock") },
-		"SSH key over the config":     func(c *Config) { c.SSHCA.KeyPath = in("config.json") },
+		"settings over an SSH key not in use": func(c *Config) {
+			c.SSHCA.Enabled, c.SSHCA.KeyPath, c.Dashboard.SettingsPath = false, in("own_ca.key"), in("own_ca.key")
+		},
+		"settings over the default SSH key": func(c *Config) { c.SSHCA, c.Dashboard.SettingsPath = nil, in("ssh_ca.key") },
+		"store over the settings":           func(c *Config) { c.Store.Path = in("dashboard-settings.json") },
+		"key over the settings lock":        func(c *Config) { c.Store.MasterKey = in("dashboard-settings.json.lock") },
+		"SSH key over the config":           func(c *Config) { c.SSHCA.KeyPath = in("config.json") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := dataPathsConfig(t, dir)

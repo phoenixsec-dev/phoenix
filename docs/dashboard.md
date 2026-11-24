@@ -413,8 +413,9 @@ Without a `notify_url` nobody is alerted, and the page says so.
 
 A change takes effect at once, without a restart. A secret being read or a
 request being answered at that moment is checked again before anything is handed
-over or saved. A card already on a screen may still show an Always button; tapping
-it is refused. The config file is read at start, so a change there needs a
+over or saved. An open request card gains or loses its Always button within
+seconds; tapping an old one is refused. An alert about something that happened
+while alerts were on is still sent. The config file is read at start, so a change there needs a
 restart.
 
 **Where it is saved:** `dashboard-settings.json` next to the ACL file (mode 0600),
@@ -444,7 +445,7 @@ All dashboard actions are logged to the same audit trail as API actions.
 | `dashboard.auth` | denied | `dashboard` | Expired, invalid, or signed-out cookie |
 | `dashboard.csrf` | denied | `dashboard` | CSRF token mismatch on a POST action, or a POST from another site (`cross_site_request`) |
 | `settings.change.attempt` | allowed | `dashboard@<ip>` | A switch on the Settings page is about to change (path = the switch, metadata `to`) |
-| `settings.change` | allowed / denied | `dashboard@<ip>` | It changed, or was refused (`not_allowed_by_config`, `signed_out`, `store_write_failed`). Metadata `saved: unconfirmed` when the disk could not confirm it, `replaces_damaged_file` when the old file could not be read |
+| `settings.change` | allowed / denied | `dashboard@<ip>` | It changed, or was refused (`not_allowed_by_config`, `signed_out`, `password_too_old`, `store_write_failed`). Metadata `saved: unconfirmed` when the disk could not confirm it, `replaces_damaged_file` when the old file could not be read |
 | `settings.alert` | denied | `dashboard@<ip>` | The alert about a change could not be sent (`alert_failed`) |
 | `session.revoke` | allowed | `dashboard@<ip>` | Session revoked |
 | `access_request.approved` / `.denied` | allowed | `dashboard@<ip>` | Access request decided (plus an `.attempt` line before it) |

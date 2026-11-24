@@ -69,6 +69,11 @@ func (b switchingBackend) Get(path string) (*store.Secret, error) {
 	return s, err
 }
 
+// missingBackend has no secrets.
+type missingBackend struct{ store.SecretBackend }
+
+func (missingBackend) Get(string) (*store.Secret, error) { return nil, store.ErrSecretNotFound }
+
 // Requests already under way when access requests are switched off get nothing,
 // spend nothing and file nothing.
 func TestSwitchedOffDuringARequest(t *testing.T) {
@@ -87,6 +92,18 @@ func TestSwitchedOffDuringARequest(t *testing.T) {
 					t.Errorf("resolve%s: %d", query, w.Code)
 				}
 				sw.Set(settings.Requests, true)
+			}
+			// Nor does a dry run tell whether the secret is there.
+			off := func() { sw.Set(settings.Requests, false) }
+			for _, backend := range []store.SecretBackend{e.srv.backend, switchingBackend{missingBackend{e.srv.backend}, off}} {
+				e.srv.backend = backend
+				for _, query := range []string{"", "-approved"} {
+					w := e.do("POST", "/v1/resolve"+query+"?dry_run=true", courierTok, `{"refs":["phoenix://`+path+`"]}`, "X-Phoenix-Seal-Key: "+e.sealPub)
+					if !strings.Contains(w.Body.String(), CodeACLDenied) || strings.Contains(w.Body.String(), `"ok"`) {
+						t.Errorf("dry run%s: %d", query, w.Code)
+					}
+					sw.Set(settings.Requests, true)
+				}
 			}
 			if body != "" && e.left(t, gid, path) != 2 {
 				t.Error("a use was spent")

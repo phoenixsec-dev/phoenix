@@ -318,7 +318,8 @@ func main() {
 	grantCtx, stopGrants := context.WithCancel(context.Background())
 	defer stopGrants()
 	go grantStore.Run(grantCtx, 30*time.Second)
-	logAccessRequests(cfg, a)
+	logAccessRequests(cfg, a, switches)
+	logNotifyToken(cfg)
 	if cfg.SSHCAEnabled() {
 		ca, created, err := sshca.LoadOrCreate(cfg.SSHCAKeyPath())
 		if err != nil {
@@ -814,21 +815,27 @@ func openGrantStore(cfg *config.Config, a *acl.ACL, al *audit.Logger) (*grant.St
 
 // logAccessRequests prints the request-use status and the startup warnings
 // from plan section 6 (unknown approver names; nobody able to approve), plus
-// the notify hook summary and its plain-http token warning.
-func logAccessRequests(cfg *config.Config, a *acl.ACL) {
+// the notify hook summary.
+func logAccessRequests(cfg *config.Config, a *acl.ACL, switches *settings.Store) {
 	set := cfg.AccessRequestsSettings()
 	if !set.Enabled {
 		log.Printf("  Access requests: disabled (grants file: %s)", set.StorePath)
 		return
 	}
-	log.Printf("  Access requests: enabled (grants file: %s, approvers=%d, sealed=%v)",
-		set.StorePath, len(set.Approvers), set.RequireSealed)
+	state := "enabled"
+	if switches.Off(settings.Requests) {
+		state = "off on the Settings page"
+	}
+	log.Printf("  Access requests: %s (grants file: %s, approvers=%d, sealed=%v)",
+		state, set.StorePath, len(set.Approvers), set.RequireSealed)
 	for _, name := range set.Approvers {
 		if _, err := a.GetAgent(name); err != nil {
 			log.Printf("WARNING: access_requests.approvers: %q is not an agent in the ACL", name)
 		}
 	}
-	if set.NotifyURL != "" {
+	if set.NotifyURL != "" && switches.Off(settings.RequestAlerts) {
+		log.Printf("  Access request notifications: off on the Settings page")
+	} else if set.NotifyURL != "" {
 		// Host only: an ntfy topic name in the path works like a password.
 		host := "?"
 		if u, err := url.Parse(set.NotifyURL); err == nil {
@@ -836,14 +843,20 @@ func logAccessRequests(cfg *config.Config, a *acl.ACL) {
 		}
 		log.Printf("  Access request notifications: on (host %s, paths=%v, link=%v)",
 			host, set.NotifyIncludePaths, set.NotifyDashboardURL != "")
-		if set.NotifyTokenRef != "" && transport.IsPlaintextNonLoopbackURL(set.NotifyURL) {
-			log.Printf("WARNING: access_requests.notify_url uses plain http:// with notify_token_ref set: the notify token crosses the network unencrypted; use https://")
-		}
 	}
 	if !cfg.Dashboard.Enabled && len(set.Approvers) == 0 {
 		// Worded without "dashboard": e2e scenario 19 checks that the startup
 		// log never mentions it when that UI is off.
 		log.Printf("WARNING: access_requests is enabled but nobody can approve requests: access_requests.approvers is empty and the operator web UI is off")
+	}
+}
+
+// logNotifyToken warns when the notify token would cross the network readable.
+// Requests, secrets shown and changes on the Settings page all send it.
+func logNotifyToken(cfg *config.Config) {
+	set := cfg.AccessRequestsSettings()
+	if (set.Enabled || cfg.Dashboard.Enabled) && set.NotifyTokenRef != "" && transport.IsPlaintextNonLoopbackURL(set.NotifyURL) {
+		log.Printf("WARNING: access_requests.notify_url uses plain http:// with notify_token_ref set: the notify token crosses the network unencrypted; use https://")
 	}
 }
 
@@ -882,8 +895,4 @@ func logReveal(cfg *config.Config, switches *settings.Store) {
 		ping = "pings nobody (access_requests.notify_url is not set)"
 	}
 	log.Printf("  Dashboard: showing secrets is ON; a secret shown or copied %s", ping)
-	// With access requests on, logAccessRequests already says this.
-	if !set.Enabled && cfg.Dashboard.NotifyOnRevealEnabled() && set.NotifyTokenRef != "" && transport.IsPlaintextNonLoopbackURL(set.NotifyURL) {
-		log.Printf("WARNING: access_requests.notify_url uses plain http:// with notify_token_ref set: the notify token crosses the network unencrypted; use https://")
-	}
 }

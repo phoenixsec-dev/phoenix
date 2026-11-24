@@ -3,6 +3,7 @@ package dashboard
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/store"
@@ -190,6 +192,62 @@ func TestAlertAboutAChange(t *testing.T) {
 	}
 }
 
+// onceWriter runs during the first audit write that holds text.
+type onceWriter struct {
+	io.Writer
+	text string
+	run  func()
+}
+
+func (o *onceWriter) Write(b []byte) (int, error) {
+	if o.run != nil && strings.Contains(string(b), o.text) {
+		run := o.run
+		o.run = nil
+		run()
+	}
+	return o.Writer.Write(b)
+}
+
+// A change that had to wait is checked again right before it is made: signed
+// out, or the password typed too long ago by then, and nothing changes.
+func TestSwitchIsCheckedAgainBeforeItHappens(t *testing.T) {
+	for _, sw := range []settings.Switch{settings.Always, settings.RevealAlerts} {
+		for name, during := range map[string]func(*settingsEnv){
+			"signed out": func(e *settingsEnv) {
+				for _, l := range e.h.logins.list(time.Now()) {
+					e.h.logins.removeByID(l.ID)
+				}
+			},
+			"password too old": nil,
+		} {
+			e := newSettingsEnv(t, nil)
+			want := http.StatusForbidden
+			if during == nil {
+				// Admitted just inside the window; over it once the line is written.
+				e.age(recentAuthWindow - 300*time.Millisecond)
+				during = func(*settingsEnv) { time.Sleep(400 * time.Millisecond) }
+				want = http.StatusUnauthorized
+			}
+			e.h.deps.Audit = audit.NewWriterLogger(&onceWriter{e.audit, "settings.change.attempt", func() { during(e) }})
+			if code, _ := e.flip(sw, "off"); code != want || e.sw.Off(sw) {
+				t.Errorf("%s, %s: %d, off %v", sw, name, code, e.sw.Off(sw))
+			}
+		}
+	}
+
+	// Waiting for its turn counts too.
+	e := newSettingsEnv(t, nil)
+	e.age(recentAuthWindow - 300*time.Millisecond)
+	e.h.settingsMu.Lock()
+	done := make(chan int)
+	go func() { code, _ := e.flip(settings.Always, "off"); done <- code }()
+	time.Sleep(400 * time.Millisecond)
+	e.h.settingsMu.Unlock()
+	if code := <-done; code != http.StatusUnauthorized || e.sw.Off(settings.Always) {
+		t.Errorf("queued: %d", code)
+	}
+}
+
 // A change that cannot be saved, or audited, is not made.
 func TestSwitchThatCannotBeSaved(t *testing.T) {
 	e := newSettingsEnv(t, nil)
@@ -201,6 +259,15 @@ func TestSwitchThatCannotBeSaved(t *testing.T) {
 	}
 	if !strings.Contains(e.audit.String(), "store_write_failed") || len(e.n.changes) != 0 {
 		t.Error("not audited, or alerted")
+	}
+	// The same for an alert, whose last message goes out first.
+	cfg.AccessRequests.NotifyURL = "https://ntfy.example.net/fake-topic"
+	if code, msg := e.flip(settings.RequestAlerts, "off"); code != http.StatusInternalServerError || !strings.Contains(msg, "went out anyway") || e.sw.Off(settings.RequestAlerts) {
+		t.Errorf("%d %s", code, msg)
+	}
+	e.n.fail = errors.New("down")
+	if _, msg := e.flip(settings.RequestAlerts, "off"); !strings.Contains(msg, "could NOT be sent") || !strings.Contains(e.audit.String(), "alert_failed") {
+		t.Errorf("the failed alert is hidden: %s", msg)
 	}
 }
 

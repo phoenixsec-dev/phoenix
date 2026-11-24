@@ -23,9 +23,11 @@ func TestStatusPrintsSettings(t *testing.T) {
 	}
 	out := run(`,"settings":{"config":"/etc/p.json","file":"/d/s.json","problem":"it is damaged","groups":[{"name":"Secrets","features":[
 		{"name":"Show and copy secrets","on":false,"why":"Switched off on the Settings page.","from":"Settings page","key":"dashboard.reveal","switch":"show_secrets"},
-		{"name":"Dashboard sign-in lasts","on":true,"value":"4h","from":"default","key":"dashboard.session_ttl"}]}]}`)
-	for _, want := range []string{"off  Show and copy secrets (Settings page: dashboard.reveal, has a switch). Switched off on the Settings page.",
-		"on   Dashboard sign-in lasts: 4h (default: dashboard.session_ttl)", "/d/s.json can't be used: it is damaged", "/etc/p.json"} {
+		{"name":"Browser notifications","on":false,"per_browser":true,"from":"each browser"},
+		{"name":"Dashboard sign-in lasts","what":"Then it ends.","on":true,"value":"4h","from":"default","key":"dashboard.session_ttl","how":"Put this first:","line":"\"session_ttl\": \"4h\","}]}]}`)
+	for _, want := range []string{"off  Show and copy secrets (Settings page: dashboard.reveal). Switched off on the Settings page.\n           change: a person's switch",
+		"on   Dashboard sign-in lasts: 4h (default: dashboard.session_ttl). Then it ends.\n           change: Put this first: \"session_ttl\": \"4h\",",
+		"-    Browser notifications (each browser)", "/d/s.json can't be used: it is damaged", "/etc/p.json"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}

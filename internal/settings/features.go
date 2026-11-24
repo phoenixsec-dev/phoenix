@@ -3,6 +3,7 @@ package settings
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -42,7 +43,8 @@ type Feature struct {
 	How  string `json:"how,omitempty"`
 	Line string `json:"line,omitempty"`
 
-	// PerBrowser: only the browser knows; the page's script fills it in.
+	// PerBrowser: only the browser knows whether it is on, so On says nothing;
+	// the page's script fills it in.
 	PerBrowser bool `json:"per_browser,omitempty"`
 }
 
@@ -56,6 +58,7 @@ type Group struct {
 type List struct {
 	Config  string  `json:"config"`            // the config file
 	File    string  `json:"file"`              // where the page saves
+	Check   string  `json:"check"`             // the command that checks the config file
 	Problem string  `json:"problem,omitempty"` // why the settings file could not be read
 	Groups  []Group `json:"groups"`
 }
@@ -84,6 +87,7 @@ func Features(cfg *config.Config, st *Store, configPath string) List {
 	return List{
 		Config:  configPath,
 		File:    st.Path(),
+		Check:   checkCommand(configPath),
 		Problem: st.Problem(),
 		Groups: []Group{
 			{"Secrets", b.secrets()},
@@ -96,28 +100,58 @@ func Features(cfg *config.Config, st *Store, configPath string) List {
 	}
 }
 
-// config fills in where f's setting is, and how to make it want. extra is what
-// else its block needs when the config has no such block yet.
-func (b lister) config(f Feature, key string, want any, extra string) Feature {
+// checkCommand checks the config file at path, quoted for a shell.
+func checkCommand(path string) string {
+	cmd := "phoenix-server --check-config"
+	if path == "" {
+		return cmd
+	}
+	if regexp.MustCompile(`^[A-Za-z0-9_./-]+$`).MatchString(path) {
+		return cmd + " --config " + path
+	}
+	return cmd + " --config '" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+}
+
+// need is what a setting does not work without, in the same block.
+type need struct{ name, json string }
+
+// config fills in where f's setting is, and how to make it want. What it needs
+// comes along when the block does not have it yet.
+func (b lister) config(f Feature, key string, want any, needs ...need) Feature {
 	block, name, _ := strings.Cut(key, ".")
 	v, _ := json.Marshal(want) // plain values: cannot fail
 	line := fmt.Sprintf("%q: %s", name, v)
+	for _, n := range needs {
+		if !b.cfg.IsSet(block + "." + n.name) {
+			line += fmt.Sprintf(", %q: %s", n.name, n.json)
+		}
+	}
 	f.Key, f.From = key, FromDefault
 	switch {
 	case b.cfg.IsSet(key):
 		f.From = FromConfig
 		f.How, f.Line = fmt.Sprintf("Inside %q, change %q to:", block, name), line
-	case b.cfg.IsSet(block + ".*"):
+	case b.cfg.HasKeys(block):
 		f.How, f.Line = fmt.Sprintf("Put this right after \"%s\": {", block), line+","
+	case b.cfg.IsNull(block):
+		f.How, f.Line = fmt.Sprintf("Change \"%s\": null to:", block), fmt.Sprintf("%q: {%s}", block, line)
 	case b.cfg.IsSet(block):
 		f.How, f.Line = fmt.Sprintf("Put this inside %q, which is empty now:", block), line
 	default:
-		if extra != "" {
-			line += ", " + extra
+		f.How, f.Line = "Put this right after the first { in the file:", fmt.Sprintf("%q: {%s}", block, line)
+		if b.cfg.HasKeys("") {
+			f.Line += ","
 		}
-		f.How, f.Line = "Put this right after the first { in the file:", fmt.Sprintf("%q: {%s},", block, line)
 	}
 	return f
+}
+
+// onlyIf is needs when turning something on.
+func onlyIf(on bool, needs ...need) []need {
+	if on {
+		return needs
+	}
+	return nil
 }
 
 // page adds the page's switch to f, whose On is what the config says. allowed
@@ -164,7 +198,7 @@ func (b lister) secrets() []Feature {
 	}
 	out = append(out, find)
 
-	show := b.config(Feature{Name: "Show and copy secrets", What: "Whoever knows the dashboard password can read every secret that no rule blocks.", On: d.Reveal}, "dashboard.reveal", !d.Reveal, "")
+	show := b.config(Feature{Name: "Show and copy secrets", What: "Whoever knows the dashboard password can read every secret that no rule blocks.", On: d.Reveal}, "dashboard.reveal", !d.Reveal)
 	if !d.Reveal {
 		show.Why = "Only the config file can allow it, so a stolen password can't."
 	}
@@ -174,7 +208,7 @@ func (b lister) secrets() []Feature {
 	}
 	out = append(out, show)
 
-	rules := b.config(Feature{Name: "Rules for secrets", What: "Limits a secret to certain machines, or to sealed (encrypted) delivery.", On: b.cfg.Policy.Path != ""}, "policy.path", "/path/to/policy.json", "")
+	rules := b.config(Feature{Name: "Rules for secrets", What: "Limits a secret to certain machines, or to sealed (encrypted) delivery.", On: b.cfg.Policy.Path != ""}, "policy.path", "/path/to/policy.json")
 	if rules.On {
 		rules.How, rules.Line = "The rules are in "+b.cfg.Policy.Path+". To stop using them, inside \"policy\", change \"path\" to:", `"path": ""`
 	} else {
@@ -182,20 +216,33 @@ func (b lister) secrets() []Feature {
 	}
 	out = append(out, rules)
 
-	backend := b.config(Feature{Name: "1Password", What: "Reads secrets from a 1Password vault instead of Phoenix's own file.", On: readOnly}, "store.backend", "1password", "")
+	backend := b.config(Feature{Name: "1Password", What: "Reads secrets from a 1Password vault instead of Phoenix's own file.", On: readOnly}, "store.backend", "1password")
 	if readOnly {
 		backend.How, backend.Line = `Inside "store", change "backend" to:`, `"backend": "file"`
 	} else {
 		backend.Why = "Phoenix keeps the secrets in its own encrypted file. 1Password also needs onepassword.vault."
 	}
-	return append(out, backend)
+	out = append(out, backend)
+	if readOnly {
+		ttl := b.cfg.OnePassword.CacheTTL
+		if ttl == "" {
+			ttl = "60s"
+		}
+		d, err := time.ParseDuration(ttl)
+		cache := b.config(Feature{Name: "1Password cache", What: "Keeps what was read from 1Password in memory for this long.", On: err == nil && d > 0, Value: ttl}, "onepassword.cache_ttl", "0s")
+		if !cache.On {
+			cache.Line = strings.Replace(cache.Line, `"0s"`, `"60s"`, 1)
+		}
+		out = append(out, cache)
+	}
+	return out
 }
 
 func (b lister) requests() []Feature {
 	s := b.cfg.AccessRequestsSettings()
 	var out []Feature
 
-	on := b.config(Feature{Name: "Access requests", What: "Agents may ask you for a secret or an SSH login. Off: no new requests, no approvals, and access you approved for a time stops working. Always keeps working.", On: s.Enabled}, "access_requests.enabled", !s.Enabled, "")
+	on := b.config(Feature{Name: "Access requests", What: "Agents may ask you for a secret or an SSH login. Off: no new requests, no approvals, and access you approved for a time stops working. Always keeps working.", On: s.Enabled}, "access_requests.enabled", !s.Enabled)
 	on = b.page(on, Requests, s.Enabled)
 	out = append(out, on)
 	working := on.On
@@ -217,13 +264,13 @@ func (b lister) requests() []Feature {
 	out = append(out, always)
 
 	out = append(out,
-		needs(b.config(Feature{Name: "Sealed delivery only", What: "Once and timed answers hand a secret over encrypted to the agent's own key.", On: s.RequireSealed}, "access_requests.require_sealed", !s.RequireSealed, "")),
-		needs(b.config(Feature{Name: "Same machine only", What: "Once and timed answers work only from the address that asked.", On: s.BindSourceIP}, "access_requests.bind_source_ip", !s.BindSourceIP, "")),
-		needs(b.config(Feature{Name: "How long a request waits", What: "After that it ends unanswered.", On: true, Value: short(s.RequestTTL)}, "access_requests.request_ttl", short(s.RequestTTL), "")),
-		needs(b.config(Feature{Name: "Usual length of access", What: "When the agent doesn't say how long it needs.", On: true, Value: short(s.DefaultGrantTTL)}, "access_requests.default_grant_ttl", short(s.DefaultGrantTTL), "")),
-		needs(b.config(Feature{Name: "Longest access", What: "No timed answer lasts longer.", On: true, Value: short(s.MaxGrantTTL)}, "access_requests.max_grant_ttl", short(s.MaxGrantTTL), "")))
+		needs(b.config(Feature{Name: "Sealed delivery only", What: "Once and timed answers hand a secret over encrypted to the agent's own key.", On: s.RequireSealed}, "access_requests.require_sealed", !s.RequireSealed)),
+		needs(b.config(Feature{Name: "Same machine only", What: "Once and timed answers work only from the address that asked.", On: s.BindSourceIP}, "access_requests.bind_source_ip", !s.BindSourceIP)),
+		needs(b.config(Feature{Name: "How long a request waits", What: "After that it ends unanswered.", On: true, Value: short(s.RequestTTL)}, "access_requests.request_ttl", short(s.RequestTTL))),
+		needs(b.config(Feature{Name: "Usual length of access", What: "When the agent doesn't say how long it needs.", On: true, Value: short(s.DefaultGrantTTL)}, "access_requests.default_grant_ttl", short(s.DefaultGrantTTL))),
+		needs(b.config(Feature{Name: "Longest access", What: "No timed answer lasts longer.", On: true, Value: short(s.MaxGrantTTL)}, "access_requests.max_grant_ttl", short(s.MaxGrantTTL))))
 
-	never := b.config(Feature{Name: "Secrets nobody may ask for", What: "Requests for these are refused without asking you.", On: len(s.DenyPaths) > 0}, "access_requests.deny_paths", []string{"private/**"}, "")
+	never := b.config(Feature{Name: "Secrets nobody may ask for", What: "Requests for these are refused without asking you.", On: len(s.DenyPaths) > 0}, "access_requests.deny_paths", []string{"private/**"})
 	if never.On {
 		never.Value, never.Line = count(len(s.DenyPaths), "pattern"), strings.Replace(never.Line, `["private/**"]`, `[]`, 1)
 	} else {
@@ -231,7 +278,7 @@ func (b lister) requests() []Feature {
 	}
 	out = append(out, needs(never))
 
-	approvers := b.config(Feature{Name: "Answering from the command line", What: "Lets the listed agents answer requests with phoenix approve.", On: len(s.Approvers) > 0}, "access_requests.approvers", []string{"agent-name"}, "")
+	approvers := b.config(Feature{Name: "Answering from the command line", What: "Lets the listed agents answer requests with phoenix approve.", On: len(s.Approvers) > 0}, "access_requests.approvers", []string{"agent-name"})
 	if approvers.On {
 		approvers.Value, approvers.Line = count(len(s.Approvers), "agent"), strings.Replace(approvers.Line, `["agent-name"]`, `[]`, 1)
 	} else {
@@ -246,13 +293,13 @@ func (b lister) alerts() []Feature {
 	const noURL = "No notify_url is set, so there is nowhere to send it."
 	// The address line for whatever needs one.
 	urlLine := func(f Feature) Feature {
-		f = b.config(f, "access_requests.notify_url", "https://ntfy.example.net/your-topic", "")
+		f = b.config(f, "access_requests.notify_url", "https://ntfy.example.net/your-topic")
 		f.How = strings.TrimSuffix(f.How, ":") + " (with your own address):"
 		return f
 	}
 	var out []Feature
 
-	rq := b.config(Feature{Name: "Request alerts", What: "A message to your phone for each new request.", On: send}, "access_requests.notify_url", "", "")
+	rq := b.config(Feature{Name: "Request alerts", What: "A message to your phone for each new request.", On: send}, "access_requests.notify_url", "")
 	if !send {
 		rq = urlLine(missing(rq, noURL))
 	}
@@ -263,7 +310,7 @@ func (b lister) alerts() []Feature {
 	out = append(out, rq)
 
 	pings := b.cfg.Dashboard.NotifyOnRevealEnabled()
-	look := b.config(Feature{Name: "Look alerts", What: "A message to your phone when a secret is shown or copied in the dashboard.", On: pings && send}, "dashboard.notify_on_reveal", !pings, "")
+	look := b.config(Feature{Name: "Look alerts", What: "A message to your phone when a secret is shown or copied in the dashboard.", On: pings && send}, "dashboard.notify_on_reveal", !pings)
 	if pings && !send {
 		look = urlLine(missing(look, noURL))
 	}
@@ -273,7 +320,7 @@ func (b lister) alerts() []Feature {
 	}
 	out = append(out, look)
 
-	changes := b.config(Feature{Name: "Settings alerts", What: "A message to your phone when a switch on this page is changed.", On: send}, "access_requests.notify_url", "", "")
+	changes := b.config(Feature{Name: "Settings alerts", What: "A message to your phone when a switch on this page is changed.", On: send}, "access_requests.notify_url", "")
 	if send {
 		changes.Why = "Always on while there is somewhere to send it."
 		changes.How, changes.Line = "", ""
@@ -288,9 +335,9 @@ func (b lister) alerts() []Feature {
 		}
 		return f
 	}
-	out = append(out, needs(b.config(Feature{Name: "Secret names in request alerts", What: "Adds the names the agent asked for. Look alerts always name the secret.", On: s.NotifyIncludePaths}, "access_requests.notify_include_paths", !s.NotifyIncludePaths, "")))
+	out = append(out, needs(b.config(Feature{Name: "Secret names in request alerts", What: "Adds the names the agent asked for. Look alerts always name the secret.", On: s.NotifyIncludePaths}, "access_requests.notify_include_paths", !s.NotifyIncludePaths)))
 
-	link := b.config(Feature{Name: "Link in alerts", What: "Tapping an alert opens the dashboard.", On: s.NotifyDashboardURL != ""}, "access_requests.notify_dashboard_url", "https://phoenix.example.net", "")
+	link := b.config(Feature{Name: "Link in alerts", What: "Tapping an alert opens the dashboard.", On: s.NotifyDashboardURL != ""}, "access_requests.notify_dashboard_url", "https://phoenix.example.net")
 	if link.On {
 		link.Line = strings.Replace(link.Line, `"https://phoenix.example.net"`, `""`, 1)
 	} else {
@@ -299,7 +346,7 @@ func (b lister) alerts() []Feature {
 	}
 	out = append(out, needs(link))
 
-	token := b.config(Feature{Name: "Password for the alert service", What: "Sends a token kept in Phoenix along with each alert.", On: s.NotifyTokenRef != ""}, "access_requests.notify_token_ref", "phoenix://phoenix/ntfy-token", "")
+	token := b.config(Feature{Name: "Password for the alert service", What: "Sends a token kept in Phoenix along with each alert.", On: s.NotifyTokenRef != ""}, "access_requests.notify_token_ref", "phoenix://phoenix/ntfy-token")
 	if token.On {
 		token.Line = strings.Replace(token.Line, `"phoenix://phoenix/ntfy-token"`, `""`, 1)
 	} else {
@@ -307,17 +354,14 @@ func (b lister) alerts() []Feature {
 	}
 	out = append(out, needs(token))
 
-	browser := Feature{Name: "Browser notifications", What: "This browser tells you about new requests while the dashboard is open in it.", From: "this browser", PerBrowser: true, On: b.cfg.HTTPSListener.Enabled && b.cfg.Dashboard.Enabled,
-		How: "Each browser is turned on by itself, with the button on the Requests page."}
-	if !browser.On {
-		browser.Why = "Browsers allow it only over HTTPS."
-	}
+	browser := Feature{Name: "Browser notifications", What: "A browser tells you about new requests while the dashboard is open in it.", From: "each browser", PerBrowser: true,
+		Why: "Only the browser knows. It allows them only over HTTPS.", How: "Turned on in each browser, with the button on the Requests page."}
 	return append(out, browser)
 }
 
 func (b lister) machines() []Feature {
 	on := b.cfg.SSHCAEnabled()
-	ssh := b.config(Feature{Name: "SSH logins", What: "An agent may ask for a login on a listed machine. It ends by itself.", On: on}, "ssh_ca.enabled", !on, `"hosts": {"my-server": {"address": "192.0.2.20"}}`)
+	ssh := b.config(Feature{Name: "SSH logins", What: "An agent may ask for a login on a listed machine. It ends by itself.", On: on}, "ssh_ca.enabled", !on, onlyIf(!on, need{"hosts", `{"my-server": {"address": "192.0.2.20"}}`})...)
 	switch {
 	case on && b.st.Off(Requests):
 		ssh = missing(ssh, "Access requests are off.")
@@ -327,21 +371,30 @@ func (b lister) machines() []Feature {
 		ssh.Why = "Needs access requests and at least one machine under ssh_ca.hosts."
 	}
 
-	roles := b.config(Feature{Name: "Agent sessions and roles", What: "Agents sign in for a short time with a role instead of using their token for everything.", On: b.cfg.Session.Enabled}, "session.enabled", !b.cfg.Session.Enabled, `"roles": {"dev": {"namespaces": ["dev/**"], "bootstrap_trust": ["bearer"]}}`)
+	roles := b.config(Feature{Name: "Agent sessions and roles", What: "Agents sign in for a short time with a role instead of using their token for everything.", On: b.cfg.Session.Enabled}, "session.enabled", !b.cfg.Session.Enabled, onlyIf(!b.cfg.Session.Enabled, need{"roles", `{"dev": {"namespaces": ["dev/**"], "bootstrap_trust": ["bearer"]}}`})...)
 	if roles.On {
 		roles.Value = count(len(b.cfg.Session.Roles), "role")
+		roles.Why = "Each role's limits are under session.roles, and on the Roles page."
 	} else {
 		roles.Why = "Needs at least one role under session.roles."
 	}
+	ttl := b.cfg.Session.TTL
+	if ttl == "" {
+		ttl = "1h"
+	}
+	length := b.config(Feature{Name: "Agent session lasts", What: "Unless its role says shorter. Then the agent signs in again by itself.", On: b.cfg.Session.Enabled, Value: ttl}, "session.ttl", ttl)
+	if !length.On {
+		length = missing(length, "Agent sessions are off.")
+	}
 	return []Feature{
 		builtIn("Agent tokens", "Every agent proves who it is with its own token."),
-		roles, ssh,
+		roles, length, ssh,
 	}
 }
 
 func (b lister) network() []Feature {
 	d := b.cfg.Dashboard
-	dash := b.config(Feature{Name: "Dashboard", What: "These pages.", On: d.Enabled}, "dashboard.enabled", !d.Enabled, `"password_hash": "<from phoenix-server --hash-password>"`)
+	dash := b.config(Feature{Name: "Dashboard", What: "These pages.", On: d.Enabled}, "dashboard.enabled", !d.Enabled, onlyIf(!d.Enabled, need{"password_hash", `"<from phoenix-server --hash-password>"`})...)
 	if !d.Enabled {
 		dash.Why = "Needs a password: phoenix-server --hash-password."
 	}
@@ -350,14 +403,15 @@ func (b lister) network() []Feature {
 	if ttl == "" {
 		ttl = "4h"
 	}
-	signIn := b.config(Feature{Name: "Dashboard sign-in lasts", What: "Then this browser has to sign in again.", On: d.Enabled, Value: ttl}, "dashboard.session_ttl", ttl, "")
+	signIn := b.config(Feature{Name: "Dashboard sign-in lasts", What: "Then this browser has to sign in again.", On: d.Enabled, Value: ttl}, "dashboard.session_ttl", ttl)
 	if !d.Enabled {
 		signIn = missing(signIn, "The dashboard is off.")
 	}
 
-	https := b.config(Feature{Name: "HTTPS", What: "Encrypted connections from other machines.", On: b.cfg.HTTPSListener.Enabled}, "https_listener.enabled", !b.cfg.HTTPSListener.Enabled, `"listen": "0.0.0.0:9443", "cert": "/path/to/server.crt", "key": "/path/to/server.key"`)
+	https := b.config(Feature{Name: "HTTPS", What: "Encrypted connections from other machines.", On: b.cfg.HTTPSListener.Enabled}, "https_listener.enabled", !b.cfg.HTTPSListener.Enabled, onlyIf(!b.cfg.HTTPSListener.Enabled, need{"listen", `"0.0.0.0:9443"`}, need{"cert", `"/path/to/server.crt"`}, need{"key", `"/path/to/server.key"`})...)
 	if https.On {
 		https.Value = b.cfg.HTTPSListener.Listen
+		https.Why = "As the config says; the server log tells if that address could not be opened."
 	} else {
 		https.Why = "Needs a certificate; phoenix-server --init makes one. A reverse proxy can do HTTPS instead."
 	}
@@ -366,14 +420,14 @@ func (b lister) network() []Feature {
 	if loopback {
 		listen = b.cfg.Server.Listen
 	}
-	plain := b.config(Feature{Name: "Plain HTTP", What: "Unencrypted connections, for tools on this machine.", On: true, Value: b.cfg.Server.Listen}, "server.listen", listen, "")
+	plain := b.config(Feature{Name: "Plain HTTP", What: "Unencrypted connections, for tools on this machine.", On: true, Value: b.cfg.Server.Listen}, "server.listen", listen)
 	if loopback {
 		plain.Why = "Only this machine can use it."
 	} else {
 		plain.Why = "Other machines can reach it, and nothing sent over it is encrypted."
 	}
 
-	proxies := b.config(Feature{Name: "Reverse proxies", What: "Believes these proxies about where a visitor comes from.", On: len(d.TrustedProxies) > 0}, "dashboard.trusted_proxies", []string{"127.0.0.1"}, "")
+	proxies := b.config(Feature{Name: "Reverse proxies", What: "Believes these proxies about where a visitor comes from.", On: len(d.TrustedProxies) > 0}, "dashboard.trusted_proxies", []string{"127.0.0.1"})
 	if proxies.On {
 		proxies.Value, proxies.Line = count(len(d.TrustedProxies), "address"), strings.Replace(proxies.Line, `["127.0.0.1"]`, `[]`, 1)
 	} else {
@@ -385,7 +439,7 @@ func (b lister) network() []Feature {
 func (b lister) log() []Feature {
 	audit := builtIn("Audit log", "Writes down who used what, and when, every change on this page included.")
 	audit.Why = "Always on. It has no switch."
-	rotate := b.config(Feature{Name: "New log file when it gets big", What: "Starts a new file at this size. Old ones are kept.", On: b.cfg.AuditRotateBytes() > 0}, "audit.rotate_mb", -1, "")
+	rotate := b.config(Feature{Name: "New log file when it gets big", What: "Starts a new file at this size. Old ones are kept.", On: b.cfg.AuditRotateBytes() > 0}, "audit.rotate_mb", -1)
 	if rotate.On {
 		rotate.Value = fmt.Sprintf("%d MB", b.cfg.AuditRotateBytes()>>20)
 	} else {

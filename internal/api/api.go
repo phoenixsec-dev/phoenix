@@ -1701,7 +1701,14 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 
 		if dryRun {
 			// Dry-run: verify path exists without returning the secret value.
-			if _, err := s.backend.Get(path); err != nil {
+			_, err := s.backend.Get(path)
+			if dec.Grant != nil && !s.grantsOn() { // switched off during the read
+				s.auditDenied(r, info, "dry-resolve", path, ip, reasonRequestsOff)
+				code, msg := resolveDenial(reasonRequestsOff)
+				denyStep(refStr, code, msg, s.denialNextStep(code, path, "read_value"))
+				continue
+			}
+			if err != nil {
 				if err == store.ErrSecretNotFound {
 					s.auditDenied(r, info, "dry-resolve", path, ip, "not_found")
 					deny(refStr, CodeNotFound, "secret not found")

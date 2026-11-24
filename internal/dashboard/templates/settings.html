@@ -2,7 +2,7 @@
 {{define "content"}}
 <h1 class="page-title">Settings</h1>
 {{template "plain-warning" .}}
-<p class="hint st-intro">What the config file allows can be switched here, at once. Everything else is a line in <code>{{.List.Config}}</code>: change it, then restart Phoenix. Check it first with <code>phoenix-server --check-config</code>.</p>
+<p class="hint st-intro">What the config file allows can be switched here, at once. Everything else is a line in <code>{{.List.Config}}</code>: change it, then restart Phoenix. Check it first with <code>{{.List.Check}}</code>.</p>
 <div class="flash flash-sticky" id="settings-message" role="status" hidden></div>
 <div id="settings" data-csrf="{{.CSRF}}">{{template "settings-list" .List}}</div>
 {{template "reauth" .}}
@@ -17,7 +17,7 @@
 <div class="st-row{{if not .On}} st-missing{{end}}"{{if .PerBrowser}} data-browser{{end}}>
     <div class="st-head">
         <span class="st-name"{{if .Switch}} id="st-{{.Switch}}"{{end}}>{{.Name}}</span>
-        <span class="st-state {{if .On}}st-on{{else}}st-off{{end}}" data-state>{{if .On}}On{{else}}Off{{end}}{{if and .On .Value}}: {{.Value}}{{end}}</span>
+        <span class="st-state {{if .On}}st-on{{else}}st-off{{end}}" data-state>{{if .PerBrowser}}Per browser{{else if .On}}On{{else}}Off{{end}}{{if and .On .Value}}: {{.Value}}{{end}}</span>
         {{if .Switch}}<button type="button" class="switch" role="switch" aria-checked="{{.SwitchOn}}" aria-labelledby="st-{{.Switch}}" data-switch="{{.Switch}}"></button>{{end}}
     </div>
     <p class="st-what">{{.What}}</p>

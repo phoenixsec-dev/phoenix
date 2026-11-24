@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -44,6 +45,9 @@ type Change struct {
 
 // fileVersion is the layout of the settings file.
 const fileVersion = 1
+
+// switchName is what any version may call a switch.
+var switchName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 // maxFileSize is far more than the switches can need.
 const maxFileSize = 64 << 10
@@ -119,6 +123,10 @@ func load(path string) (map[Switch]bool, error) {
 	}
 	off := map[Switch]bool{}
 	for _, sw := range *f.SwitchedOff {
+		// Also catches null, which decodes to an empty name.
+		if !switchName.MatchString(string(sw)) {
+			return nil, errors.New("it is damaged")
+		}
 		off[sw] = true
 	}
 	return off, nil
@@ -196,6 +204,9 @@ func (s *Store) saveOrUndo(next *state) error {
 	data, err := json.MarshalIndent(file{Version: fileVersion, SwitchedOff: &list}, "", "  ")
 	if err != nil {
 		return err
+	}
+	if len(data) >= maxFileSize {
+		return errors.New("too much to save") // the next start would not read it
 	}
 	err = fsutil.WriteFileAtomicStrictOps(s.path, append(data, '\n'), 0600, s.ops)
 	if err != nil && !errors.Is(err, fsutil.ErrDirSyncFailed) {

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/phoenixsec/phoenix/internal/fsutil"
 	"github.com/phoenixsec/phoenix/internal/settings"
@@ -102,8 +103,7 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 		h.answerSetting(w, fmt.Sprintf("%s: already %s.", text.name, to), false)
 		return
 	}
-	if !h.stillSignedIn(r) {
-		h.denySecret(w, r, action, string(sw), "signed_out", "Your sign-in changed. Reload the page.", "to", to)
+	if !h.maySwitch(w, r, sw, to) {
 		return
 	}
 	ip := extractClientIP(r)
@@ -121,11 +121,11 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 	last := text.alert && !on
 	alert := ""
 	if last {
-		alert = h.alertSetting(r, text.name+" are being turned off in the dashboard. This is the last alert before they stop.")
-		if !h.stillSignedIn(r) { // sending takes time
-			h.denySecret(w, r, action, string(sw), "signed_out", "Your sign-in changed. Nothing was changed. Reload the page.", "to", to)
-			return
-		}
+		alert = h.alertSetting(r, sw, text.name+" are being turned off in the dashboard. This is the last alert before they stop.", md)
+	}
+	// Waiting for the disk and the alert takes time.
+	if !h.maySwitch(w, r, sw, to) {
+		return
 	}
 
 	err := h.deps.Settings.Set(sw, on)
@@ -135,8 +135,11 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 		if !unconfirmed {
 			h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, action, string(sw), ip, "store_write_failed", md)
 			msg := "It could not be saved. Nothing changed."
-			if last {
-				msg += " The alert saying it was being turned off may have gone out."
+			switch alert {
+			case "sent":
+				msg += " The alert saying it was being turned off went out anyway."
+			case "failed":
+				msg += " The alert about it could NOT be sent."
 			}
 			writeError(w, http.StatusInternalServerError, msg)
 			return
@@ -152,7 +155,7 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(text.name, "s") && sw != settings.Reveal {
 			verb = " were turned "
 		}
-		alert = h.alertSetting(r, text.name+verb+to+" in the dashboard.")
+		alert = h.alertSetting(r, sw, text.name+verb+to+" in the dashboard.", md)
 	}
 
 	msg, problem := fmt.Sprintf("%s: now %s.", text.name, to), alert == "failed"
@@ -161,9 +164,6 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 		msg += " An alert about it was sent."
 	case "failed":
 		msg += " The alert about it could NOT be sent."
-		if aerr := h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, "settings.alert", string(sw), ip, "alert_failed", md); aerr != nil {
-			log.Printf("WARNING: audit log write failed: %v", aerr)
-		}
 	default:
 		msg += " No alert was sent: no notify_url is set."
 	}
@@ -173,9 +173,28 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 	h.answerSetting(w, msg, problem)
 }
 
+// maySwitch answers with the reason unless the login that asked for the change
+// is still signed in and its password was typed lately enough. requireRecent
+// checked that too, but a change can wait for its turn, the disk and an alert.
+func (h *Handler) maySwitch(w http.ResponseWriter, r *http.Request, sw settings.Switch, to string) bool {
+	if !h.stillSignedIn(r) {
+		h.denySecret(w, r, "settings.change", string(sw), "signed_out", "Your sign-in changed. Nothing was changed. Reload the page.", "to", to)
+		return false
+	}
+	if l, ok := requestLogin(r); !ok || !l.recent(time.Now()) {
+		if h.deps.Audit != nil {
+			ip := extractClientIP(r)
+			h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, "settings.change", string(sw), ip, "password_too_old", h.auditMeta(r, "to", to))
+		}
+		askPassword(w)
+		return false
+	}
+	return true
+}
+
 // alertSetting sends the alert about a change and says how that went: "sent",
-// "failed" or "unset" (nowhere to send it).
-func (h *Handler) alertSetting(r *http.Request, text string) string {
+// "failed" (which is audited) or "unset" (nowhere to send it).
+func (h *Handler) alertSetting(r *http.Request, sw settings.Switch, text string, md map[string]string) string {
 	if h.deps.Notify == nil || !h.deps.Notify.NotifyConfigured() {
 		return "unset"
 	}
@@ -184,6 +203,9 @@ func (h *Handler) alertSetting(r *http.Request, text string) string {
 		c.Login, c.Device = l.ID, l.Device
 	}
 	if h.deps.Notify.NotifySetting(c) != nil {
+		if err := h.deps.Audit.LogDeniedWithMetadata("dashboard@"+c.IP, "settings.alert", string(sw), c.IP, "alert_failed", md); err != nil {
+			log.Printf("WARNING: audit log write failed: %v", err)
+		}
 		return "failed"
 	}
 	return "sent"

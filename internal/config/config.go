@@ -36,8 +36,8 @@ type Config struct {
 
 	// file is the path Load was given, "" if this was not loaded.
 	file string
-	// raw is what Load read there, for IsSet.
-	raw []byte
+	// keys is what the file sets (keys.go).
+	keys map[string]keyInfo
 
 	// removed lists the removed settings Load found in the file (removed.go);
 	// Validate refuses to start while any are left.
@@ -345,16 +345,10 @@ func Load(path string) (*Config, error) {
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
-	cfg.raw = data
+	cfg.keys = indexKeys(data)
 	cfg.removed = removed.Find(data, removedSettings)
 
 	return cfg, nil
-}
-
-// IsSet reports whether the config file has this setting ("dashboard.reveal").
-// "dashboard.*" asks whether the block holds anything.
-func (c *Config) IsSet(path string) bool {
-	return removed.Has(c.raw, path)
 }
 
 // settingsFileName is the settings file, kept next to the ACL file.

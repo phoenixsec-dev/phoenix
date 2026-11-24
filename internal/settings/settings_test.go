@@ -1,7 +1,9 @@
 package settings
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -50,7 +52,9 @@ func TestUnusableFileIsSafeSide(t *testing.T) {
 	for name, content := range map[string]string{
 		"empty": "", "cut off": `{"version":1,"switched_off":["al`, "null": "null", "no list": `{"version":1}`,
 		"newer layout": `{"version":2,"switched_off":[]}`, "wrong type": `{"version":1,"switched_off":"show_secrets"}`,
-		"too big": `{"version":1,"switched_off":[]}` + string(make([]byte, maxFileSize)),
+		"null name": `{"version":1,"switched_off":[null]}`, "empty name": `{"version":1,"switched_off":[""]}`,
+		"odd name": `{"version":1,"switched_off":["a\nb"]}`,
+		"too big":  `{"version":1,"switched_off":[]}` + string(make([]byte, maxFileSize)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "s.json")
@@ -87,6 +91,27 @@ func TestUnknownSwitchIsKept(t *testing.T) {
 	}
 	if got := Open(path).SwitchedOff(); !reflect.DeepEqual(got, []Switch{Always, "later"}) {
 		t.Errorf("got %v", got)
+	}
+}
+
+// A save the next start would refuse to read is refused now.
+func TestTooMuchToSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.json")
+	var names []string
+	for i := range 4000 {
+		names = append(names, fmt.Sprintf("later_%04d", i))
+	}
+	b, _ := json.Marshal(map[string]any{"version": 1, "switched_off": names})
+	if len(b) > maxFileSize {
+		t.Fatal("too big to load")
+	}
+	os.WriteFile(path, b, 0600)
+	s := Open(path)
+	if s.Problem() != "" || s.Set(Always, false) == nil || s.Off(Always) {
+		t.Error("saved, or changed")
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(b) {
+		t.Error("the file changed")
 	}
 }
 

@@ -59,18 +59,6 @@ func Find(data []byte, fields []Field) []string {
 	return out
 }
 
-// Has reports whether data holds the key path ("dashboard.reveal"), read the way
-// Find reads it.
-func Has(data []byte, path string) bool {
-	if len(bytes.TrimSpace(data)) == 0 {
-		return false
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	root, err := readNode(dec)
-	return err == nil && len(match(root, strings.Split(path, "."), "", "")) > 0
-}
-
 // node is one JSON value. Objects keep every key in file order, duplicates
 // included, which a Go map would lose.
 type node struct {

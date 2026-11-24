@@ -87,12 +87,23 @@
         wire(card);
     }
     // refreshToken gives a card the form token of the login now in use, in case
-    // someone signed in again in another tab, and touches nothing else on it.
+    // someone signed in again in another tab, and touches nothing else on it but Always.
     function refreshToken(card, html) {
         var fresh = toElement(html);
         fresh = fresh && fresh.querySelector('input[name=_csrf]');
         var old = card.querySelector('input[name=_csrf]');
         if (fresh && old) old.value = fresh.value;
+        syncAlways(card, toElement(html));
+    }
+    // syncAlways follows Always being switched on the Settings page while the
+    // card is open. Ticked boxes and typed notes stay.
+    function syncAlways(card, fresh) {
+        if (!fresh || card.dataset.busy || card.classList.contains('rq-done')) return;
+        var want = fresh.querySelector('button[value=always]'), have = card.querySelector('button[value=always]');
+        if (!want === !have) return;
+        if (have) have.remove(); else card.querySelector('.rq-buttons').appendChild(want);
+        var facts = card.querySelector('.rq-facts'), now = fresh.querySelector('.rq-facts');
+        if (facts && now) facts.replaceWith(now);
     }
     function arm(card) {
         var buttons = card.querySelectorAll('button[name=choice]');

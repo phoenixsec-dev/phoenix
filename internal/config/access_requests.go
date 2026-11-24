@@ -291,7 +291,9 @@ func (c *Config) ValidateSettingsStorePath() error {
 		"set dashboard.settings_path to a regular file path",
 		"set dashboard.settings_path to a separate file such as %q", "phoenix-dashboard-settings.json",
 		struct{ field, path string }{"access_requests grants file", c.GrantStorePath()},
-		struct{ field, path string }{"role sessions file", c.SessionStorePath()})
+		struct{ field, path string }{"role sessions file", c.SessionStorePath()},
+		// Also while SSH is off: the key must be there when it is turned on again.
+		struct{ field, path string }{"ssh_ca key", c.SSHCAKeyPath()})
 }
 
 // validateOwnFile checks that file (a file the server writes by itself) is
