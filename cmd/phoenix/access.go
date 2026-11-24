@@ -52,6 +52,10 @@ type accessRequestView struct {
 	Always   bool             `json:"always"`
 	MaxUses  int64            `json:"max_uses"`
 	UsesLeft map[string]int64 `json:"uses_left"`
+	// The key a yes would register, and what an approver should know about it.
+	NewSealKey          string `json:"new_seal_key"`
+	OtherKeyRefusedAt   string `json:"other_key_refused_at"`
+	OtherKeyRefusedFrom string `json:"other_key_refused_from"`
 }
 
 // grantView is the subset of a grant's JSON the CLI prints.
@@ -155,10 +159,15 @@ func cmdRequest(args []string) error {
 	if err := requireBootstrapAuth(); err != nil {
 		return err
 	}
+	key, err := keyForRequest()
+	if err != nil {
+		return err
+	}
+	if key.note != "" {
+		fmt.Fprintln(os.Stderr, "Note: "+key.note)
+	}
 	var rq accessRequestView
-	code, err := apiJSON("POST", "/v1/access-requests", map[string]any{
-		"paths": paths, "action": "read_value", "reason": reason, "ttl": ttl,
-	}, &rq)
+	code, err := apiJSON("POST", "/v1/access-requests", readRequestBody(paths, reason, ttl, key), &rq)
 	if err != nil {
 		return err
 	}
@@ -166,10 +175,31 @@ func cmdRequest(args []string) error {
 		fmt.Fprintln(os.Stderr, "An identical request is already pending; showing it.")
 	}
 	printRequest(rq)
+	if line := newKeyLine(rq, key); line != "" {
+		fmt.Println("Key:     " + line)
+	}
 	if !wait {
 		return nil
 	}
 	return waitForDecision(rq)
+}
+
+// readRequestBody is the request to read paths, with the key it brings.
+func readRequestBody(paths []string, reason, ttl string, key askKey) map[string]any {
+	body := map[string]any{"paths": paths, "action": "read_value", "reason": reason, "ttl": ttl}
+	if key.public != "" {
+		body["seal_public_key"] = key.public
+	}
+	return body
+}
+
+// newKeyLine tells the agent that its request brings a new key, and where the
+// private half is. "" when it brings none.
+func newKeyLine(rq accessRequestView, key askKey) string {
+	if key.public == "" || rq.NewSealKey != key.public {
+		return ""
+	}
+	return "new; a yes registers " + key.public + " (private half stays in " + key.path + ")"
 }
 
 // cmdRequestStatus prints one request and what to do next.
@@ -387,6 +417,8 @@ func cmdWhoami(args []string) error {
 			Enabled           bool `json:"enabled"`
 			SealedRequired    bool `json:"sealed_required"`
 			SealKeyRegistered bool `json:"seal_key_registered"`
+
+			SealPublicKey string `json:"seal_public_key"`
 		} `json:"access_requests"`
 	}
 	if _, err := apiJSON("GET", "/v1/whoami", nil, &w); err != nil {
@@ -426,6 +458,9 @@ func cmdWhoami(args []string) error {
 	}
 	fmt.Printf("Requests:  enabled=%v sealed_required=%v seal_key_registered=%v\n",
 		w.Access.Enabled, w.Access.SealedRequired, w.Access.SealKeyRegistered)
+	if w.Access.SealPublicKey != "" {
+		fmt.Printf("Seal key:  %s\n", cleanServerText(w.Access.SealPublicKey))
+	}
 	return nil
 }
 
@@ -449,6 +484,9 @@ func cmdPending(args []string) error {
 			cleanServerText(r.Action), cleanServerText(r.RequestedTTL), cleanServerText(r.ExpiresAt))
 		for _, p := range r.Paths {
 			fmt.Printf("      %s\n", cleanPath(p))
+		}
+		if r.NewSealKey != "" {
+			fmt.Printf("      brings a new key: %s\n", cleanServerText(r.NewSealKey))
 		}
 	}
 	return nil
@@ -537,6 +575,9 @@ func cmdApproveAccess(args []string) error {
 		}
 	}
 	body := map[string]any{}
+	if rq.NewSealKey != "" {
+		body["seal_public_key"] = rq.NewSealKey // the one just shown
+	}
 	if paths != nil {
 		body["paths"] = paths
 	}
@@ -628,6 +669,13 @@ func approvalPrompt(rq accessRequestView, keep []string, ttl string, uses int64)
 	fmt.Fprintf(&b, "  TTL:     %s (requested %s)\n", cleanServerText(ttl), cleanServerText(rq.RequestedTTL))
 	if uses > 0 {
 		fmt.Fprintf(&b, "  Uses:    %d of each path\n", uses)
+	}
+	if rq.NewSealKey != "" {
+		fmt.Fprintf(&b, "  New key: %s\n           a yes also registers it as this agent's seal key\n", cleanServerText(rq.NewSealKey))
+	}
+	if rq.OtherKeyRefusedAt != "" {
+		fmt.Fprintf(&b, "  WARNING: somebody with the same token also asked with a different key, from %s at %s; refused\n",
+			cleanServerText(rq.OtherKeyRefusedFrom), cleanServerText(rq.OtherKeyRefusedAt))
 	}
 	fmt.Fprintf(&b, "  Agent says (not verified): %s\n", cleanServerText(rq.Reason))
 	fmt.Fprintln(&b, "  Revoking later does not recall a value already used.")

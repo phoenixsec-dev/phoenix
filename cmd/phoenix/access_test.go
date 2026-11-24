@@ -124,7 +124,7 @@ func TestRequestCommand(t *testing.T) {
 	if err := cmdRequest([]string{"phoenix://infra/a", "--reason", "backup", "--ttl", "30m"}); err != nil {
 		t.Fatal(err)
 	}
-	want := `POST /v1/access-requests {"action":"read_value","paths":["infra/a"],"reason":"backup","ttl":"30m"}`
+	want := "GET /v1/whoami\n" + `POST /v1/access-requests {"action":"read_value","paths":["infra/a"],"reason":"backup","ttl":"30m"}`
 	if got := log.String(); got != want {
 		t.Fatalf("calls:\n%s\nwant:\n%s", got, want)
 	}
@@ -169,7 +169,7 @@ func TestMCPRequestUseTool(t *testing.T) {
 	if isErr || !strings.Contains(out, "request_id: "+testReqID) || strings.Contains(out, "HOSTILE") {
 		t.Fatalf("tool output (err=%v): %q", isErr, out)
 	}
-	if !strings.HasPrefix(log.String(), "POST /v1/access-requests ") {
+	if !strings.HasPrefix(log.String(), "GET /v1/whoami\nPOST /v1/access-requests ") {
 		t.Fatalf("calls: %s", log.String())
 	}
 	if out, isErr := mcpDispatchTool("phoenix_request_status", json.RawMessage(`{"request_id":"../secrets"}`), nil); !isErr {

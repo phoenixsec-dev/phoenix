@@ -65,7 +65,7 @@ func resolveForExec(ctx context.Context, refs []string, sealKey *[32]byte) (exec
 		}
 	}
 	// Grants are sealed to the agent's registered key, not to the role's.
-	own, err := loadSealKey()
+	own, err := ownSealKey()
 	if err != nil {
 		return res, fmt.Errorf("loading seal key: %w", err)
 	}

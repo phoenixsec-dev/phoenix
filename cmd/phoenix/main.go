@@ -372,6 +372,7 @@ Environment:
   PHOENIX_CA_CERT      CA certificate for TLS verification
   PHOENIX_ALLOW_PLAINTEXT Hosts (comma list) to skip the plaintext http:// warning for
   PHOENIX_SEAL_KEY     Seal private key file (enables sealed mode)
+  PHOENIX_KEY_DIR      Where phoenix request keeps the key it makes (default ~/.config/phoenix/keys)
   PHOENIX_POLICY       Path to attestation policy file (JSON)
   PHOENIX_ROLE         Role name for auto-mint session identity`)
 }
@@ -1653,8 +1654,10 @@ func cmdExec(args []string) error {
 	if len(resolveErrors) > 0 {
 		for ref, errMsg := range resolveErrors {
 			fmt.Fprintf(os.Stderr, "error resolving %s: %s\n", displayRef(ref), formatRefError(ref, errMsg, resolveErrorCodes))
-			if resolveErrorCodes[ref].Code == "SEALED_REQUIRED" && os.Getenv("PHOENIX_SEAL_KEY") == "" {
-				fmt.Fprintln(os.Stderr, "  set PHOENIX_SEAL_KEY to this agent's seal key file, then run the same command again")
+			if resolveErrorCodes[ref].Code == "SEALED_REQUIRED" {
+				if hint := missingKeyHint(); hint != "" {
+					fmt.Fprintln(os.Stderr, "  "+hint)
+				}
 			}
 		}
 		return fmt.Errorf("failed to resolve %d reference(s)", len(resolveErrors))
@@ -1732,11 +1735,20 @@ func loadSealKey() (*[32]byte, error) {
 	return crypto.LoadSealPrivateKey(keyPath)
 }
 
-// loadSealKeyForRequest loads the seal private key for normal CLI requests.
+// loadSealKeyForRequest loads the seal private key for normal CLI requests: the
+// one set up, or the one phoenix request made for this agent (keptkey.go).
+func loadSealKeyForRequest() (*[32]byte, error) {
+	if os.Getenv("PHOENIX_ROLE") != "" {
+		return configuredSealKey()
+	}
+	return ownSealKey()
+}
+
+// configuredSealKey loads the seal private key somebody set up.
 //
 // For role-bound sessions, this includes the per-role session key location
 // (~/.phoenix/session-seal-<role>.key) so request headers match session binding.
-func loadSealKeyForRequest() (*[32]byte, error) {
+func configuredSealKey() (*[32]byte, error) {
 	if role := os.Getenv("PHOENIX_ROLE"); role != "" {
 		priv, _, err := ensureSealKey(role)
 		if err != nil {
@@ -1828,8 +1840,10 @@ func cmdKeypairGenerate(args []string) error {
 
 	// Determine output path
 	if output == "" {
-		home, _ := os.UserHomeDir()
-		dir := filepath.Join(home, ".config", "phoenix", "keys")
+		dir, err := keyDir()
+		if err != nil {
+			return err
+		}
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return fmt.Errorf("creating key directory: %w", err)
 		}
@@ -1909,7 +1923,7 @@ func cmdKeypairGenerate(args []string) error {
 	fmt.Printf("  private key: %s\n", output)
 	fmt.Printf("  public key:  %s\n", pubEncoded)
 	fmt.Println()
-	fmt.Printf("Set PHOENIX_SEAL_KEY=%s to enable sealed mode\n", output)
+	fmt.Printf("Set PHOENIX_SEAL_KEY=%s where the agent runs\n", output)
 	return nil
 }
 

@@ -187,7 +187,7 @@ var mcpSessionTools = []mcpTool{
 var mcpAccessTools = []mcpTool{
 	{
 		Name:        "phoenix_request_use",
-		Description: "Ask a human for temporary use of exact secret paths you were denied (next step request_use). A human answers in the Phoenix dashboard: no, once (one use), a time like 15 minutes, or always. Check the answer with phoenix_request_status. After a no, do not ask again: ask the user in chat. Approved secrets are used through phoenix exec, not returned here. Runs on the agent's own identity, also when this server uses a role.",
+		Description: "Ask a human for temporary use of exact secret paths you were denied (next step request_use). A human answers in the Phoenix dashboard: no, once (one use), a time like 15 minutes, or always. Check the answer with phoenix_request_status. After a no, do not ask again: ask the user in chat. Approved secrets are used through phoenix exec, not returned here. No setup is needed first: if this agent has no seal key, the request makes one on this machine and a yes registers it. Runs on the agent's own identity, also when this server uses a role.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -289,8 +289,10 @@ func cmdMCP(args []string) error {
 		return err
 	}
 
-	// Load seal key if configured (supports role-bound session keys).
-	sealKey, err := loadSealKeyForRequest()
+	// Load seal key if configured (supports role-bound session keys). A key kept
+	// by phoenix request is not used here: it would turn every value these tools
+	// return into a sealed token. Approved secrets go through phoenix exec.
+	sealKey, err := configuredSealKey()
 	if err != nil {
 		return fmt.Errorf("loading seal key: %w", err)
 	}
@@ -816,22 +818,33 @@ func mcpToolRequestUse(args json.RawMessage, logger *log.Logger) (string, bool) 
 	for i, p := range params.Paths {
 		params.Paths[i] = strings.TrimPrefix(p, "phoenix://")
 	}
-	body, _ := json.Marshal(map[string]any{"paths": params.Paths, "action": "read_value", "reason": params.Reason, "ttl": params.TTL})
+	key, err := keyForRequest()
+	if err != nil {
+		return err.Error(), true
+	}
+	body, _ := json.Marshal(readRequestBody(params.Paths, params.Reason, params.TTL, key))
 	resp, err := ownIdentityRequest("POST", "/v1/access-requests", body, nil)
 	if err != nil {
 		return fmt.Sprintf("Request failed: %v", err), true
 	}
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(resp.Body)
+	note := ""
+	if key.note != "" {
+		note = "\nnote: " + key.note
+	}
 	if resp.StatusCode != 200 && resp.StatusCode != 201 {
-		return mcpFormatDenial(respBody, resp.StatusCode), true
+		return mcpFormatDenial(respBody, resp.StatusCode) + note, true
 	}
 	var rq accessRequestView
 	if err := json.Unmarshal(respBody, &rq); err != nil {
 		return fmt.Sprintf("Failed to decode response: %v", err), true
 	}
+	if line := newKeyLine(rq, key); line != "" {
+		note = "\nkey: " + line
+	}
 	logger.Printf("access request %s (%d paths)", cleanServerText(rq.ID), len(rq.Paths))
-	return mcpRequestText(rq), false
+	return mcpRequestText(rq) + note, false
 }
 
 // mcpToolRequestStatus handles phoenix_request_status.

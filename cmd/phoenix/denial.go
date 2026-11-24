@@ -83,6 +83,7 @@ var knownDenialCodes = map[string]bool{
 	"REQUEST_COOLDOWN": true, "UNKNOWN_AGENT": true, "AUDIT_WRITE_FAILED": true,
 	"STORE_WRITE_FAILED": true, "REVOKE_NOT_DURABLE": true, "AGENT_DELETE_ACL_FAILED": true,
 	"CREDENTIAL_CHANGED": true, "ALWAYS_NOT_ALLOWED": true, "ACL_WRITE_FAILED": true,
+	"SEAL_KEY_EXISTS": true, "SEAL_KEY_CONFLICT": true, "SEAL_KEY_NOT_SHOWN": true,
 }
 
 // denialHint returns the hint for a denial. The server's next_step is used
