@@ -14,7 +14,8 @@ phoenix set personal/petstore -d "Pet food account" --username me@example.com --
 phoenix get myapp/db-password
 
 # List secrets with their descriptions (never values).
-# myapp, myapp/ and myapp/* all mean the folder myapp/
+# myapp, myapp/ and myapp/* all mean the folder myapp/. A folder with ? or [ in
+# its name needs the slash at the end: phoenix list 'what?/'
 phoenix list myapp/
 phoenix list --tag prod          # only secrets tagged prod
 phoenix list myapp/ --names      # bare paths, one per line, for scripts
@@ -44,8 +45,8 @@ reads or writes the value, so "created by" and "updated" (who wrote the value,
 and when) stay as they were; the change is in the audit log as `describe` with
 the names of the changed fields. `phoenix set` without `--username` or `--url`
 keeps what is stored. A link must be a full `http://` or `https://` address
-with no password in it. `describe`, `info` and `set` refuse a name with `?`, `#`
-or `%` in it, which would reach the server as another name. `phoenix list`'s output did not change; usernames and
+with no password in it. A name with `?`, `#` or `%` in it is used exactly as
+typed; quote it, or the shell may change it. `phoenix list`'s output did not change; usernames and
 links are shown by `phoenix info`, MCP `phoenix_list` and the dashboard, to
 callers with `list` on the path. An older server has no `describe` (the CLI
 says so) and ignores a username or link sent with `set`; the CLI then exits 1
@@ -250,15 +251,18 @@ See [Session Identity](session-identity.md) for full details.
 ## Agent management
 
 ```bash
-# Create an agent with scoped ACL (admin only)
-phoenix agent create deployer \
-  -t "$(openssl rand -hex 32)" \
+# Create an agent with scoped ACL (admin only). Asks for the token (hidden,
+# twice) at a terminal; scripts and generated tokens use --token-stdin.
+# (set -C: never write a token into a file that is already there.)
+# The token file goes to the agent's machine; then delete it here.
+(umask 077; set -C; openssl rand -hex 32 > deployer.token) &&
+phoenix agent create deployer --token-stdin < deployer.token \
   --acl "myapp/**:list,read_value;staging/**:list,read_value,write"
 
 # Update an existing agent (re-create with --force). A different token ends
 # the agent's role sessions.
-phoenix agent create deployer \
-  -t "$(openssl rand -hex 32)" \
+(umask 077; set -C; openssl rand -hex 32 > deployer-new.token) &&
+phoenix agent create deployer --token-stdin < deployer-new.token \
   --acl "myapp/**:list,read_value,write" --force
 
 # Describe an existing agent (admin only). Its token, permissions and sessions

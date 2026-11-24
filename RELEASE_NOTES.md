@@ -1,6 +1,16 @@
 # Release Notes
 
-## Unreleased
+## v0.25.0 (2026-11-24)
+
+In short: find and use secrets from a phone, answer agents' requests on one live
+page, see who, host and authority in the audit log, and a store that survives
+crashes, full disks and mistakes. Also five security fixes.
+
+**Before upgrading:** run the new `phoenix-server --check-config` on your config,
+since it now refuses settings that name one file twice. If the dashboard is behind
+a reverse proxy, set `dashboard.trusted_proxies`. The server needs to write small
+`.lock` files next to its data files and the master key. Update the server first,
+then every CLI. Showing secret values in the dashboard is off until you turn it on.
 
 ### Machines and identities without a token (server side)
 
@@ -171,12 +181,13 @@ that dies halfway can do to it. Nothing to configure; what changed:
   three are undone now. Replacing a token or deleting an agent still takes
   effect at once even if the save fails, so the old token stays dead at least
   until a restart; the answer to a failed `--force` now says so.
+
 ### One live Requests page: No, Once, 15 minutes or Always
 
 Approvals and Grants were two pages for one thing, neither updated by itself,
 and a request could expire while you looked at the page.
 
-- **Requests** (`/dashboard/requests`) replaces both. A card asks "May vector
+- **Requests** (`/dashboard/requests`) replaces both. A card asks "May courier
   use infra/b2/app-key?" with four buttons: **No**, **Once**, **15 minutes**,
   **Always**. Below: open access with Revoke, what is on Always with Remove,
   requests that expired unanswered, and history. The old addresses redirect.
@@ -281,8 +292,33 @@ the Phoenix host to `NO_PROXY`. If the proxy's own address is `https://`, add it
 CA to the `PHOENIX_CA_CERT` file, but only if you trust that CA to vouch for the
 Phoenix server itself: both connections are checked against the same file.
 
+### Fixed: a name with `?`, `#` or `%` reached another secret
+
+The CLI and MCP put names into web addresses as they were, so
+`phoenix set 'app/key?v2'` wrote `app/key`, `phoenix delete 'app/key#old'`
+deleted `app/key`, and `phoenix agent delete 'bob?x'` deleted the agent `bob`.
+`get`, `list`, `export`, `import`, `keypair show`, `sessions info`, `sessions
+revoke`, `phoenix_get`, `phoenix_list` and `phoenix_session_revoke` had the same
+fault. Every command now acts on exactly the name it was given, and secrets whose
+names already hold these characters can be read, listed, changed and deleted. To
+list a folder with `?` or `[` in its name, end it with `/`.
+`phoenix_unseal` now asks the server about the sealed secret's own name, and
+refuses an answer about another one.
+
+The server refuses a new secret name that is not valid UTF-8: after a restart it
+could have become another name.
+
+**Upgrading:** update the CLI wherever it is installed. Only `keypair show` for an
+agent with `/` in its name needs the new server too. If something stored secrets under names with these characters, look at
+the names without them too: they may have been overwritten. Names the server
+redirected, such as `/app/key` or `app//key`, are now refused. `set` and
+`delete` used to print ok for them and do nothing, and `get` read `app/key`.
+
 ### Smaller things
 
+- `phoenix agent create` asks for the token at a terminal (hidden, twice), or
+  reads it with `--token-stdin`. `-t <token>` still works, but is no longer taught:
+  it puts the token in shell history and the process list.
 - The end-to-end scenarios run in CI on every pull request (into any branch), with two new ones:
   upgrade from the previous release and back on the same files, and a fresh
   install that approves a request.
@@ -294,19 +330,38 @@ Phoenix server itself: both connections are checked against the same file.
 
 Getting one password used to take a terminal, the exact name, and a guess at
 the username. The dashboard now has a **Secrets** page: search by name,
-description, tag or username, open one, copy the username, show or copy the
-password, or copy it and open the page in one tap. You can add a secret (paste,
+description, tag or username, open one and copy the username. With showing turned
+on you can show or copy the password, or copy it and open the page in one tap. You can add a secret (paste,
 type or generate), give one a new value, and edit its description, tags,
 username and link. The dashboard is laid out for a phone first, with one
 navigation, and can be installed as an app. Nothing is stored offline except
 its static files.
 
-**Read this before upgrading if the dashboard is on: the dashboard password now
-opens secrets.** Until now it could only approve access. Anyone who knows it can
-show every value that no policy rule withholds. If it was shared, or an agent
-can read it, change it first (`phoenix-server --hash-password`). To keep values
-out of the dashboard set `"dashboard": {"reveal": false}`; finding, adding and
-editing still work.
+**Showing and copying secrets is off until you turn it on**, after an upgrade and
+on a new install. The dashboard password could only approve access until now; with
+showing on, anyone who knows it can read every value that no policy rule
+withholds. So it is set in the config file only, never from the dashboard:
+
+1. If the password was shared, or an agent can read it, change it first: put the
+   output of `phoenix-server --hash-password` in the config as
+   `dashboard.password_hash`.
+2. In the server's config file, change `"reveal": false` inside `"dashboard"` to
+   `"reveal": true`. If there is no `"reveal"` line (an older config), put `"reveal": true,`
+   right after `"dashboard": {`. Restart: the log says `showing secrets is ON`.
+
+`phoenix-server --init` asks once at a terminal (default no). While it is off,
+the page says so where Show and Copy would be, with that line and the name of the
+file. Finding, adding and editing work without it. A secret whose rule blocks the
+dashboard stays blocked when showing is on.
+
+**Every secret shown or copied pings you**, if notifications are set up
+(`access_requests.notify_url`, also with access requests off): which secret, and
+the login, device and address that did it, never the value. One ping per secret
+and login per 5 minutes. `"dashboard": {"notify_on_reveal": false}` turns it off
+without touching request notifications; the audit line has no switch. A ping that
+fails never stops anything and is logged. Without `notify_url` the page says once
+that nobody is pinged. The ping names the secret whatever `notify_include_paths`
+says, so check who can read that topic.
 
 How it is protected ([threat model](docs/threat-model.md#threats-specific-to-the-dashboard)):
 showing, copying or changing needs the password typed within the last 5
@@ -329,8 +384,6 @@ one, at login too.
   (`PATCH /v1/metadata/{path}`) changes them without reading or writing the
   value. Needs `write` on the path; audited as `describe`; who wrote the value
   and when stays as it was.
-- `phoenix set`, `info` and `describe` refuse a name with `?`, `#` or `%`. It
-  used to reach the server cut short, as another secret's name.
 - A save that fails now leaves the old value in use. Before, the server kept
   serving the new value from memory although it reported an error.
 

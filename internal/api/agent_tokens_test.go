@@ -238,11 +238,11 @@ func TestRemoveTokenEndsGrantsAndLogins(t *testing.T) {
 // T-NT-3a: when the revoke cannot be saved, the token stays.
 func TestRemoveTokenNeedsSavedRevoke(t *testing.T) {
 	e := newGrantEnv(t)
-	e.approve(t, e.request(t, vectorTok, "infra/other"), "")
+	e.approve(t, e.request(t, courierTok, "infra/other"), "")
 	writable := breakDir(t, e.dir)
-	w := e.do("POST", "/v1/agent-tokens/remove", adminTok, `{"name":"vector"}`)
+	w := e.do("POST", "/v1/agent-tokens/remove", adminTok, `{"name":"courier"}`)
 	expect(t, w, http.StatusInternalServerError, CodeRevokeNotDurable)
-	if n, err := e.srv.acl.Authenticate(vectorTok); err != nil || n != "vector" {
+	if n, err := e.srv.acl.Authenticate(courierTok); err != nil || n != "courier" {
 		t.Error("the token is gone although its grants may come back")
 	}
 	// An identity without a token is answered without touching that store.
@@ -251,8 +251,8 @@ func TestRemoveTokenNeedsSavedRevoke(t *testing.T) {
 	}
 	expect(t, e.do("POST", "/v1/agent-tokens/remove", adminTok, `{"name":"bare"}`), http.StatusOK, "")
 	writable()
-	expect(t, e.do("POST", "/v1/agent-tokens/remove", adminTok, `{"name":"vector"}`), http.StatusOK, "")
-	if e.srv.acl.HasToken("vector") {
+	expect(t, e.do("POST", "/v1/agent-tokens/remove", adminTok, `{"name":"courier"}`), http.StatusOK, "")
+	if e.srv.acl.HasToken("courier") {
 		t.Error("the retry did not remove it")
 	}
 }
@@ -374,16 +374,16 @@ func TestTokenReplacedWhileReadingSpendsNoUse(t *testing.T) {
 	for _, read := range [][3]string{{"GET", "/v1/secrets/infra/other", ""}, {"POST", "/v1/resolve", refsBody("infra/other")}, {"POST", "/v1/resolve-approved", refsBody("infra/other")}} {
 		e := newGrantEnv(t)
 		e.set(func(s *config.AccessRequestsSettings) { s.RequireSealed = false })
-		id := e.request(t, vectorTok, "infra/other")
+		id := e.request(t, courierTok, "infra/other")
 		gid := expect(t, e.do("POST", "/v1/access-requests/"+id+"/approve-limited", approverTok, `{"uses":1}`), http.StatusOK, "")["grant_id"]
 		ran := false
 		e.srv.backend = &pausedBackend{e.srv.backend, func() {
 			if !ran {
 				ran = true
-				expect(t, e.do("POST", "/v1/agent-tokens/set", adminTok, `{"name":"vector","token":"another-token"}`), http.StatusOK, "")
+				expect(t, e.do("POST", "/v1/agent-tokens/set", adminTok, `{"name":"courier","token":"another-token"}`), http.StatusOK, "")
 			}
 		}}
-		w := e.do(read[0], read[1], vectorTok, read[2])
+		w := e.do(read[0], read[1], courierTok, read[2])
 		g, ok := e.store.GetGrant(fmt.Sprint(gid))
 		refused := w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden
 		if !ran || !refused || strings.Contains(w.Body.String(), "other-secret-value") || !ok || g.UseCount != 0 {

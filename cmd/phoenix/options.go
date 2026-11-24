@@ -44,8 +44,8 @@ var cmdSpecs = map[string]cmdSpec{
 	"audit": {usage: "phoenix audit [-n N] [-a agent] [-s RFC3339-time] [--who W] [--host H] [--authority A]",
 		opts: map[string]bool{"-n": true, "--last": true, "-a": true, "--agent": true, "-s": true, "--since": true,
 			"--who": true, "--host": true, "--authority": true}},
-	"agent create": {usage: "phoenix agent create <name> -t <token> | --no-token --acl <path:actions;path:actions> [--who W] [--authority A] [--kind K] [--formerly old1,old2] [--force]",
-		opts: map[string]bool{"-t": true, "--token": true, "--acl": true, "--force": false, "--no-token": false,
+	"agent create": {usage: "phoenix agent create <name> --acl <path:actions;path:actions> [--token-stdin | --no-token] [--who W] [--authority A] [--kind K] [--formerly old1,old2] [--force]   (asks for the token unless --token-stdin or --no-token)",
+		opts: map[string]bool{"-t": true, "--token": true, "--token-stdin": false, "--no-token": false, "--acl": true, "--force": false,
 			"--who": true, "--authority": true, "--kind": true, "--formerly": true}},
 	"agent set": {usage: `phoenix agent set <name> [--who W] [--authority A] [--kind K] [--formerly old1,old2]   ("" clears one; the token and sessions carry on)`,
 		opts: map[string]bool{"--who": true, "--authority": true, "--kind": true, "--formerly": true}},
@@ -196,6 +196,9 @@ func usageExit(key string, spec cmdSpec, msg string) {
 func optionNames(spec cmdSpec) []string {
 	var names []string
 	for n := range spec.opts {
+		if n == "-t" || n == "--token" {
+			continue // still works, but not taught (errAgentCreateUsage)
+		}
 		names = append(names, n)
 	}
 	sort.Strings(names)
@@ -206,14 +209,19 @@ func optionNames(spec cmdSpec) []string {
 // phoenix_list prefix) into the folder to list. "services/browser",
 // "services/browser/" and "services/browser/*" all mean "services/browser/".
 // Any other wildcard is an error saying what works, instead of being sent as
-// a secret name the server would answer with a misleading denial.
+// a secret name the server would answer with a misleading denial. A "?" or "["
+// can be part of a folder's name: ending it with "/" says so.
 func listFolder(p string) (string, error) {
 	if p == "" {
 		return "", nil
 	}
 	folder := strings.TrimSuffix(p, "*")
-	if strings.ContainsAny(folder, "*?[") || (folder != p && folder != "" && !strings.HasSuffix(folder, "/")) {
-		return "", fmt.Errorf("%q: list takes a folder (services/browser, services/browser/ or services/browser/*); other wildcards are not supported", p)
+	wild := "*?["
+	if strings.HasSuffix(folder, "/") {
+		wild = "*"
+	}
+	if strings.ContainsAny(folder, wild) || (folder != p && folder != "" && !strings.HasSuffix(folder, "/")) {
+		return "", fmt.Errorf("%q: list takes a folder (services/browser, services/browser/ or services/browser/*); other wildcards are not supported; if ? or [ is part of the name, end it with /", p)
 	}
 	if folder != "" && !strings.HasSuffix(folder, "/") {
 		folder += "/"

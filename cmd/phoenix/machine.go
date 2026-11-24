@@ -3,13 +3,11 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 
-	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/machine"
 )
 
@@ -77,9 +75,9 @@ func machineArgs(key string, args []string, n int) (pos []string, opts map[strin
 
 // machineURL is the address of one machine, or of something under it.
 func machineURL(name string, rest ...string) string {
-	u := "/v1/machines/" + url.PathEscape(name)
+	u := "/v1/machines/" + escapeSegment(name)
 	for _, r := range rest {
-		u += "/" + url.PathEscape(r)
+		u += "/" + escapeSegment(r)
 	}
 	return u
 }
@@ -346,7 +344,7 @@ func cmdAgentSetToken(args []string) error {
 	if err := requireAuth(); err != nil {
 		return err
 	}
-	tok, err := readNewToken(name, stdin)
+	tok, err := readAgentToken(name, stdin, errors.New("usage: "+cmdSpecs["agent set-token"].usage), "nothing was changed")
 	if err != nil {
 		return err
 	}
@@ -355,39 +353,4 @@ func cmdAgentSetToken(args []string) error {
 	}
 	fmt.Printf("token set for %s; any older token and its sessions ended\n", name)
 	return nil
-}
-
-// readNewToken gets a token without it being on the command line: from stdin,
-// or asked for twice at a terminal.
-func readNewToken(name string, stdin bool) (string, error) {
-	var tok string
-	if stdin {
-		data, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			return "", fmt.Errorf("reading stdin: %w", err)
-		}
-		tok = strings.TrimSpace(string(data))
-	} else {
-		if !crypto.IsTerminal() {
-			return "", errors.New("usage: " + cmdSpecs["agent set-token"].usage)
-		}
-		first, err := crypto.PromptPassphraseAllowEmpty(fmt.Sprintf("Token for %s (input hidden): ", name))
-		if err != nil {
-			return "", err
-		}
-		again, err := crypto.PromptPassphraseAllowEmpty("Type it again: ")
-		if err != nil {
-			return "", err
-		}
-		if tok = strings.TrimSpace(first); tok != strings.TrimSpace(again) {
-			return "", errors.New("the tokens do not match; nothing was changed")
-		}
-	}
-	if tok == "" {
-		return "", errors.New("no token given; nothing was changed")
-	}
-	if strings.ContainsFunc(tok, func(r rune) bool { return r <= ' ' || r > '~' }) {
-		return "", errors.New("the token must be one line of plain characters without spaces; nothing was changed")
-	}
-	return tok, nil
 }

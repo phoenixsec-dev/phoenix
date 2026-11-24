@@ -13,7 +13,7 @@
 //	phoenix export <prefix> --format env
 //	phoenix import <file> --prefix <prefix>
 //	phoenix audit [--last N] [--agent <name>] [--since <RFC3339>] [--who W] [--host H] [--authority A]
-//	phoenix agent create <name> --token <token> --acl <path:actions,...> [--force]
+//	phoenix agent create <name> --acl <path:actions,...> [--token-stdin] [--force]
 //	phoenix agent set <name> [--who W] [--authority A] [--kind K] [--formerly old1,old2]
 //	phoenix agent show [name]
 //	phoenix agent list
@@ -344,7 +344,7 @@ Usage:
   phoenix import --from 1password --vault <v> --prefix <p> [--item <name>] [--dry-run] [--skip-existing]
   phoenix audit [-n N] [-a agent] [-s time] [--who W] [--host H] [--authority A]
                                               Query audit log
-  phoenix agent create <name> -t <token> --acl <path:actions;path:actions> [--force]
+  phoenix agent create <name> --acl <path:actions;path:actions> [--token-stdin] [--force]
                                               ACL path globs: ns/* = one level, ns/** = recursive
   phoenix agent set <name> [--who W] [--authority A] [--kind K] [--formerly old1,old2]
                                               Describe an identity; its token and sessions carry on
@@ -548,7 +548,7 @@ func cmdGet(args []string) error {
 		return fmt.Errorf("loading seal key: %w", err)
 	}
 
-	resp, err := apiRequestWithHeaders("GET", "/v1/secrets/"+args[0], nil, sealHeaders(sealPrivKey))
+	resp, err := apiRequestWithHeaders("GET", "/v1/secrets/"+escapeName(args[0]), nil, sealHeaders(sealPrivKey))
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}
@@ -684,9 +684,6 @@ func cmdSet(args []string) error {
 	if path == "" {
 		return setUsage
 	}
-	if err := plainPath(path); err != nil {
-		return err
-	}
 
 	if multiline && !crypto.IsTerminal() {
 		return fmt.Errorf("--multiline needs a terminal; scripts should use --value-stdin")
@@ -713,7 +710,7 @@ func cmdSet(args []string) error {
 	login.addTo(body)
 	bodyBytes, _ := json.Marshal(body)
 
-	resp, err := apiRequest("PUT", "/v1/secrets/"+path, strings.NewReader(string(bodyBytes)))
+	resp, err := apiRequest("PUT", "/v1/secrets/"+escapeName(path), strings.NewReader(string(bodyBytes)))
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}
@@ -749,7 +746,7 @@ func cmdDelete(args []string) error {
 		return fmt.Errorf("usage: phoenix delete <path>")
 	}
 
-	resp, err := apiRequest("DELETE", "/v1/secrets/"+args[0], nil)
+	resp, err := apiRequest("DELETE", "/v1/secrets/"+escapeName(args[0]), nil)
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}
@@ -845,7 +842,7 @@ func fetchListPaths(prefix string) ([]string, error) {
 		return nil, fmt.Errorf("loading seal key: %w", err)
 	}
 
-	resp, err := apiRequestWithHeaders("GET", "/v1/secrets/"+prefix, nil, sealHeaders(sealPrivKey))
+	resp, err := apiRequestWithHeaders("GET", "/v1/secrets/"+escapeName(prefix), nil, sealHeaders(sealPrivKey))
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
@@ -896,7 +893,7 @@ func cmdExport(args []string) error {
 	}
 
 	// Get list of paths
-	resp, err := apiRequestWithHeaders("GET", "/v1/secrets/"+prefix, nil, sealHeaders(sealPrivKey))
+	resp, err := apiRequestWithHeaders("GET", "/v1/secrets/"+escapeName(prefix), nil, sealHeaders(sealPrivKey))
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}
@@ -913,7 +910,7 @@ func cmdExport(args []string) error {
 	}
 
 	for _, path := range listResult.Paths {
-		resp, err := apiRequestWithHeaders("GET", "/v1/secrets/"+path, nil, sealHeaders(sealPrivKey))
+		resp, err := apiRequestWithHeaders("GET", "/v1/secrets/"+escapeName(path), nil, sealHeaders(sealPrivKey))
 		if err != nil {
 			return fmt.Errorf("request failed for %q: %w", path, err)
 		}
@@ -1045,7 +1042,7 @@ func importEnvFile(filePath, prefix string) error {
 			"description": fmt.Sprintf("Imported from %s", filePath),
 		})
 
-		resp, err := apiRequest("PUT", "/v1/secrets/"+secretPath, strings.NewReader(string(body)))
+		resp, err := apiRequest("PUT", "/v1/secrets/"+escapeName(secretPath), strings.NewReader(string(body)))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warning: failed to import %s: %v\n", key, err)
 			continue
@@ -1151,7 +1148,7 @@ func cmdAgentCreate(args []string) error {
 	}
 
 	var name, agentToken, aclStr string
-	var force, noToken bool
+	var force, noToken, tokenStdin, tokenGiven bool
 	labels := map[string]any{}
 	i := 0
 	if i < len(args) && !isOption("agent create", args[i]) {
@@ -1163,8 +1160,10 @@ func cmdAgentCreate(args []string) error {
 		case "-t", "--token":
 			i++
 			if i < len(args) {
-				agentToken = args[i]
+				agentToken, tokenGiven = args[i], true
 			}
+		case "--token-stdin":
+			tokenStdin = true
 		case "--acl":
 			i++
 			if i < len(args) {
@@ -1188,14 +1187,20 @@ func cmdAgentCreate(args []string) error {
 		i++
 	}
 
-	if noToken && (agentToken != "" || force) {
-		return fmt.Errorf("--no-token makes a new identity without a token; leave out -t and --force (to take a token away: phoenix agent remove-token)")
+	if name == "" {
+		return errAgentCreateUsage
 	}
-	if name == "" || (agentToken == "" && !noToken) {
-		return fmt.Errorf("usage: phoenix agent create <name> -t <token> [--acl <path:action,action;path:action>] [--force]")
+	if noToken && (tokenGiven || tokenStdin || force) {
+		return errors.New("--no-token makes a new identity without a token; leave out -t, --token-stdin and --force (to take a token away: phoenix agent remove-token)")
+	}
+	if tokenGiven && tokenStdin {
+		return errors.New("--token-stdin reads the token from stdin; leave out -t")
+	}
+	if tokenGiven && agentToken == "" {
+		return errAgentCreateUsage
 	}
 
-	// Parse ACL string: "openclaw/*:list,read_value;vector/*:list"
+	// Parse ACL string: "openclaw/*:list,read_value;courier/*:list"
 	// Rules separated by ";", actions within a rule separated by ","
 	var permissions []map[string]interface{}
 	if aclStr != "" {
@@ -1225,6 +1230,15 @@ func cmdAgentCreate(args []string) error {
 				"actions": actions,
 			})
 		}
+	}
+
+	// Last, so nobody types a token only to hear that the ACL is wrong.
+	if !tokenGiven && !noToken {
+		t, err := readAgentToken(name, tokenStdin, errAgentCreateUsage, "nothing was created")
+		if err != nil {
+			return err
+		}
+		agentToken = t
 	}
 
 	reqBody := map[string]interface{}{
@@ -1317,7 +1331,7 @@ func cmdAgentDelete(args []string) error {
 	}
 	name := args[0]
 
-	resp, err := apiRequest("DELETE", "/v1/agents/"+name, nil)
+	resp, err := apiRequest("DELETE", "/v1/agents/"+escapeSegment(name), nil)
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}
@@ -1981,7 +1995,7 @@ func cmdKeypairShow(args []string) error {
 	}
 	name := args[0]
 
-	resp, err := apiRequest("GET", "/v1/agents/"+name+"/seal-key", nil)
+	resp, err := apiRequest("GET", "/v1/agents/"+escapeSegment(name)+"/seal-key", nil)
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}
@@ -1997,6 +2011,9 @@ func cmdKeypairShow(args []string) error {
 	}
 	json.NewDecoder(resp.Body).Decode(&result)
 
+	if result.AgentName != name {
+		return fmt.Errorf("the server answered about agent %q, not %q", result.AgentName, name)
+	}
 	fmt.Printf("Agent: %s\n", result.AgentName)
 	if result.SealPublicKey == "" {
 		fmt.Println("Seal key: (none)")
@@ -2650,7 +2667,7 @@ func cmdSessionInfo(args []string) error {
 	}
 
 	sessionID := args[0]
-	resp, err := apiRequest("GET", "/v1/sessions/"+sessionID, nil)
+	resp, err := apiRequest("GET", "/v1/sessions/"+escapeSegment(sessionID), nil)
 	if err != nil {
 		return fmt.Errorf("fetching session: %w", err)
 	}
@@ -2697,7 +2714,7 @@ func cmdSessionRevoke(args []string) error {
 	}
 
 	sessionID := args[0]
-	resp, err := apiRequest("POST", "/v1/sessions/"+sessionID+"/revoke", strings.NewReader("{}"))
+	resp, err := apiRequest("POST", "/v1/sessions/"+escapeSegment(sessionID)+"/revoke", strings.NewReader("{}"))
 	if err != nil {
 		return fmt.Errorf("revoking session: %w", err)
 	}
