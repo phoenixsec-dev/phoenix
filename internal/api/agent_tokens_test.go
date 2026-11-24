@@ -447,6 +447,7 @@ type pausedFS struct {
 	hook func()
 }
 
+// WriteFileAtomic runs the hook right before the real write.
 func (p *pausedFS) WriteFileAtomic(name string, data []byte, perm os.FileMode) error {
 	if p.hook != nil {
 		p.hook()
@@ -475,6 +476,46 @@ func TestTokenReplacedWhileSpending(t *testing.T) {
 		delivered := w.Code == http.StatusOK && strings.Contains(w.Body.String(), "other-secret-value")
 		if !ran || !ok || delivered != (g.UseCount == 1) {
 			t.Errorf("%s %s: ran %v, grant found %v, delivered %v, %d uses", read[0], read[1], ran, ok, delivered, g.UseCount)
+		}
+	}
+}
+
+// The token is replaced inside Spend, just before it checks the credential. The
+// secret in the same batch that costs no use is not handed over either.
+func TestTokenReplacedInsideSpend(t *testing.T) {
+	for _, target := range []string{"/v1/resolve", "/v1/resolve-approved"} {
+		for _, all := range []bool{false, true} {
+			var armed, ran bool
+			var e *grantEnv
+			e = newGrantEnv(t, func(o *grant.Options) {
+				exists := o.AgentExists
+				o.AgentExists = func(name string) bool {
+					if armed && !ran {
+						ran = true
+						expect(t, e.do("POST", "/v1/agent-tokens/set", adminTok, `{"name":"courier","token":"another-token"}`), http.StatusOK, "")
+					}
+					return exists(name)
+				}
+			})
+			e.set(func(s *config.AccessRequestsSettings) { s.RequireSealed = false })
+			anyAgent := func(acl.Agent) error { return nil }
+			if err := errors.Join(e.srv.acl.StageAlways("courier", acl.AlwaysOrigin{RequestID: "req_x", By: "someone"}, []string{"infra/b2/app-key"}, anyAgent),
+				e.srv.acl.FinishAlways("courier", "req_x", anyAgent)); err != nil {
+				t.Fatal(err)
+			}
+			id := e.request(t, courierTok, "infra/other")
+			gid := expect(t, e.do("POST", "/v1/access-requests/"+id+"/approve-limited", approverTok, `{"uses":1}`), http.StatusOK, "")["grant_id"]
+			reads := 0
+			e.srv.backend = &hookBackend{e.srv.backend, func() {
+				if reads++; reads == 2 {
+					armed = true // what asks next is Spend
+				}
+			}}
+			w := e.do("POST", target, courierTok, fmt.Sprintf(`{"refs":["phoenix://infra/b2/app-key","phoenix://infra/other"],"all_or_nothing":%v}`, all))
+			g, ok := e.store.GetGrant(fmt.Sprint(gid))
+			if !ran || w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "values") || strings.Contains(w.Body.String(), "errors") || !ok || g.UseCount != 0 {
+				t.Errorf("%s, all_or_nothing %v: ran %v, %d, grant found %v, %d uses", target, all, ran, w.Code, ok, g.UseCount)
+			}
 		}
 	}
 }
