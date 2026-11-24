@@ -301,3 +301,24 @@ func TestImport1PasswordFieldFiltering(t *testing.T) {
 		}
 	}
 }
+
+// The .env import has neither option. Ignoring them would overwrite secrets in
+// what was asked to be a preview.
+func TestImportEnvRefusesOptionsItLacks(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "app.env")
+	if err := os.WriteFile(file, []byte("KEY=fake\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range [][]string{nil, {"--from", "env"}} {
+		for _, option := range []string{"--dry-run", "--skip-existing"} {
+			withMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("%v %s: %s sent", source, option, r.Method)
+			}, func() {
+				err := cmdImport(append([]string{file, "-p", "app/", option}, source...))
+				if err == nil || !strings.Contains(err.Error(), option) {
+					t.Errorf("%v %s: err = %v", source, option, err)
+				}
+			})
+		}
+	}
+}

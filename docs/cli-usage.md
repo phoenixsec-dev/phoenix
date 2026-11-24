@@ -223,7 +223,8 @@ phoenix export myapp/ --format env > .env
 With a seal key set, sealed answers are opened before they are written. If a
 secret can't be read or opened, `export` stops with an error and a non-zero exit:
 do not keep that file as a backup. A name that `.env` cannot hold (`=`, a leading
-`#`, spaces or line breaks) is refused too; use `--format json` for those.
+`#`, spaces or line breaks) and two names that become one (`db-key` and `db_key`)
+are refused too; use `--format json` for those.
 
 ## Session management
 

@@ -886,7 +886,7 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 	// Go routes HEAD here too, and would run the whole read (spending a
 	// one-time use) only to throw the value away.
 	if r.Method == http.MethodHead && path != "" && !strings.HasSuffix(path, "/") {
-		w.Header().Set("Allow", "GET, PUT, DELETE")
+		w.Header().Set("Allow", "GET, PUT, POST, DELETE")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}

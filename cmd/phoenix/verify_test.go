@@ -75,12 +75,29 @@ func TestVerifyFailsOnUnopenableSeal(t *testing.T) {
 	})
 }
 
-// No error and no value is not OK.
+// No error and no value, or the sealed value of another reference, is not OK.
 func TestVerifyFailsOnMissingValue(t *testing.T) {
-	t.Setenv("PHOENIX_SEAL_KEY", "")
-	withMockServer(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"values":{}}`)) }, func() {
-		if _, err := verifyFile(t); err == nil {
-			t.Error("a reference without a value was verified")
-		}
-	})
+	kp := useSealKey(t)
+	keyFile := os.Getenv("PHOENIX_SEAL_KEY")
+	swapped, _ := crypto.SealValue("ns/other", "phoenix://ns/other", "fake-sealed", &kp.PublicKey)
+	for name, tc := range map[string]struct {
+		key    string
+		answer map[string]any
+		args   []string
+	}{
+		"no value":          {"", map[string]any{"values": map[string]any{}}, nil},
+		"null":              {"", map[string]any{"values": map[string]any{"phoenix://ns/secret": nil}}, nil},
+		"null, dry run":     {"", map[string]any{"values": map[string]any{"phoenix://ns/secret": nil}}, []string{"--dry-run"}},
+		"null, sealed":      {keyFile, map[string]any{"sealed_values": map[string]any{"phoenix://ns/secret": nil}}, nil},
+		"another reference": {keyFile, map[string]any{"sealed_values": map[string]any{"phoenix://ns/secret": swapped}}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("PHOENIX_SEAL_KEY", tc.key)
+			withMockServer(t, func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(tc.answer) }, func() {
+				if _, err := verifyFile(t, tc.args...); err == nil {
+					t.Error("verified")
+				}
+			})
+		})
+	}
 }

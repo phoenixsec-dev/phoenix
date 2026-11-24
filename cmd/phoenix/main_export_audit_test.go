@@ -143,6 +143,7 @@ func TestCmdExportRefusesNamesEnvCannotHold(t *testing.T) {
 	t.Setenv("PHOENIX_SEAL_KEY", "")
 	for path, refused := range map[string]bool{
 		"app/a=b": true, "app/#old": true, "app/two words": true, "app/a\nb": true, "app/a\tb": true, "app/sub/a=b": true,
+		"app/FIRST": true, "app/fi-rst": false,
 		"app/key": false, "app/key#old": false, "app/server.crt": false, "app/2fa": false, "a=b/key": false,
 	} {
 		reads := 0

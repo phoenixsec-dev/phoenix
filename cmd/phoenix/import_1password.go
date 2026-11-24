@@ -95,11 +95,15 @@ func import1Password(vault, itemFilter, prefix string, dryRun, skipExisting bool
 				fmt.Fprintf(os.Stderr, "warning: failed to import %s: %v\n", secretPath, err)
 				continue
 			}
-			answer, _ := io.ReadAll(resp.Body)
+			// A 405 that is not our JSON: the server has no such route.
+			var first [1]byte
+			tooOld := false
+			if skipExisting && resp.StatusCode == http.StatusMethodNotAllowed {
+				_, err := io.ReadFull(resp.Body, first[:])
+				tooOld = err != nil || first[0] != '{'
+			}
 			resp.Body.Close()
-
-			// Not our JSON: the server has no such route.
-			if skipExisting && resp.StatusCode == http.StatusMethodNotAllowed && !strings.HasPrefix(string(answer), "{") {
+			if tooOld {
 				return fmt.Errorf("this Phoenix server is too old for --skip-existing; update phoenix-server")
 			}
 			if skipExisting && resp.StatusCode == http.StatusConflict {

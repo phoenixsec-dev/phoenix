@@ -902,9 +902,17 @@ func cmdExport(args []string) error {
 	}
 
 	// Checked before any value is read, so a refusal costs nothing.
-	for _, path := range listResult.Paths {
-		if format == "env" && !fitsEnv(exportName(path)) {
-			return fmt.Errorf("a .env file cannot hold the name of %q: it would be read back as something else. Nothing was exported; use -f json, or export another folder", path)
+	if format == "env" {
+		names := map[string]string{}
+		for _, path := range listResult.Paths {
+			name := exportName(path)
+			if !fitsEnv(name) {
+				return fmt.Errorf("a .env file cannot hold the name of %q: it would be read back as something else. Nothing was exported; use -f json, or export another folder", path)
+			}
+			if other, taken := names[name]; taken {
+				return fmt.Errorf("%q and %q would both be %s in a .env file, and only one would be read back. Nothing was exported; use -f json, or export another folder", other, path, name)
+			}
+			names[name] = path
 		}
 	}
 
@@ -1035,6 +1043,9 @@ func cmdImport(args []string) error {
 		}
 		return import1Password(vault, item, prefix, dryRun, skipExisting)
 	case "", "env":
+		if dryRun || skipExisting {
+			return fmt.Errorf("--dry-run and --skip-existing only work with --from 1password; nothing was imported")
+		}
 		return importEnvFile(filePath, prefix)
 	default:
 		return fmt.Errorf("unknown import source %q (supported: 1password, env)", from)

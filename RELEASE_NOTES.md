@@ -20,7 +20,8 @@ The 1Password import read each secret to see if it was there. A caller who may
 write but not read got a denial, taken for "not there", and the secret was
 replaced. It now uses a create-only write, `POST /v1/secrets/{path}`, which
 answers 409 if the secret exists. That needs the new server; against an older
-one `--skip-existing` stops and says so.
+one `--skip-existing` stops and says so. The `.env` import has neither
+`--skip-existing` nor `--dry-run` and silently ignored both; it now refuses them.
 
 ### Fixed: a session token was accepted as an agent's token
 
@@ -35,7 +36,7 @@ with `agent create --force`.
 It reported a secret that is only served sealed as denied, though `phoenix exec`
 gets it, and under `PHOENIX_ROLE` it failed altogether. Both modes now send the
 seal key. A full verify also opens the answer without printing it, and a
-reference the server gave no value for now fails.
+reference the server gave no value for, or another one's, now fails.
 
 ### Fixed: a mistyped `--config` started a fresh-looking server
 
@@ -79,7 +80,8 @@ The same goes for every restart with the 1Password backend.
   permission, timed out, or the exit code; run `op` yourself for the rest.
 - **`phoenix export` refuses names a `.env` file cannot hold** (`=`, a leading
   `#`, spaces or line breaks), before it reads any value. They were read back as
-  another name, or as a comment. `-f json` takes them.
+  another name, or as a comment. Two names that become one (`db-key` and `db_key`)
+  are refused too. `-f json` takes them all.
 - **The examples no longer need Go.** Without it they use the installed
   `phoenix` and `phoenix-server`.
 

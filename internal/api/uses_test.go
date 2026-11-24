@@ -254,7 +254,7 @@ func TestHeadSpendsNothing(t *testing.T) {
 	head.Header.Set("Authorization", "Bearer "+courierTok)
 	head.Header.Set("X-Phoenix-Seal-Key", e.sealPub)
 	resp, err := http.DefaultClient.Do(head)
-	if err != nil || resp.StatusCode != http.StatusMethodNotAllowed {
+	if err != nil || resp.StatusCode != http.StatusMethodNotAllowed || !strings.Contains(resp.Header.Get("Allow"), "POST") {
 		t.Fatalf("HEAD: %v %v", resp, err)
 	}
 	if got := e.openSealed(t, e.sealedGet("infra/b2/app-key", courierTok)); got != "b2-secret-value" {
