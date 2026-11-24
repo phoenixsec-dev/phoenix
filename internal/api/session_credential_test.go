@@ -870,7 +870,7 @@ func TestSlowBodyAfterTokenReplaced(t *testing.T) {
 		{"POST", "/v1/agents", `{"name":"backdoor","token":"fake","permissions":[]}`},
 		{"POST", "/v1/agents?force=true", `{"name":"admin","token":"fake","permissions":[]}`},
 		{"PUT", "/v1/secrets/test/b", `{"value":"x"}`},
-		{"POST", "/v1/keypair", `{"agent_name":"admin","seal_public_key":"` + strings.Repeat("A", 43) + `="}`},
+		{"POST", "/v1/keypair", `{"agent_name":"admin","seal_public_key":"` + otherKey() + `"}`},
 		{"POST", "/v1/access-requests", `{"paths":["test/a"],"reason":"x"}`},
 		{"POST", "/v1/access-requests/req_x/approve", `{}`},
 		{"POST", "/v1/access-requests/req_x/approve-limited", `{"uses":1}`},

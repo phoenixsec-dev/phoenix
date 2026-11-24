@@ -161,6 +161,7 @@
                 say(card, err.message);
             }).then(function () {
                 delete card.dataset.busy;
+                rev = ''; // what came in meanwhile was not put on this card
                 if (!card.classList.contains('rq-done')) buttons.forEach(function (b) { b.disabled = false; });
                 poll();
             });

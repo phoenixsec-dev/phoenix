@@ -1,10 +1,13 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/grant"
+	"github.com/phoenixsec/phoenix/internal/policy"
+	"github.com/phoenixsec/phoenix/internal/session"
 )
 
 // An agent's first request can bring its seal key: the client made the pair and
@@ -29,25 +32,28 @@ func (s *Server) sealKeyOf(agent string) string {
 // hasSealKey reports whether the agent has a registered seal key.
 func (s *Server) hasSealKey(agent string) bool { return s.sealKeyOf(agent) != "" }
 
-// broughtKey is the key a new request should register: what the caller sent,
-// when the agent has none. "" when it sent none or sent the one it has. An error
-// is why the request is refused.
-func (s *Server) broughtKey(agent, sent string) (string, *ApprovalError) {
+// sealKeyFingerprint names a key without giving it: presenting a key is what
+// require_sealed asks for, so a token alone must not be able to look it up. ""
+// for no key.
+func sealKeyFingerprint(key string) string {
+	pub, err := crypto.DecodeSealKey(key)
+	if err != nil {
+		return ""
+	}
+	return session.SealKeyFingerprint(pub[:])
+}
+
+// decodeBroughtKey is the key sent with a request in its usual spelling, or ""
+// when none was.
+func decodeBroughtKey(sent string) (string, error) {
 	if sent == "" {
 		return "", nil
 	}
 	pub, err := crypto.DecodeSealKey(sent)
 	if err != nil {
-		return "", &ApprovalError{CodeInvalidRequest, "seal_public_key is not a base64 X25519 public key", http.StatusBadRequest}
+		return "", err
 	}
-	key := crypto.EncodeSealKey(pub)
-	switch s.sealKeyOf(agent) {
-	case "":
-		return key, nil
-	case key:
-		return "", nil
-	}
-	return "", &ApprovalError{CodeSealKeyExists, sealKeyExistsDetail, http.StatusConflict}
+	return crypto.EncodeSealKey(pub), crypto.CheckSealPublicKey(pub)
 }
 
 // NewSealKey says what a yes to rq would do with the key it brings: key is the
@@ -81,14 +87,12 @@ func (s *Server) checkNewKey(rq grant.Request, shown string) *ApprovalError {
 	return nil
 }
 
-// keyWouldHelp reports whether a path needs sealed delivery, so an agent with no
-// key has something to ask for even where its access list allows the read.
-func (s *Server) keyWouldHelp(paths []string) bool {
-	if s.policy == nil {
-		return false
-	}
+// keyWouldHelp reports whether a key is all this caller lacks for one of paths,
+// so there is something to ask for even where its access list allows the read.
+func (s *Server) keyWouldHelp(r *http.Request, info *authInfo, paths []string) bool {
 	for _, p := range paths {
-		if rule, _ := s.policy.RuleFor(p); rule != nil && rule.RequireSealed {
+		var denied *policy.DeniedError
+		if errors.As(s.attestFull(r, p, info, false), &denied) && denied.SealedRequired {
 			return true
 		}
 	}

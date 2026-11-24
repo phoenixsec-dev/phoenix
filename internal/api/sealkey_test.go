@@ -17,6 +17,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/grant"
 	"github.com/phoenixsec/phoenix/internal/policy"
+	"github.com/phoenixsec/phoenix/internal/session"
 )
 
 const freshTok = "fresh-token"
@@ -84,7 +85,7 @@ func TestFirstRequestRegistersItsKey(t *testing.T) {
 			expect(t, e.do("POST", "/v1/access-requests", freshTok, askBody("", "infra/other")), http.StatusBadRequest, CodeSealKeyNotRegistered)
 			id := e.ask(t, e.sealPub, "infra/other")
 			view := expect(t, e.do("GET", "/v1/access-requests/"+id, approverTok, ""), http.StatusOK, "")
-			if view["new_seal_key"] != e.sealPub || e.keyOf(t, "fresh") != "" {
+			if view["new_seal_key"] != e.sealPub || view["new_seal_key_fingerprint"] == "" || e.keyOf(t, "fresh") != "" {
 				t.Fatalf("waiting: view %v, key %q", view, e.keyOf(t, "fresh"))
 			}
 			// The answer must be about the key that was shown.
@@ -107,7 +108,7 @@ func TestFirstRequestRegistersItsKey(t *testing.T) {
 			}
 			// The next request needs to bring nothing.
 			who := expect(t, e.do("GET", "/v1/whoami", freshTok, ""), http.StatusOK, "")
-			if who["access_requests"].(map[string]any)["seal_public_key"] != e.sealPub {
+			if who["access_requests"].(map[string]any)["seal_key_fingerprint"] != session.SealKeyFingerprint(e.sealKP.PublicKey[:]) {
 				t.Fatalf("whoami %v", who)
 			}
 			e.request(t, freshTok, "infra/b2/app-key")
@@ -143,7 +144,7 @@ func TestBroughtKeyRefusals(t *testing.T) {
 	// and the refusal says whose job it is.
 	have := e.keyOf(t, "vector")
 	m := post(vectorTok, askBody(have, "infra/other"), http.StatusCreated, "")
-	if m["new_seal_key"] != nil {
+	if m["new_seal_key_fingerprint"] != nil {
 		t.Fatalf("a key the agent has is not new: %v", m)
 	}
 	m = post(vectorTok, askBody(e.sealPub, "infra/b2/app-key"), http.StatusConflict, CodeSealKeyExists)
@@ -185,9 +186,90 @@ func TestOtherKeyOnAWaitingRequest(t *testing.T) {
 		t.Fatalf("%d pending", got)
 	}
 	// What a yes registers is still the key that was shown.
-	e.approve(t, id, `{"seal_public_key":"`+e.sealPub+`"}`)
+	confirm := `{"seal_public_key":"` + e.sealPub + `"}`
+	expect(t, e.do("POST", "/v1/access-requests/"+id+"/approve", approverTok, confirm), http.StatusConflict, CodeSealKeyNotShown)
+	e.approve(t, id, `{"other_key_seen":true,`+confirm[1:])
 	if e.keyOf(t, "fresh") != e.sealPub {
 		t.Fatal("registered another key")
+	}
+}
+
+// Two requests bring a key, one is answered, then another key is offered for the
+// one still waiting: refused because the agent has a key, and shown.
+func TestOtherKeyOnceOneIsRegistered(t *testing.T) {
+	e := newKeyEnv(t)
+	first, second := e.ask(t, e.sealPub, "infra/other"), e.ask(t, e.sealPub, "infra/b2/app-key")
+	e.approve(t, first, `{"seal_public_key":"`+e.sealPub+`"}`)
+	expect(t, e.do("POST", "/v1/access-requests", freshTok, askBody(otherKey(), "infra/b2/app-key")), http.StatusConflict, CodeSealKeyExists)
+	if v := expect(t, e.do("GET", "/v1/access-requests/"+second, approverTok, ""), http.StatusOK, ""); v["other_key_refused_at"] == nil {
+		t.Fatalf("not shown: %v", v)
+	}
+}
+
+// Presenting a registered public key is what require_sealed asks for, so nothing
+// tells it to whoever holds only the token.
+func TestAgentIsNotToldItsKey(t *testing.T) {
+	e := newKeyEnv(t)
+	created := e.do("POST", "/v1/access-requests", freshTok, askBody(e.sealPub, "infra/other"))
+	id := jsonBody(t, created)["id"].(string)
+	look := func(when string) {
+		t.Helper()
+		for _, path := range []string{"/v1/whoami", "/v1/access-requests", "/v1/access-requests/" + id} {
+			if body := e.do("GET", path, freshTok, "").Body.String(); strings.Contains(body, e.sealPub) {
+				t.Errorf("%s: GET %s gives the key", when, path)
+			}
+		}
+	}
+	if strings.Contains(created.Body.String(), e.sealPub) {
+		t.Error("the answer to the request gives the key")
+	}
+	look("waiting")
+	// An approver sees other agents' keys, but not on its own request.
+	e.set(func(c *config.AccessRequestsSettings) { c.Approvers = append(c.Approvers, "fresh") })
+	look("as an approver")
+	e.approve(t, id, `{"seal_public_key":"`+e.sealPub+`"}`)
+	look("registered")
+}
+
+// The token is replaced while whoami runs: the old login is not told about the
+// new token's key.
+func TestWhoamiChecksTheLoginLast(t *testing.T) {
+	e := newKeyEnv(t)
+	e.addSessions(t)
+	tok := e.mintSession(t, "")
+	before := expect(t, e.do("GET", "/v1/whoami", tok, ""), http.StatusOK, "")
+	if _, told := before["access_requests"].(map[string]any)["seal_key_fingerprint"]; told {
+		t.Error("a session is told its agent's key")
+	}
+}
+
+// A key that protects nothing is refused, from a request and from an admin.
+func TestWeakKeysAreRefused(t *testing.T) {
+	e := newKeyEnv(t)
+	zero := strings.Repeat("A", 43) + "="
+	expect(t, e.do("POST", "/v1/access-requests", freshTok, askBody(zero, "infra/other")), http.StatusBadRequest, CodeInvalidRequest)
+	if w := e.do("POST", "/v1/keypair", adminTok, `{"agent_name":"fresh","seal_public_key":"`+zero+`"}`); w.Code != http.StatusBadRequest {
+		t.Errorf("admin: %d", w.Code)
+	}
+	if e.keyOf(t, "fresh") != "" {
+		t.Error("registered")
+	}
+}
+
+// A request whose key an older server dropped: asking again brings the key, and
+// the yes registers it.
+func TestAskAgainAfterAnOlderServer(t *testing.T) {
+	e := newKeyEnv(t)
+	e.set(func(c *config.AccessRequestsSettings) { c.RequireSealed = false })
+	old := e.request(t, freshTok, "infra/other") // keyless, as that server left it
+	e.set(func(c *config.AccessRequestsSettings) { c.RequireSealed = true })
+	id := e.ask(t, e.sealPub, "infra/other")
+	if id == old {
+		t.Fatal("got the old request, which cannot be answered")
+	}
+	e.approve(t, id, `{"seal_public_key":"`+e.sealPub+`"}`)
+	if got := e.openSealed(t, e.sealedGet("infra/other", freshTok)); got != "other-secret-value" {
+		t.Fatal("not usable")
 	}
 }
 
@@ -248,6 +330,15 @@ func TestKeyForAnAllowedSealedPath(t *testing.T) {
 	}
 	e.srv.SetPolicy(pe)
 	expect(t, e.do("POST", "/v1/access-requests", freshTok, askBody("", "infra/other")), http.StatusConflict, CodeAlreadyAllowed)
+	// From an address the policy refuses, a key would not help, and the answer
+	// must not say that the path is sealed.
+	both, err := policy.Load([]byte(`{"attestation": {"infra/**": {"require_sealed": true, "source_ip": ["10.9.9.9"]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.SetPolicy(both)
+	expect(t, e.do("POST", "/v1/access-requests", freshTok, askBody(e.sealPub, "infra/other")), http.StatusConflict, CodeAlreadyAllowed)
+	e.srv.SetPolicy(pe)
 	e.approve(t, e.ask(t, e.sealPub, "infra/other"), `{"seal_public_key":"`+e.sealPub+`"}`)
 	if got := e.openSealed(t, e.sealedGet("infra/other", freshTok)); got != "other-secret-value" {
 		t.Fatalf("read %q", got)
@@ -395,8 +486,8 @@ func TestCrashAtEachStep(t *testing.T) {
 				}
 				old := t.TempDir()
 				copyFiles(t, d, old)
-				// What a server from before this sees of the key.
-				if got := oldSealKey(t, d); (got == key) != (step == "finished") || (got != "" && got != key) {
+				// A server from before this sees no key at any point.
+				if got := oldSealKey(t, d); got != "" {
 					t.Errorf("%s: an older server has key %q", step, got)
 				}
 				a2, s2 := openPair(t, d, nil)

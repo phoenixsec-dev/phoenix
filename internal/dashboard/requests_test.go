@@ -478,7 +478,8 @@ func TestCardWithANewKey(t *testing.T) {
 		t.Error("calls the missing key a problem")
 	}
 	_, feed := e.feed(t, "")
-	in.SealKey = strings.Repeat("A", 43) + "="
+	kp2, _ := crypto.GenerateSealKeyPair()
+	in.SealKey = crypto.EncodeSealKey(&kp2.PublicKey)
 	in.SourceIP = "10.0.0.66"
 	if _, _, err := e.gs.Create(in); grant.CodeOf(err) != grant.CodeSealKeyConflict {
 		t.Fatal(err)
@@ -490,7 +491,14 @@ func TestCardWithANewKey(t *testing.T) {
 	if w := e.answer(t, rq.ID, "once", nil); !strings.Contains(w.Header().Get("Location"), "SEAL_KEY_NOT_SHOWN") {
 		t.Fatalf("got %s", w.Header().Get("Location"))
 	}
-	if w := e.answer(t, rq.ID, "once", url.Values{"path": {"infra/a"}, "key": {key}}); strings.Contains(w.Header().Get("Location"), "error") {
+	// Nor does one from before the second key was refused.
+	if w := e.answer(t, rq.ID, "once", url.Values{"path": {"infra/a"}, "key": {key}}); !strings.Contains(w.Header().Get("Location"), "SEAL_KEY_NOT_SHOWN") {
+		t.Fatalf("got %s", w.Header().Get("Location"))
+	}
+	if page := e.get(t, "/dashboard/requests"); !strings.Contains(page, `name="other_key" value="1"`) {
+		t.Fatal("the card does not say it showed the second key")
+	}
+	if w := e.answer(t, rq.ID, "once", url.Values{"path": {"infra/a"}, "key": {key}, "other_key": {"1"}}); strings.Contains(w.Header().Get("Location"), "error") {
 		t.Fatalf("got %s", w.Header().Get("Location"))
 	}
 	if k, _ := e.acl.GetAgentSealKey("fresh"); k != key {

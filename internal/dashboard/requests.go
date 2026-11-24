@@ -82,6 +82,7 @@ type requestCard struct {
 	Problems   []string // why a yes would fail right now
 	NewKey     string   // the public key a yes would register, else ""
 	OtherKey   string   // the same token also asked with a different key, else ""
+	KeyBlocked string   // why the key it brings makes a yes fail, else ""
 	Delivery   string
 	Attest     []attestFact
 	RecentAsks int // this agent's other requests in the last 24h
@@ -179,7 +180,7 @@ func (h *Handler) card(rq grant.Request, csrf string) requestCard {
 	newKey, blocked := h.deps.Access.NewSealKey(rq)
 	c.NewKey = newKey
 	if blocked {
-		c.Problems = append(c.Problems, "It brings a new key, but the agent has a different one now. A request never replaces a key.")
+		c.KeyBlocked = "It brings a new key, but the agent has a different one now. A request never replaces a key, so only No works here."
 	}
 	if !rq.OtherKeyAt.IsZero() {
 		c.OtherKey = fmt.Sprintf("Somebody with the same token also asked with a different key, from %s at %s UTC. That was refused. If you do not know why there are two, answer No and give the agent a new token.",
@@ -509,7 +510,8 @@ func answerJSON(w http.ResponseWriter, status int, v any) {
 
 // handleAnswer: POST /dashboard/requests/{id}/answer. Form: choice (no, once,
 // time, always, custom), path (repeated; the ticked boxes), key (the new key the
-// card showed, if any), note (for no), ttl and uses (for custom). Every limit is worked out here from the request, never
+// card showed, if any), other_key (the card showed that another was refused), note
+// (for no), ttl and uses (for custom). Every limit is worked out here from the request, never
 // taken from the button.
 func (h *Handler) handleAnswer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -533,7 +535,7 @@ func (h *Handler) handleAnswer(w http.ResponseWriter, r *http.Request) {
 	case "no":
 		_, err = h.deps.Grants.Deny(grant.DenyInput{RequestID: id, Denier: by, DenierIP: ip, Note: r.PostFormValue("note")})
 	case "once", "time", "always", "custom":
-		how := grant.Approval{Paths: r.PostForm["path"], SealKey: r.PostFormValue("key")}
+		how := grant.Approval{Paths: r.PostForm["path"], SealKey: r.PostFormValue("key"), OtherKeySeen: r.PostFormValue("other_key") != ""}
 		if len(how.Paths) == 0 {
 			h.finish(w, r, id, "", "EMPTY_GRANT")
 			return

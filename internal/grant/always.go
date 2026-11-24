@@ -49,6 +49,8 @@ type AlwaysInput struct {
 	ApproverIP string
 	Paths      []string // nil = all requested paths; non-nil must be a non-empty subset
 	Labels     Labels   // the approver's
+	// OtherKeySeen: the human was shown that another key was refused.
+	OtherKeySeen bool
 }
 
 // ApproveAlways answers a pending request with standing read access to its
@@ -73,6 +75,9 @@ func (s *Store) ApproveAlways(in AlwaysInput) (Request, error) {
 	}
 	if !s.exist(r.Agent) {
 		return Request{}, newErr(CodeUnknownAgent, "requesting agent no longer exists")
+	}
+	if err := s.otherKeyShown(r, in.OtherKeySeen); err != nil {
+		return Request{}, err
 	}
 
 	nr := *r

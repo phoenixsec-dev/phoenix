@@ -235,8 +235,10 @@ type Approval struct {
 	Uses   int64         // uses allowed per path; 0 = any number until the time ends
 	Always bool          // standing read access instead of a grant; TTL and Uses do not apply
 	// SealKey is the new key the human was shown; it must be the one the
-	// request brings ("" when it brings none).
-	SealKey string
+	// request brings ("" when it brings none). OtherKeySeen says they were
+	// shown that another key was refused; without it such a yes is refused.
+	SealKey      string
+	OtherKeySeen bool
 }
 
 // Code is a stable error code. internal/api maps each to an HTTP status and
@@ -265,6 +267,7 @@ const (
 	CodeAlwaysNotAllowed   Code = "ALWAYS_NOT_ALLOWED"      // 400: this kind of request has no "always"
 	CodeACLWriteFailed     Code = "ACL_WRITE_FAILED"        // 500: the agent's access list could not be saved
 	CodeSealKeyExists      Code = "SEAL_KEY_EXISTS"         // 409: the agent has another seal key; only an admin replaces it
+	CodeSealKeyNotShown    Code = "SEAL_KEY_NOT_SHOWN"      // 409: the answer did not see what the request brings, or that another key was refused
 	CodeSealKeyConflict    Code = "SEAL_KEY_CONFLICT"       // 409: the same token has a request waiting that brings another key
 	// Why Spend refused a use. They end up as denial reasons, not HTTP codes.
 	CodeGrantUsedUp Code = "GRANT_USED_UP"
@@ -326,6 +329,7 @@ var (
 	ErrAlwaysNotAllowed   = &Error{Code: CodeAlwaysNotAllowed}
 	ErrACLWriteFailed     = &Error{Code: CodeACLWriteFailed}
 	ErrSealKeyExists      = &Error{Code: CodeSealKeyExists}
+	ErrSealKeyNotShown    = &Error{Code: CodeSealKeyNotShown}
 	ErrSealKeyConflict    = &Error{Code: CodeSealKeyConflict}
 )
 

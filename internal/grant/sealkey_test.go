@@ -2,6 +2,7 @@ package grant
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -98,7 +99,13 @@ func TestOtherKeyNotedOnce(t *testing.T) {
 	e.fs.fail("write")
 	_, _, err := e.s.Create(other)
 	wantCode(t, err, CodeSealKeyConflict)
+	if !strings.Contains(err.Error(), "may not see") {
+		t.Fatalf("claims it was shown: %v", err)
+	}
 	e.fs.fail("")
+	// Not retried by the caller: a yes is refused at once, and Tick saves it.
+	_, _, err = e.s.Approve(approveIn(r.ID))
+	wantCode(t, err, CodeSealKeyNotShown)
 	e.s.Tick()
 	for i := range 3 {
 		_, _, err := e.s.Create(other)
@@ -129,5 +136,74 @@ func TestOtherKeyNotedOnce(t *testing.T) {
 	fresh.CredentialFP = "fp-vector-2"
 	if _, _, err := e.s.Create(fresh); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A yes given before another key was refused does not count: the human has not
+// seen that. With every kind of answer.
+func TestYesMustHaveSeenTheOtherKey(t *testing.T) {
+	e, acl := alwaysEnv(t)
+	r := e.createWithKey(t, "key-1", "infra/a")
+	other := bearerIn("vector", "infra/a")
+	other.SealKey = "key-2"
+	_, _, err := e.s.Create(other)
+	wantCode(t, err, CodeSealKeyConflict)
+	_, _, err = e.s.Approve(approveIn(r.ID))
+	wantCode(t, err, CodeSealKeyNotShown)
+	_, err = e.s.ApproveAlways(alwaysIn(r.ID))
+	wantCode(t, err, CodeSealKeyNotShown)
+	in := alwaysIn(r.ID)
+	in.OtherKeySeen = true
+	if _, err := e.s.ApproveAlways(in); err != nil || acl.key != "key-1" {
+		t.Fatalf("%v key %q", err, acl.key)
+	}
+}
+
+// Two requests bring a key and one was answered: the one still waiting shows a
+// different key that is offered, also when the key is refused before Create or
+// is the one an admin registered.
+func TestOtherKeyAfterOneWasAnswered(t *testing.T) {
+	e, _ := alwaysEnv(t)
+	a := e.createWithKey(t, "key-1", "infra/a")
+	b := e.createWithKey(t, "key-1", "infra/b")
+	e.approve(a.ID)
+	other := bearerIn("vector", "infra/b")
+	other.SealKey = "key-2"
+	e.s.NoteOtherKey(other)
+	if got, _ := e.s.GetRequest(b.ID); got.OtherKeyAt.IsZero() {
+		t.Fatal("not noted")
+	}
+	c := e.createWithKey(t, "key-1", "infra/c")
+	other = bearerIn("vector", "infra/c")
+	other.SealKey, other.KeyRegistered = "key-admin", true
+	_, _, err := e.s.Create(other)
+	wantCode(t, err, CodeSealKeyConflict)
+	if got, _ := e.s.GetRequest(c.ID); got.OtherKeyAt.IsZero() {
+		t.Fatal("an admin's key on the same request was not noted")
+	}
+	other.Paths = []string{"infra/d"} // something else: not held up by it
+	got, created, err := e.s.Create(other)
+	if err != nil || !created || got.SealKey != "" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// A key on an identical request that brought none (an older server dropped it,
+// or sealing was turned on since) makes a new request in its place.
+func TestKeyReplacesAKeylessRequest(t *testing.T) {
+	e, _ := alwaysEnv(t)
+	old := e.create("vector", "infra/a")
+	r := e.createWithKey(t, "key-1", "infra/a")
+	if r.ID == old.ID || r.SealKey != "key-1" {
+		t.Fatalf("%+v", r)
+	}
+	if got, _ := e.s.GetRequest(old.ID); got.Status != StatusExpired || got.Note == "" {
+		t.Fatalf("old request: %+v", got)
+	}
+	_, _, err := e.s.Approve(approveIn(old.ID))
+	wantCode(t, err, CodeNotPending)
+	e.reopen()
+	if n := len(e.s.ListRequests("vector", StatusPending)); n != 1 {
+		t.Fatalf("%d pending", n)
 	}
 }

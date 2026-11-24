@@ -254,7 +254,7 @@ func (s *Server) SetSessionStore(ss *session.Store) error {
 // that sessions and running requests are bound to. The credential ID is in it
 // so a token taken away and given out again is a different credential.
 func sessionCredentialFP(a *acl.Agent) string {
-	return grant.BearerFingerprint(a.TokenHash + ":" + a.CredentialID)
+	return a.TokenIssue()
 }
 
 // sessionCredentialCurrent reports whether credentialFP is the fingerprint of
@@ -1970,6 +1970,9 @@ func (s *Server) handleGenerateKeyPair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pubKey, err := crypto.DecodeSealKey(req.SealPublicKey)
+	if err == nil {
+		err = crypto.CheckSealPublicKey(pubKey)
+	}
 	if err != nil {
 		jsonError(w, "invalid seal_public_key: "+err.Error(), http.StatusBadRequest)
 		return
@@ -2137,6 +2140,9 @@ func (s *Server) handleSessionMint(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.SealPublicKey != "" {
 		decoded, err := crypto.DecodeSealKey(req.SealPublicKey)
+		if err == nil {
+			err = crypto.CheckSealPublicKey(decoded)
+		}
 		if err != nil {
 			jsonError(w, "invalid seal_public_key: "+err.Error(), http.StatusBadRequest)
 			return
