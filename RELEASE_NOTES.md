@@ -67,6 +67,12 @@ restart every old token got `SESSION_INVALID`, which clients answer by minting a
 new session. A revoked one now keeps getting `SESSION_REVOKED` ("ask a human").
 The same goes for every restart with the 1Password backend.
 
+### Smaller things
+
+- **Errors from the 1Password CLI no longer repeat what `op` printed,** which can
+  hold a value and went into the server's log. They still say not found, no
+  permission, timed out, or the exit code; run `op` yourself for the rest.
+
 ## v0.25.0 (2026-11-24)
 
 In short: find and use secrets from a phone, answer agents' requests on one live

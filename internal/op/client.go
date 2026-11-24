@@ -1,8 +1,8 @@
 // Package op wraps the 1Password CLI for secret retrieval.
 //
 // All interaction is via exec.Command("op", ...) — no Go SDK exists.
-// The service account token is passed via subprocess environment only
-// and is never logged or returned in error messages.
+// The service account token is passed via subprocess environment only. Neither
+// it nor anything else op prints is logged or returned in error messages.
 package op
 
 import (
@@ -122,7 +122,7 @@ func (c *Client) ListVaults() ([]Vault, error) {
 	}
 	var vaults []Vault
 	if err := json.Unmarshal(out, &vaults); err != nil {
-		return nil, fmt.Errorf("parsing vault list: %w", err)
+		return nil, fmt.Errorf("parsing vault list: %w", errNotJSON)
 	}
 	return vaults, nil
 }
@@ -135,7 +135,7 @@ func (c *Client) ListItems(vault string) ([]Item, error) {
 	}
 	var items []Item
 	if err := json.Unmarshal(out, &items); err != nil {
-		return nil, fmt.Errorf("parsing item list: %w", err)
+		return nil, fmt.Errorf("parsing item list: %w", errNotJSON)
 	}
 	return items, nil
 }
@@ -148,7 +148,7 @@ func (c *Client) GetItem(vault, titleOrID string) (*Item, error) {
 	}
 	var item Item
 	if err := json.Unmarshal(out, &item); err != nil {
-		return nil, fmt.Errorf("parsing item: %w", err)
+		return nil, fmt.Errorf("parsing item: %w", errNotJSON)
 	}
 	return &item, nil
 }
@@ -177,35 +177,33 @@ func (c *Client) run(args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// mapError converts op CLI errors to typed errors.
-func (c *Client) mapError(ctx context.Context, err error, stderr []byte) error {
+// errNotJSON stands in for the JSON error, which quotes from what it read.
+var errNotJSON = errors.New("op printed something other than the JSON expected")
+
+// mapError converts op CLI errors to typed errors. What op printed decides the
+// kind but is never part of the error: errors are logged, and it can hold a
+// value or the token.
+func (c *Client) mapError(ctx context.Context, err error, output []byte) error {
 	if ctx.Err() == context.DeadlineExceeded {
 		return ErrTimeout
 	}
 
-	msg := strings.TrimSpace(string(stderr))
-
-	// Sanitize: never include the token value in error messages.
-	tokenVal := os.Getenv(c.tokenEnv)
-	if tokenVal != "" {
-		msg = strings.ReplaceAll(msg, tokenVal, "[REDACTED]")
-	}
-
+	msg := string(output)
 	if strings.Contains(msg, "isn't an item") ||
 		strings.Contains(msg, "not found") ||
 		strings.Contains(msg, "could not be found") {
-		return fmt.Errorf("%w: %s", ErrNotFound, msg)
+		return ErrNotFound
 	}
 
 	if strings.Contains(msg, "unauthorized") ||
 		strings.Contains(msg, "permission") ||
 		strings.Contains(msg, "Authentication") {
-		return fmt.Errorf("%w: %s", ErrPermission, msg)
+		return ErrPermission
 	}
 
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return fmt.Errorf("op command failed (exit %d): %s", exitErr.ExitCode(), msg)
+		return fmt.Errorf("op command failed (exit %d; run op yourself to see why)", exitErr.ExitCode())
 	}
 
 	return fmt.Errorf("op command failed: %w", err)
