@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/phoenixsec/phoenix/internal/crypto"
@@ -70,12 +69,34 @@ func loadKeptKey(path string) (*[32]byte, error) {
 		}
 		return nil, err
 	}
+	if err := checkSpelling(path); err != nil {
+		return nil, err
+	}
 	return crypto.LoadSealPrivateKeyIf(path, func(fi os.FileInfo) error {
 		if !trustedOwner(fi) {
 			return fmt.Errorf("%s belongs to another account", path)
 		}
 		return nil
 	})
+}
+
+// checkSpelling refuses a file that is there under another spelling. Where file
+// names ignore case, agent.seal.key also opens Agent.seal.key, which an earlier
+// keypair generate may have made for another agent.
+func checkSpelling(path string) error {
+	if _, err := statFile(path); err != nil {
+		return nil // not there at all; loading says so
+	}
+	files, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		if f.Name() == filepath.Base(path) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s is the key file of an agent spelled differently; move that file elsewhere and set PHOENIX_SEAL_KEY to it for its agent", path)
 }
 
 // checkKeyDir refuses a key folder that other accounts could put a key in.
@@ -138,11 +159,13 @@ func makeKeptKey(path string) (*[32]byte, error) {
 var (
 	syncDir      = fsutil.SyncDir
 	trustedOwner = fsutil.TrustedOwner
+	statFile     = os.Stat
 )
 
 // syncOwnDirs syncs dir and the folders above it up to the first that is not
-// this account's: a run like this one may have made any of them. Folders that
-// cannot be opened, and file systems that cannot sync one, are left as they are.
+// this account's: a run like this one may have made any of them. That one is
+// left alone when it cannot be opened and only its owner can write to it, since
+// then nothing in it was made here.
 func syncOwnDirs(dir string) error {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -153,12 +176,16 @@ func syncOwnDirs(dir string) error {
 		if err != nil {
 			return err
 		}
+		notOurs := !fsutil.Owned(fi)
 		err = syncDir(dir)
-		if err != nil && !errors.Is(err, os.ErrPermission) && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, errors.ErrUnsupported) {
+		if notOurs && errors.Is(err, os.ErrPermission) && fi.Mode().Perm()&0o022 == 0 {
+			err = nil
+		}
+		if err != nil {
 			return err
 		}
 		up := filepath.Dir(dir)
-		if up == dir || !fsutil.Owned(fi) {
+		if up == dir || notOurs {
 			return nil
 		}
 		dir = up

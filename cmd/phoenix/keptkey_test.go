@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/phoenixsec/phoenix/internal/crypto"
@@ -391,6 +393,69 @@ func TestKeyIsDurableBeforeItIsSent(t *testing.T) {
 	close(release)
 	if <-done == nil {
 		t.Error("first run hid its failed sync")
+	}
+}
+
+// A folder that this account could have made something in must be synced, or the
+// key is not sent. One it can neither open nor write to does not matter.
+func TestFailedFolderSyncKeepsTheKeyBack(t *testing.T) {
+	defer func() { syncDir = fsutil.SyncDir }()
+	root := t.TempDir()
+	os.Chmod(root, 0o300) // ours, and only we can write to it
+	defer os.Chmod(root, 0o700)
+	path := filepath.Join(root, "a", "agent.seal.key")
+	for _, err := range []error{os.ErrPermission, syscall.EINVAL, errors.ErrUnsupported} {
+		syncDir = func(d string) error {
+			if d == root { // ours
+				return err
+			}
+			return nil
+		}
+		if _, got := ensureKeptKey(path); !errors.Is(got, err) {
+			t.Errorf("%v: %v", err, got)
+		}
+	}
+	// The first folder that is not ours (/tmp, or whatever holds it) is the last.
+	last := ""
+	syncDir = func(d string) error {
+		last = d
+		return nil
+	}
+	if _, err := ensureKeptKey(path); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(last)
+	if err != nil || (fsutil.Owned(fi) && last != "/") {
+		t.Fatalf("stopped at %s", last)
+	}
+	syncDir = func(d string) error {
+		if d == last {
+			return os.ErrPermission
+		}
+		return nil
+	}
+	_, err = ensureKeptKey(path)
+	if closed := fi.Mode().Perm()&0o022 == 0 && !fsutil.Owned(fi); closed != (err == nil) {
+		t.Errorf("%s with mode %v: %v", last, fi.Mode(), err)
+	}
+}
+
+// Where file names ignore case, agent.seal.key opens Agent.seal.key. That is
+// another agent's key.
+func TestKeyFileOfAnotherSpelling(t *testing.T) {
+	defer func() { statFile = os.Stat }()
+	dir := t.TempDir()
+	os.Chmod(dir, 0o700)
+	if _, err := makeKeptKey(filepath.Join(dir, "Agent.seal.key")); err != nil {
+		t.Fatal(err)
+	}
+	statFile = func(string) (os.FileInfo, error) { return os.Stat(filepath.Join(dir, "Agent.seal.key")) }
+	_, err := loadKeptKey(filepath.Join(dir, "agent.seal.key"))
+	if err == nil || !strings.Contains(err.Error(), "spelled differently") {
+		t.Fatalf("took another agent's key file: %v", err)
+	}
+	if _, err := loadKeptKey(filepath.Join(dir, "Agent.seal.key")); err != nil {
+		t.Fatalf("its own agent: %v", err)
 	}
 }
 
