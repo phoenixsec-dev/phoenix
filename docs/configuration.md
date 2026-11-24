@@ -152,6 +152,10 @@ Then put it in the config and restart:
 | `dashboard.trusted_proxies` | `[]string` | Reverse proxies (IPs or CIDRs) whose `X-Forwarded-For` the dashboard believes (default: none). Set it if the dashboard is behind a reverse proxy; see [Dashboard](dashboard.md#network-access-tls-reverse-proxy) |
 | `dashboard.reveal` | `bool` | Let the dashboard show and copy secret values (default `false`). Finding, adding and editing work either way. Only this file can turn it on |
 | `dashboard.notify_on_reveal` | `bool` | Ping the owner when a value is shown or copied (default `true`). Goes to `access_requests.notify_url`, also with access requests off. The audit line is always written |
+| `dashboard.settings_path` | `string` | Where the dashboard's Settings page saves what it switched off. Default `dashboard-settings.json` next to the ACL file. Needed only when two servers keep their ACL files in one folder |
+
+The [Settings page](dashboard.md#settings-dashboardsettings) lists every feature and
+can switch some of them off and on again, within what this file allows.
 
 `password_hash` is required when the dashboard is enabled (`dashboard.pin`
 was removed; a config that still sets it will not start).
@@ -179,7 +183,7 @@ the server logs a loud startup warning if you do.
 `phoenix-server` keeps its store, ACL, grants and sessions in memory and
 rewrites each file whole, so two servers on the same files would undo each
 other's writes. At start it locks every file it rewrites (store, ACL, grants
-file, sessions file, audit log) through an empty `<file>.lock` next to it, and
+file, settings file, sessions file, audit log) through an empty `<file>.lock` next to it, and
 refuses to start while another server holds one. Two servers may share an audit
 log if both have a negative `rotate_mb`, and a master key if their stores are
 separate. A shared key cannot be rotated (409) while both run: give the other

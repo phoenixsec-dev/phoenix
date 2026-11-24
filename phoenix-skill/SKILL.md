@@ -134,6 +134,13 @@ phoenix status
 Shows server health, secret count, agent count, policy summary, and recent
 audit activity. Use this to verify what an agent has set up.
 
+`Settings:` lists every feature: on or off, the config setting behind it, and
+what else is missing. "has a switch" means a person can switch it on the
+dashboard's Settings page at once; everything else is a line in the server's
+config file, then a restart. Never switch one yourself, and never ask for the
+dashboard password. A feature that is off "Settings page" was switched off by a
+person on purpose: ask them, do not work around it.
+
 ### Show attestation policy for a path
 
 ```bash

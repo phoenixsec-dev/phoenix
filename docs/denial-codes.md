@@ -124,7 +124,7 @@ Returned by `/v1/access-requests*` and `/v1/grants*` (see
 | Code | HTTP | `next_step` | When |
 |---|---|---|---|
 | `SESSION_CANNOT_REQUEST` | 403 | `request_use` if the request could succeed under the current settings, else `ask_user` | Sent with a `phxs_` session token; resend with the agent's own bearer token |
-| `REQUESTS_DISABLED` | 501 | `ask_user` | The feature is off (or this server has no grant store) |
+| `REQUESTS_DISABLED` | 501 | `ask_user` | The feature is off in the config or on the Settings page (or this server has no grant store) |
 | `REQUESTS_DEGRADED` | 503 | `ask_user` | The grants file could not be saved or was quarantined |
 | `NOT_REQUESTABLE` | 403 | `ask_user` | A path matches `deny_paths` (also re-checked at approval) |
 | `ALREADY_ALLOWED` | 409 | `none` | The ACL already allows every requested path |
@@ -146,7 +146,7 @@ Returned by `/v1/access-requests*` and `/v1/grants*` (see
 | `STORE_WRITE_FAILED` | 500 | `ask_user` | The grants file could not be saved; nothing changed |
 | `REVOKE_NOT_DURABLE` | 500 | `ask_user` | Revoked in memory (denies at once) but not saved; fix the disk, retry, or rotate the secret |
 | `CREDENTIAL_CHANGED` | 409 | `ask_user` | Approval refused: the agent's token was replaced after it asked |
-| `ALWAYS_NOT_ALLOWED` | 400 | `none` | "Always" for a request that has none (an SSH login) |
+| `ALWAYS_NOT_ALLOWED` | 400 | `none` | "Always" for a request that has none (an SSH login), or while Always is switched off on the Settings page |
 | `ACL_WRITE_FAILED` | 500 | `ask_user` | The agent's access list could not be saved; nothing changed |
 | `AGENT_DELETE_ACL_FAILED` | 500 | `ask_user` | Agent delete revoked the grants but could not remove the ACL entry |
 

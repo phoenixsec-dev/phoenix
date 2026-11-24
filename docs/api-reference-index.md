@@ -11,7 +11,7 @@ This index is a concise map of currently implemented endpoints in `internal/api/
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/v1/health` | Basic server health + secret count |
-| GET | `/v1/status` | Admin status summary (uptime, policy summary, audit snapshot) |
+| GET | `/v1/status` | Admin status summary (uptime, policy summary, audit snapshot). `settings` lists every feature: on or off, why, where that comes from, and whether the dashboard can switch it |
 
 ## Secrets
 

@@ -89,7 +89,10 @@ Check it with `phoenix whoami` as the agent: the `Requests:` line shows
 Turning it off (`enabled: false`) stops new requests (`501 REQUESTS_DISABLED`)
 **and** all grant-backed access. Records stay on disk; listing and revoking
 still work. Turning it back on resumes only grants that have not expired or
-been revoked.
+been revoked. The dashboard's
+[Settings page](dashboard.md#settings-dashboardsettings) can do the same at once,
+without a restart, as long as `enabled` is `true` here. It can also switch off
+Always and the request alerts.
 
 ## Agent flow
 
@@ -342,6 +345,10 @@ What is sent:
   agent used to reach Phoenix.
 - the paths, only when `notify_include_paths` is `true`
 
+A change on the dashboard's Settings page sends one too, and so does a secret
+shown or copied there. Request alerts can be switched off on that page; alerts
+about its own changes cannot.
+
 What is never sent: the agent's reason, approve links, tokens of any kind.
 You still log in to the dashboard to approve.
 
@@ -441,7 +448,7 @@ Each denial has a `code` and a `next_step`. Full table:
 |---|---|---|
 | `ACL_DENIED` with `ask_user` | The feature is off, the action is not `read_value`, or the path is in `deny_paths` | Turn the feature on, or change the ACL |
 | `SESSION_CANNOT_REQUEST` | Sent with a `phxs_` session token | Unset `PHOENIX_ROLE`; use the agent's own token |
-| `REQUESTS_DISABLED` (501) | `enabled` is false or the block is missing | See [Turning it on](#turning-it-on) |
+| `REQUESTS_DISABLED` (501) | `enabled` is false, the block is missing, or access requests are switched off on the Settings page | See [Turning it on](#turning-it-on) |
 | `REQUESTS_DEGRADED` (503) | The grants file could not be saved or was quarantined | Check disk space and permissions; see `GET /v1/status` |
 | `SEAL_KEY_NOT_REGISTERED` | `require_sealed` is on and the agent has no seal key | `phoenix keypair generate <agent>`, then set `PHOENIX_SEAL_KEY` |
 | `NOT_REQUESTABLE` | A path matches `deny_paths` | Ask the user; this path is never granted |
