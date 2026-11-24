@@ -44,7 +44,7 @@ func TestMetadataNeverReturnsValue(t *testing.T) {
 	for _, p := range []string{"", "test/", "test/a"} {
 		code, body := getMetadata(srv, admin, p)
 		if code != http.StatusOK {
-			t.Fatalf("%q: %d %s", p, code, body)
+			t.Fatalf("%q: %d %s", p, code, failBody(body))
 		}
 		if strings.Contains(body, "s3cret-value-xyz") || strings.Contains(body, `"value"`) {
 			t.Fatalf("%q: metadata response leaked the value", p)
@@ -70,7 +70,7 @@ func TestMetadataRespectsACL(t *testing.T) {
 
 	_, body := getMetadata(srv, "reader-token", "")
 	if !strings.Contains(body, "visible") || strings.Contains(body, "hidden one") {
-		t.Fatalf("reader list should show only test/*: %s", body)
+		t.Fatal("reader list should show only test/*")
 	}
 
 	// Single path outside the ACL is denied whether or not it exists.
@@ -105,11 +105,11 @@ func TestMetadataTagFilter(t *testing.T) {
 	}
 	json.Unmarshal([]byte(body), &resp)
 	if len(resp.Secrets) != 1 || resp.Secrets[0].Path != "test/a" {
-		t.Fatalf("tag=mail: %s", body)
+		t.Fatal("tag=mail: wrong secrets")
 	}
 	_, body = getMetadata(srv, admin, "?tag=nope")
 	if !strings.Contains(body, `"secrets":[]`) {
-		t.Fatalf("no match should be an empty array: %s", body)
+		t.Fatal("no match should be an empty array")
 	}
 }
 
@@ -164,7 +164,7 @@ func TestMetadataScansBackendOncePerRequest(t *testing.T) {
 	}}}
 	srv, token := setupStubServer(t, b)
 	if code, body := getMetadata(srv, token, ""); code != http.StatusOK || strings.Count(body, `"path"`) != 3 {
-		t.Fatalf("list: %d %s", code, body)
+		t.Fatalf("list: %d %s", code, failBody(body))
 	}
 	if b.lists != 1 {
 		t.Fatalf("list request made %d backend scans, want 1", b.lists)
@@ -196,7 +196,7 @@ func TestDescribeSecret(t *testing.T) {
 
 	code, body := patchMetadata(srv, "writeonly-token", "test/a", `{"description":"new text","username":"me@example.com","url":"https://example.com/x"}`)
 	if code != http.StatusOK || strings.Contains(body, "new text") || strings.Contains(body, "me@example.com") || strings.Contains(body, "the-value") {
-		t.Fatalf("describe: %d %s", code, body)
+		t.Fatalf("describe: %d %s", code, failBody(body))
 	}
 	if code, _ := patchMetadata(srv, "reader-token", "test/a", `{"description":"no"}`); code != http.StatusForbidden {
 		t.Fatalf("reader could describe: %d", code)
@@ -206,7 +206,7 @@ func TestDescribeSecret(t *testing.T) {
 	json.Unmarshal([]byte(body), &si)
 	if si.Description != "new text" || si.Username != "me@example.com" || si.URL != "https://example.com/x" ||
 		si.CreatedBy != "admin" || si.UpdatedBy != "admin" {
-		t.Fatalf("after describe: %s", body)
+		t.Fatal("after describe: wrong metadata")
 	}
 
 	for body, want := range map[string]int{
@@ -218,7 +218,7 @@ func TestDescribeSecret(t *testing.T) {
 		`nonsense`:                                http.StatusBadRequest,
 	} {
 		if code, got := patchMetadata(srv, admin, "test/a", body); code != want {
-			t.Errorf("%s: %d %s", body, code, got)
+			t.Errorf("%d %s", code, failBody(got))
 		}
 	}
 	if code, _ := patchMetadata(srv, admin, "test/missing", `{"description":"x"}`); code != http.StatusNotFound {
@@ -250,7 +250,7 @@ func TestLoginIsNeverMixedWithTheValue(t *testing.T) {
 		t.Fatal("wrong value, or the login is in a value read")
 	}
 	if _, body := getMetadata(srv, admin, "test/a"); !strings.Contains(body, user) || !strings.Contains(body, link) {
-		t.Fatalf("login lost on a value write: %s", body)
+		t.Fatal("login lost on a value write")
 	}
 
 	bad := "javascript:alert(1)"

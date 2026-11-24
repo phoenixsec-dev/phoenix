@@ -693,13 +693,13 @@ func TestResolveEndpoint(t *testing.T) {
 
 	values := resp["values"].(map[string]interface{})
 	if values["phoenix://test/key1"] != "value1" {
-		t.Fatalf("key1 = %v, want 'value1'", values["phoenix://test/key1"])
+		t.Fatal("wrong value")
 	}
 	if values["phoenix://test/key2"] != "value2" {
-		t.Fatalf("key2 = %v, want 'value2'", values["phoenix://test/key2"])
+		t.Fatal("wrong value")
 	}
 	if values["phoenix://other/key3"] != "value3" {
-		t.Fatalf("key3 = %v, want 'value3'", values["phoenix://other/key3"])
+		t.Fatal("wrong value")
 	}
 
 	// No errors field when all succeed
@@ -741,7 +741,7 @@ func TestResolvePartialFailure(t *testing.T) {
 
 	values := resp["values"].(map[string]interface{})
 	if values["phoenix://test/exists"] != "exists" {
-		t.Fatalf("exists = %v, want 'exists'", values["phoenix://test/exists"])
+		t.Fatal("wrong value")
 	}
 	if len(values) != 1 {
 		t.Fatalf("expected 1 value, got %d", len(values))
@@ -792,7 +792,7 @@ func TestResolveACLEnforcement(t *testing.T) {
 
 	values := resp["values"].(map[string]interface{})
 	if values["phoenix://test/readable"] != "reader-can-see" {
-		t.Fatalf("readable = %v", values["phoenix://test/readable"])
+		t.Fatal("wrong value")
 	}
 
 	errors := resp["errors"].(map[string]interface{})
@@ -1472,7 +1472,7 @@ func TestResolveDryRun(t *testing.T) {
 
 	val := values["phoenix://test/drykey"]
 	if val != "ok" {
-		t.Fatalf("dry_run should return 'ok', got %q", val)
+		t.Fatal("wrong value")
 	}
 	if val == "super-secret" {
 		t.Fatal("dry_run must NOT return the actual secret value")
@@ -1620,7 +1620,7 @@ func TestAttestationSourceIPOnResolve(t *testing.T) {
 	json.NewDecoder(w.Body).Decode(&resp)
 	errors, _ := resp["errors"].(map[string]interface{})
 	if errors["phoenix://infra/db-pass"] != "attestation required" {
-		t.Fatalf("expected attestation required error, got: %v", resp)
+		t.Fatal("expected attestation required error")
 	}
 
 	// Resolve from allowed IP — should succeed
@@ -1637,7 +1637,7 @@ func TestAttestationSourceIPOnResolve(t *testing.T) {
 	json.NewDecoder(w.Body).Decode(&resp)
 	values := resp["values"].(map[string]interface{})
 	if values["phoenix://infra/db-pass"] != "ip-bound" {
-		t.Fatalf("expected 'ip-bound', got: %v", values)
+		t.Fatal("wrong value")
 	}
 }
 
@@ -2689,7 +2689,7 @@ func TestPlaintextFallbackWithoutSealHeader(t *testing.T) {
 		t.Fatal("sealed_value should not be present without seal header")
 	}
 	if resp["value"] != "sealed-test-value" {
-		t.Errorf("value = %v, want %q", resp["value"], "sealed-test-value")
+		t.Error("wrong value")
 	}
 }
 
@@ -2837,7 +2837,7 @@ func TestDryRunUnchangedWithSealKey(t *testing.T) {
 		t.Fatal("expected values map in dry_run response")
 	}
 	if vals["phoenix://test/sealed-secret"] != "ok" {
-		t.Errorf("dry_run value = %v, want %q", vals["phoenix://test/sealed-secret"], "ok")
+		t.Error("wrong value")
 	}
 	if _, ok := resp["sealed_values"]; ok {
 		t.Fatal("sealed_values should not be present in dry_run response")
@@ -3764,7 +3764,7 @@ func TestGetSecretWildcardIsUsageError(t *testing.T) {
 			w := httptest.NewRecorder()
 			srv.ServeHTTP(w, req)
 			if w.Code != 400 || !strings.Contains(w.Body.String(), "wildcards are not secret names; to list a folder, end the path with /") {
-				t.Errorf("%s as %s: %d %s", p, tok, w.Code, failBody(w.Body.String()))
+				t.Errorf("%s: %d %s", p, w.Code, failBody(w.Body.String()))
 			}
 		}
 	}

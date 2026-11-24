@@ -394,14 +394,14 @@ func TestSSHMachinesList(t *testing.T) {
 	// not from another IP.
 	for _, c := range []struct{ tok, ip string }{{approverTok, ip}, {deployerTok, "192.0.2.9"}} {
 		if _, ok := e.machines(t, c.tok, c.ip)["machines"].([]any)[0].(map[string]any)["approved_until"]; ok {
-			t.Fatalf("approval shown to %s from %s", c.tok, c.ip)
+			t.Fatalf("approval shown to another caller from %s", c.ip)
 		}
 	}
 
 	body := e.do("GET", "/v1/ssh/machines", deployerTok, "", "RemoteAddr: "+ip).Body.String()
 	for _, leak := range []string{"192.0.2.20", "192.0.2.21", `"agent":"agent"`, "address", "user"} {
 		if strings.Contains(body, leak) {
-			t.Fatalf("list leaks %q: %s", leak, body)
+			t.Fatalf("list leaks %q", leak)
 		}
 	}
 	entries, _ := queryAPIAuditEntries(t, e.srv, adminTok)

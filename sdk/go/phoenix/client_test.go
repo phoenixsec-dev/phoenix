@@ -83,10 +83,10 @@ func TestResolveBatch(t *testing.T) {
 		t.Fatalf("ResolveBatch: %v", err)
 	}
 	if result.Values["phoenix://a/key1"] != "val1" {
-		t.Fatalf("expected val1, got %q", result.Values["phoenix://a/key1"])
+		t.Fatal("wrong value")
 	}
 	if result.Values["phoenix://a/key2"] != "val2" {
-		t.Fatalf("expected val2, got %q", result.Values["phoenix://a/key2"])
+		t.Fatal("wrong value")
 	}
 }
 
@@ -172,7 +172,7 @@ func TestResolveBatchPartialErrors(t *testing.T) {
 	}
 
 	if result.Values["phoenix://ns/found"] != "secret-val" {
-		t.Fatalf("expected 'secret-val', got %q", result.Values["phoenix://ns/found"])
+		t.Fatal("wrong value")
 	}
 	if result.Errors["phoenix://ns/missing"] != "secret not found" {
 		t.Fatalf("expected error for missing ref, got %q", result.Errors["phoenix://ns/missing"])

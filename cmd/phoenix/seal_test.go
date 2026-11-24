@@ -415,7 +415,7 @@ func echoSealPub(t *testing.T, w http.ResponseWriter, r *http.Request) string {
 		t.Errorf("bad seal_public_key sent: %v", err)
 	}
 	if len(body) != 2 {
-		t.Errorf("request carries more than agent_name and seal_public_key: %v", body)
+		t.Errorf("request carries %d fields, want agent_name and seal_public_key", len(body))
 	}
 	json.NewEncoder(w).Encode(map[string]string{"agent_name": body["agent_name"], "seal_public_key": body["seal_public_key"]})
 	return body["seal_public_key"]

@@ -122,7 +122,7 @@ class TestSealedMode(unittest.TestCase):
                 seal_key_path=key_path,
             )
             val = client.resolve("phoenix://ns/secret")
-            self.assertEqual(val, "secret-for-ns/secret")
+            self.assertTrue(val == "secret-for-ns/secret", "wrong value")
         finally:
             os.unlink(key_path)
 
@@ -138,8 +138,8 @@ class TestSealedMode(unittest.TestCase):
                 "phoenix://ns/k1",
                 "phoenix://ns/k2",
             ])
-            self.assertEqual(result["values"]["phoenix://ns/k1"], "secret-for-ns/k1")
-            self.assertEqual(result["values"]["phoenix://ns/k2"], "secret-for-ns/k2")
+            self.assertTrue(result["values"]["phoenix://ns/k1"] == "secret-for-ns/k1", "wrong value")
+            self.assertTrue(result["values"]["phoenix://ns/k2"] == "secret-for-ns/k2", "wrong value")
         finally:
             os.unlink(key_path)
 
@@ -149,7 +149,7 @@ class TestSealedMode(unittest.TestCase):
             token="test",
         )
         val = client.resolve("phoenix://ns/secret")
-        self.assertEqual(val, "plain-phoenix://ns/secret")
+        self.assertTrue(val == "plain-phoenix://ns/secret", "wrong value")
 
     def test_unseal_bad_version(self):
         key_path = _write_key_file(self.priv)

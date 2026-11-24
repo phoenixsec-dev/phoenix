@@ -109,10 +109,10 @@ func TestResolveBatchSealed(t *testing.T) {
 		t.Fatalf("ResolveBatch: %v", err)
 	}
 	if result.Values["phoenix://ns/k1"] != "val1" {
-		t.Fatalf("k1 = %q, want %q", result.Values["phoenix://ns/k1"], "val1")
+		t.Fatal("wrong value")
 	}
 	if result.Values["phoenix://ns/k2"] != "val2" {
-		t.Fatalf("k2 = %q, want %q", result.Values["phoenix://ns/k2"], "val2")
+		t.Fatal("wrong value")
 	}
 }
 

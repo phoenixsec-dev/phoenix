@@ -165,7 +165,7 @@ func TestResolveErrorCodesForMixedRefs(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 	if resp.Values["phoenix://test/ok"] != "visible" || len(resp.Values) != 1 {
-		t.Fatalf("values = %v", resp.Values)
+		t.Fatalf("%d values", len(resp.Values))
 	}
 	want := map[string]refDenial{
 		"phoenix://other/hidden": {CodeACLDenied, NextAskUser},

@@ -119,12 +119,12 @@ func TestMCPToolResolveSealedOutput(t *testing.T) {
 	json.Unmarshal(b, &result)
 
 	if result.IsError {
-		t.Fatalf("unexpected error: %s", result.Content[0].Text)
+		t.Fatal("unexpected error")
 	}
 
 	text := result.Content[0].Text
 	if !strings.Contains(text, "PHOENIX_SEALED:") {
-		t.Fatalf("expected PHOENIX_SEALED: token, got: %s", text)
+		t.Fatal("expected a PHOENIX_SEALED: token")
 	}
 	if strings.Contains(text, "secret123") {
 		t.Fatal("plaintext value should not appear in sealed output")
@@ -160,12 +160,12 @@ func TestMCPToolGetSealedOutput(t *testing.T) {
 	json.Unmarshal(b, &result)
 
 	if result.IsError {
-		t.Fatalf("unexpected error: %s", result.Content[0].Text)
+		t.Fatal("unexpected error")
 	}
 
 	text := result.Content[0].Text
 	if !strings.HasPrefix(text, "PHOENIX_SEALED:") {
-		t.Fatalf("expected PHOENIX_SEALED: prefix, got: %s", text)
+		t.Fatal("expected a PHOENIX_SEALED: token")
 	}
 	if strings.Contains(text, "hunter2") {
 		t.Fatal("plaintext value should not appear in sealed output")
@@ -198,7 +198,7 @@ func TestMCPToolUnsealWithAllowPolicy(t *testing.T) {
 	json.Unmarshal(b, &result)
 
 	if result.IsError {
-		t.Fatalf("unexpected error: %s", result.Content[0].Text)
+		t.Fatal("unexpected error")
 	}
 	if result.Content[0].Text != "the-value" {
 		t.Fatal("wrong value")
@@ -414,7 +414,7 @@ func TestMCPToolResolvePlaintextWithoutSealKey(t *testing.T) {
 	json.Unmarshal(b, &result)
 
 	if result.IsError {
-		t.Fatalf("unexpected error: %s", result.Content[0].Text)
+		t.Fatal("unexpected error")
 	}
 	if !strings.Contains(result.Content[0].Text, "plain-val") {
 		t.Fatal("expected plaintext value")
@@ -450,7 +450,7 @@ func TestMCPToolGetPlaintextWithoutSealKey(t *testing.T) {
 	json.Unmarshal(b, &result)
 
 	if result.IsError {
-		t.Fatalf("unexpected error: %s", result.Content[0].Text)
+		t.Fatal("unexpected error")
 	}
 	if result.Content[0].Text != "plain-val" {
 		t.Fatal("wrong value")

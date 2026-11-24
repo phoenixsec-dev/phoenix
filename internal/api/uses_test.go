@@ -270,7 +270,7 @@ func TestRepeatedRefs(t *testing.T) {
 	e.srv.backend = counted
 	body := jsonBody(t, e.resolve("", `{"refs":["phoenix://infra/b2/app-key","phoenix://infra/b2/app-key","phoenix://infra/b2/app-key"]}`))
 	if len(body["sealed_values"].(map[string]any)) != 1 || counted.gets != 1 || e.left(t, gid, "infra/b2/app-key") != 1 {
-		t.Fatalf("gets=%d left=%d %v", counted.gets, e.left(t, gid, "infra/b2/app-key"), body)
+		t.Fatalf("gets=%d left=%d", counted.gets, e.left(t, gid, "infra/b2/app-key"))
 	}
 }
 
