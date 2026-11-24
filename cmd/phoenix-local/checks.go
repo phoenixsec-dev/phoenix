@@ -152,11 +152,22 @@ func startChecks(p paths, o owners, binary string) []check {
 }
 
 // accounts is the machine's logins and groups; tests inject text.
-type accounts struct{ passwd, group func() (string, error) }
+type accounts struct {
+	passwd, group func() (string, error)
+	// groups is which groups the service's login really has, by number.
+	groups func() (string, error)
+}
 
 var systemAccounts = accounts{
 	passwd: func() (string, error) { return getent("passwd") },
 	group:  func() (string, error) { return getent("group") },
+	groups: func() (string, error) {
+		out, err := exec.Command("id", "-G", serviceName).Output()
+		if err != nil {
+			return "", fmt.Errorf("the groups of the login %s cannot be read", serviceName)
+		}
+		return string(out), nil
+	},
 }
 
 // getent lists a database the way the system sees it. Its local file alone is
@@ -227,6 +238,14 @@ func checkGroup(a accounts) error {
 	}
 	if !found {
 		return fmt.Errorf("there is no login %s", serviceName)
+	}
+	// A directory can give a login groups that list no members.
+	has, err := a.groups()
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(has) != gid {
+		return fmt.Errorf("the login %s must be in no other group; it has the groups %s", serviceName, strings.TrimSpace(has))
 	}
 	return nil
 }

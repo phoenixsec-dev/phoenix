@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/term"
+
 	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/machine"
 	"github.com/phoenixsec/phoenix/internal/version"
@@ -48,6 +50,9 @@ func main() { os.Exit(command(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 
 // command runs one command and returns its exit code.
 func command(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	// Go's HTTP client logs stray bytes from a server there. The service has its
+	// own log.
+	log.SetOutput(io.Discard)
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usageText)
 		return exitUsage
@@ -161,10 +166,7 @@ func cmdEnroll(p paths, a accounts, lookup func() (owners, error), server, ca st
 		}
 		code = string(b)
 	} else {
-		if !crypto.IsTerminal() {
-			return errors.New("no terminal to ask for the code; use --code-stdin")
-		}
-		if code, err = crypto.PromptPassphraseAllowEmpty("Enrolment code (input hidden): "); err != nil {
+		if code, err = askCode(); err != nil {
 			return err
 		}
 	}
@@ -172,6 +174,31 @@ func cmdEnroll(p paths, a accounts, lookup func() (owners, error), server, ca st
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	return e.enroll(ctx, server, caPEM, code)
+}
+
+// askCode asks for the code on the terminal without showing it. An interrupt
+// puts the terminal back first.
+func askCode() (string, error) {
+	fd := int(os.Stdin.Fd())
+	state, err := term.GetState(fd)
+	if err != nil {
+		return "", errors.New("no terminal to ask for the code; use --code-stdin")
+	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-signals:
+			term.Restore(fd, state)
+			fmt.Fprintln(os.Stderr)
+			os.Exit(130)
+		case <-done:
+		}
+	}()
+	return crypto.PromptPassphraseAllowEmpty("Enrolment code (input hidden): ")
 }
 
 // enrollOwners checks, before anything is written, who could read the key, and
@@ -214,23 +241,34 @@ func cmdDoctor(p paths, a accounts, lookup func() (owners, error), binary string
 		uid = o.serviceUID
 		checks = append(checks, startChecks(p, o, binary)...)
 		checks = append(checks, check{"the staged machine file " + p.staged(), checkKeyFile(p.staged(), o)})
-		if fi, err := os.Lstat(p.machine); err == nil && fi.Mode().Perm()&0040 == 0 {
-			checks = append(checks, check{"reading the machine file", errors.New("its group cannot read it, so the service cannot either; make it mode 0640")})
+		for _, path := range []string{p.machine, p.staged()} {
+			if fi, err := os.Lstat(path); err == nil && fi.Mode().Perm()&0040 == 0 {
+				checks = append(checks, check{"reading " + path, errors.New("its group cannot read it, so the service cannot either; make it mode 0640")})
+			}
 		}
 	}
-	id := ""
-	if m, err := readMachineFile(p.machine); err == nil {
-		id = m.MachineID
-	} else if !errors.Is(err, os.ErrNotExist) {
-		checks = append(checks, check{"what the machine file holds", err})
+	for _, path := range []string{p.machine, p.staged()} {
+		m, err := readMachineFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err == nil && path == p.machine && m.MachineID == "" {
+			err = errors.New("it has no machine id")
+		}
+		if err != nil {
+			checks = append(checks, check{"what " + path + " holds", err})
+		}
 	}
 	if _, err := os.Lstat(p.endpoints()); err == nil {
-		checks = append(checks, check{"the socket folders " + p.endpoints(), checkOwnDir(p.endpoints(), uid, 0700)})
-		names, _, _ := readSocketCache(p.cache(), id)
-		for _, n := range names {
-			if machine.ValidSocket(n) {
-				if why := folderProblem(p, n, uid); why != "" {
-					checks = append(checks, check{"socket " + n, errors.New(why)})
+		err := checkOwnDir(p.endpoints(), uid, 0700)
+		checks = append(checks, check{"the socket folders " + p.endpoints(), err})
+		if err == nil { // never look below a folder that is not what it must be
+			names, _, _ := readSocketCache(p.cache(), "")
+			for _, n := range names {
+				if machine.ValidSocket(n) {
+					if why := folderProblem(p, n, uid); why != "" {
+						checks = append(checks, check{"socket " + n, errors.New(why)})
+					}
 				}
 			}
 		}
@@ -273,6 +311,15 @@ func printChecks(checks []check, stdout io.Writer) error {
 // cmdStatus says what this machine is, asks the server once, and shows each
 // socket. It never prints the key.
 func cmdStatus(p paths, lookup func() (owners, error), stdout io.Writer) error {
+	if p.strict {
+		o, err := lookup()
+		if err == nil {
+			err = checkRootOwned(p.settings(), o)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	live, liveCfg, err := statusOf(p, p.machine, lookup)
 	if err != nil {
 		return err
@@ -281,29 +328,22 @@ func cmdStatus(p paths, lookup func() (owners, error), stdout io.Writer) error {
 	if err != nil {
 		fmt.Fprintf(stdout, "staged:    cannot be used: %v\n", err)
 	}
-	var names []string
-	id := ""
 	if live == nil {
 		fmt.Fprintln(stdout, "enrolled:  no")
 	} else {
-		id = live.MachineID
 		printEnrolment(stdout, "enrolled:  yes, as", live, liveCfg)
 	}
-	using := liveCfg
 	if staged != nil && staged.MachineID != "" {
 		printEnrolment(stdout, "staged:    as", staged, stagedCfg)
-		if stagedCfg.state == configActive && liveCfg.state != configActive && liveCfg.state != configRefused {
-			using, id = stagedCfg, staged.MachineID
-			fmt.Fprintln(stdout, "the service uses the staged enrolment; 'phoenix-local enroll --finish' makes it permanent")
+		if stagedCfg.state == configActive {
+			fmt.Fprintln(stdout, "the staged enrolment is confirmed and may be in use; 'phoenix-local enroll --finish' makes it permanent")
 		}
 	}
-	if using.state == configActive {
-		names = using.sockets
-	} else {
-		names, _, _ = readSocketCache(p.cache(), id)
-	}
+	// What the service last served is what it saved; add what it should serve.
+	names, _, _ := readSocketCache(p.cache(), "")
+	names = append(append(names, liveCfg.sockets...), stagedCfg.sockets...)
 	slices.Sort(names)
-	for _, n := range names {
+	for _, n := range slices.Compact(names) {
 		if machine.ValidSocket(n) {
 			fmt.Fprintf(stdout, "socket %s: %s\n", n, socketStatus(p, n))
 		}
@@ -357,6 +397,12 @@ func socketStatus(p paths, name string) string {
 	uid := os.Geteuid()
 	if fi, err := os.Lstat(p.state); err == nil {
 		uid, _ = ownerOf(fi)
+	}
+	if n := len(p.sock(name)); n <= maxSocketLen {
+		// Never look below a folder that is not what it must be.
+		if err := checkOwnDir(p.endpoints(), uid, 0700); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err.Error()
+		}
 	}
 	if why := folderProblem(p, name, uid); why != "" {
 		return why

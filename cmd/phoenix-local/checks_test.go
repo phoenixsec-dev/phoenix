@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -44,11 +45,14 @@ func TestStartChecks(t *testing.T) {
 			os.Rename(r.p.settings(), r.p.settings()+"x")
 			os.Symlink(r.p.settings()+"x", r.p.settings())
 		}, "not a link"},
-		"settings others":     {func(r *rig) { os.Chmod(r.p.settings(), 0757) }, "must not be writable"},
-		"state 0755":          {func(r *rig) { os.Chmod(r.p.state, 0755) }, "0700"},
-		"program not root's":  {func(r *rig) { r.opt.owners.root = os.Geteuid() + 1 }, ".bin must be owned by root"},
-		"program a link":      {func(r *rig) { os.Rename(r.opt.binary, r.opt.binary+"x"); os.Symlink(r.opt.binary+"x", r.opt.binary) }, "not a link"},
-		"settings not root's": {func(r *rig) { r.opt.owners.root, r.opt.binary = 0, "/etc/passwd" }, "etc must be owned by root"},
+		"settings others":    {func(r *rig) { os.Chmod(r.p.settings(), 0757) }, "must not be writable"},
+		"state 0755":         {func(r *rig) { os.Chmod(r.p.state, 0755) }, "0700"},
+		"program not root's": {func(r *rig) { r.opt.owners.root = os.Geteuid() + 1 }, ".bin must be owned by root"},
+		"program a link":     {func(r *rig) { os.Rename(r.opt.binary, r.opt.binary+"x"); os.Symlink(r.opt.binary+"x", r.opt.binary) }, "not a link"},
+		"settings not root's": {func(r *rig) {
+			os.Chown(r.p.settings(), 1, -1) // when the suite runs as root
+			r.opt.owners.root, r.opt.binary = 0, "/etc/passwd"
+		}, "etc must be owned by root"},
 		"state another's":     {func(r *rig) { r.opt.owners.serviceUID = os.Geteuid() + 1 }, "owned by phoenix-local"},
 		"key group another's": {func(r *rig) { r.opt.owners.serviceGID = os.Getegid() + 1 }, "group phoenix-local"},
 		"endpoints 0755":      {func(r *rig) { os.Mkdir(r.p.endpoints(), 0755); os.Chmod(r.p.endpoints(), 0755) }, "0700"},
@@ -98,7 +102,8 @@ const (
 // T-K-18b: being in the service's group is having the key, so nobody else is.
 func TestGroupCheck(t *testing.T) {
 	with := func(passwd, group string) accounts {
-		return accounts{passwd: func() (string, error) { return passwd, nil }, group: func() (string, error) { return group, nil }}
+		return accounts{passwd: func() (string, error) { return passwd, nil }, group: func() (string, error) { return group, nil },
+			groups: func() (string, error) { return "990\n", nil }}
 	}
 	if err := checkGroup(with(goodPasswd, goodGroup)); err != nil {
 		t.Fatalf("good: %v", err)
@@ -139,6 +144,25 @@ func TestGroupCheck(t *testing.T) {
 	if checkGroup(broken) == nil {
 		t.Error("an unreadable list is fine")
 	}
+	// Groups that no list shows, or that cannot be asked for.
+	for name, groups := range map[string]func() (string, error){
+		"hidden group": func() (string, error) { return "990 27\n", nil }, "other group": func() (string, error) { return "27", nil },
+		"no answer": func() (string, error) { return "", errors.New("x") },
+	} {
+		a := with(goodPasswd, goodGroup)
+		a.groups = groups
+		r := newRig(t)
+		r.p.strict = true
+		lookup := func() (owners, error) { return me(), nil }
+		var out strings.Builder
+		if cmdEnroll(r.p, a, lookup, "https://127.0.0.1:1", "system", true, false, true, strings.NewReader(codeA), &out) == nil {
+			t.Errorf("%s: enroll goes ahead", name)
+		}
+		out.Reset()
+		if cmdDoctor(r.p, a, lookup, r.p.settings(), &out); !strings.HasPrefix(out.String(), "FAIL: the group phoenix-local: ") {
+			t.Errorf("%s: doctor does not say so", name)
+		}
+	}
 	if _, err := getent("no-such-database"); err == nil {
 		t.Error("a list that cannot be read is fine")
 	}
@@ -146,7 +170,7 @@ func TestGroupCheck(t *testing.T) {
 
 // doctor also sees what would stop the start or a socket later.
 func TestDoctor(t *testing.T) {
-	good := accounts{passwd: func() (string, error) { return goodPasswd, nil }, group: func() (string, error) { return goodGroup, nil }}
+	good := accounts{passwd: func() (string, error) { return goodPasswd, nil }, group: func() (string, error) { return goodGroup, nil }, groups: func() (string, error) { return "990", nil }}
 	lookup := func() (owners, error) { return me(), nil }
 	run := func(strict bool, do func(r *rig)) (string, error) {
 		r := newRig(t)
@@ -173,14 +197,40 @@ func TestDoctor(t *testing.T) {
 		}{
 			"endpoints":    {func(r *rig) { os.Chmod(r.p.endpoints(), 0755) }, "FAIL: the socket folders"},
 			"leaf":         {func(r *rig) { os.Mkdir(r.p.leaf("a"), 0700) }, "FAIL: socket a: its folder is"},
-			"machine file": {func(r *rig) { os.WriteFile(r.p.machine, []byte("{"), 0640) }, "FAIL: what the machine file holds"},
+			"machine file": {func(r *rig) { os.WriteFile(r.p.machine, []byte("{"), 0640) }, "FAIL: what "},
+			"no id": {func(r *rig) {
+				m := deadServer(t)
+				m.MachineID = ""
+				r.write(r.p.machine, m)
+			}, "it has no machine id"},
+			"staged file": {func(r *rig) { os.WriteFile(r.p.staged(), []byte("{"), 0640); os.Chmod(r.p.staged(), 0640) }, "machine.json.new is not a machine file"},
+			"staged leaf": {func(r *rig) { r.cache("mch_ffffffffffff", "b"); os.Mkdir(r.p.leaf("b"), 0700) }, "FAIL: socket b: its folder is"},
 		} {
 			if out, err := run(strict, c.do); err == nil || !strings.Contains(out, c.says) {
 				t.Errorf("strict %v, %s: %s", strict, name, out)
 			}
 		}
 	}
-	if out, err := run(true, func(r *rig) { os.Chmod(r.p.machine, 0600) }); err == nil || !strings.Contains(out, "FAIL: reading the machine file") {
+	if out, err := run(true, func(r *rig) { r.write(r.p.staged(), deadServer(t)); os.Chmod(r.p.staged(), 0600) }); err == nil || !strings.Contains(out, "machine.json.new: its group cannot read it") {
+		t.Errorf("staged 0600: %s", out)
+	}
+	if out, err := run(true, func(r *rig) { os.Chmod(r.p.machine, 0600) }); err == nil || !strings.Contains(out, "FAIL: reading ") {
 		t.Errorf("0600: %s", out)
+	}
+}
+
+// Status as root does not read a key from a folder others can write to.
+func TestStatusChecksSettings(t *testing.T) {
+	f := newFake(t, "a")
+	for mode, want := range map[os.FileMode]int{0755: 1, 0777: 0} {
+		r := newRig(t)
+		r.p.strict = true
+		r.write(r.p.machine, f.enrolment(testID))
+		os.Chmod(r.p.settings(), mode)
+		n := f.total()
+		err := cmdStatus(r.p, func() (owners, error) { return me(), nil }, io.Discard)
+		if f.total()-n != want || (err == nil) != (want == 1) {
+			t.Errorf("%v: asked %d times, %v", mode, f.total()-n, err)
+		}
 	}
 }

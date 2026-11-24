@@ -84,6 +84,18 @@ func (a *answer) denial() (code, ref, detail string) {
 // rather than a handler answering it.
 func (a *answer) fromGate() bool { return a.header.Get(denialHeader) == denialOrigin }
 
+// keyUnknown and notConfirmed report a refusal of this machine's key itself. A
+// code counts only from the gate and with its own status.
+func (a *answer) keyUnknown() bool {
+	code, _, _ := a.denial()
+	return a.fromGate() && a.status == http.StatusUnauthorized && code == "MACHINE_UNKNOWN"
+}
+
+func (a *answer) notConfirmed() bool {
+	code, _, _ := a.denial()
+	return a.fromGate() && a.status == http.StatusForbidden && code == "MACHINE_NOT_CONFIRMED"
+}
+
 var (
 	errUnreachable = errors.New("the server cannot be reached")
 	errNoAnswer    = errors.New("no usable answer from the server")
@@ -209,11 +221,11 @@ func (c *credential) fetchConfig(ctx context.Context) config {
 		code, _, _ := a.denial()
 		why := fmt.Sprintf("the server answered %d %s", a.status, cleanCode(code))
 		switch {
-		case !a.fromGate():
+		case !a.fromGate() || a.status >= 500:
 			return config{state: configNonsense, why: why}
-		case code == "MACHINE_UNKNOWN":
+		case a.keyUnknown():
 			return config{state: configUnknown, why: "the server does not know this machine's key"}
-		case code == "MACHINE_NOT_CONFIRMED":
+		case a.notConfirmed():
 			return config{state: configNotConfirmed, why: "the machine is not confirmed yet"}
 		}
 		return config{state: configRefused, why: why}

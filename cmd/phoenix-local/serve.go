@@ -264,7 +264,7 @@ func (k *keeper) serveCaller(w http.ResponseWriter, r *http.Request, e *endpoint
 			return
 		}
 	}
-	cred := k.admit(e)
+	cred, gen := k.admit(e)
 	if cred == nil {
 		k.refuse(w, socket, uid, http.StatusServiceUnavailable, "NOT_SET_UP", textNotSetUp, "")
 		return
@@ -276,7 +276,10 @@ func (k *keeper) serveCaller(w http.ResponseWriter, r *http.Request, e *endpoint
 	case err != nil:
 		k.refuse(w, socket, uid, http.StatusGatewayTimeout, "NO_ANSWER", textNoAnswer, "")
 	case a.fromGate():
-		k.gateRefusal(w, socket, uid, cred, a)
+		if a.keyUnknown() || a.notConfirmed() {
+			k.stopForwarding(cred, gen)
+		}
+		k.gateRefusal(w, socket, uid, a)
 	default:
 		if a.status >= 400 {
 			code, ref, _ := a.denial()
@@ -288,12 +291,9 @@ func (k *keeper) serveCaller(w http.ResponseWriter, r *http.Request, e *endpoint
 
 // gateRefusal translates a refusal by the server's gate. Which rule it was
 // stays between the two.
-func (k *keeper) gateRefusal(w http.ResponseWriter, socket string, uid uint32, cred *credential, a *answer) {
+func (k *keeper) gateRefusal(w http.ResponseWriter, socket string, uid uint32, a *answer) {
 	code, ref, _ := a.denial()
 	ref = cleanRef(ref)
-	if code == "MACHINE_UNKNOWN" || code == "MACHINE_NOT_CONFIRMED" {
-		k.stopForwarding(cred)
-	}
 	switch code {
 	case "NOT_RECOGNIZED":
 		k.refuse(w, socket, uid, http.StatusForbidden, code, textNotRecognized, ref)

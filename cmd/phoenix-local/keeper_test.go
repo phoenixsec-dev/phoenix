@@ -153,6 +153,11 @@ func (r *rig) raw1(socket string) string {
 	return string(b)
 }
 
+// otherIno is the folder that belongs to somebody else in a test.
+var otherIno = map[string]uint64{}
+
+func badIno(r *rig) uint64 { return otherIno[r.p.state] }
+
 // T-K-5: a folder that is not right is left alone, named with the remedy, and
 // the others are served.
 func TestLeafProblems(t *testing.T) {
@@ -161,7 +166,20 @@ func TestLeafProblems(t *testing.T) {
 		"file":    func(r *rig) { os.WriteFile(r.p.leaf("bad"), nil, 0755) },
 		"0700":    func(r *rig) { os.Mkdir(r.p.leaf("bad"), 0700) },
 		"0777":    func(r *rig) { os.Mkdir(r.p.leaf("bad"), 0777); os.Chmod(r.p.leaf("bad"), 0777) },
-		"setgid":  func(r *rig) { os.Mkdir(r.p.leaf("bad"), 0755); os.Chmod(r.p.leaf("bad"), 0755|os.ModeSetgid) },
+		"another's": func(r *rig) {
+			os.Mkdir(r.p.leaf("bad"), 0755)
+			os.Chmod(r.p.leaf("bad"), 0755)
+			real := leafOwner
+			leafOwner = func(n string, fi os.FileInfo) int {
+				if n == "bad" && inode(r.T, r.p.leaf("bad")) == badIno(r) {
+					return os.Geteuid() + 1
+				}
+				return real(n, fi)
+			}
+			r.Cleanup(func() { leafOwner = real })
+			otherIno[r.p.state] = inode(r.T, r.p.leaf("bad"))
+		},
+		"setgid": func(r *rig) { os.Mkdir(r.p.leaf("bad"), 0755); os.Chmod(r.p.leaf("bad"), 0755|os.ModeSetgid) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
@@ -183,13 +201,14 @@ func TestLeafProblems(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !strings.Contains(out.String(), "socket bad: its folder is ") || !strings.Contains(out.String(), "remove the folder as root") || !strings.Contains(out.String(), "socket good: ok") {
-				t.Errorf("status:\n%s", out.String())
+				t.Error("status does not say what is wrong")
 			}
 			if !strings.Contains(r.logs.String(), "socket bad: its folder is ") {
 				t.Error("not in the log")
 			}
 			// Fixed and reloaded: served.
 			os.RemoveAll(r.p.leaf("bad"))
+			delete(otherIno, r.p.state)
 			r.reload()
 			r.want(r.ask("bad", "GET", "/v1/whoami", ""), 200, "")
 		})
@@ -566,9 +585,23 @@ func TestNotifyReady(t *testing.T) {
 		}
 		t.Setenv("NOTIFY_SOCKET", name)
 		k := newKeeper(r.opt, r.newLog())
+		count, early := 0, 0
+		k.opt.onBind = func(string) {
+			if count++; count == 4 { // the last one is only starting
+				c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+				early, _ = c.Read(make([]byte, 64))
+			}
+		}
 		signals := make(chan os.Signal, 1)
 		done := make(chan error, 1)
 		go func() { done <- k.run(signals) }()
+		for k.mu.Lock(); len(k.served)+len(k.problems) < 4; k.mu.Lock() {
+			k.mu.Unlock()
+			time.Sleep(time.Millisecond)
+		}
+		if k.mu.Unlock(); early != 0 {
+			t.Error("ready before the last socket was tried")
+		}
 		buf := make([]byte, 64)
 		c.SetReadDeadline(time.Now().Add(5 * time.Second))
 		n, _ := c.Read(buf)
@@ -933,6 +966,9 @@ func TestServedLeafIsChecked(t *testing.T) {
 			if served || before.Mode() != after.Mode() {
 				t.Errorf("%s, dropped %v: served %v, mode %v", name, drop, served, after.Mode())
 			}
+			if name == "mode" && idOf(r.p.sock("a")) == (fileID{}) {
+				t.Errorf("dropped %v: the socket file of a folder that is not right was removed", drop)
+			}
 			if b, err := os.ReadFile(r.p.sock("a")); name == "replaced" && string(b) != "mine" {
 				t.Errorf("%s, dropped %v: the replacement was touched: %v", name, drop, err)
 			}
@@ -1010,7 +1046,7 @@ func TestStatus(t *testing.T) {
 	r.cache(testID, "a")
 	r.start(true)
 	if s := show(r); !strings.Contains(s, "enrolled:  no") || !strings.Contains(s, "socket a: ok") {
-		t.Errorf("cache only:\n%s", s)
+		t.Error("cache only")
 	}
 	for _, withLive := range []bool{true, false} {
 		f := newFake(t)
@@ -1029,9 +1065,13 @@ func TestStatus(t *testing.T) {
 		r.write(r.p.staged(), staged)
 		r.start(true)
 		s := show(r)
-		if !strings.Contains(s, "the service uses the staged enrolment") || !strings.Contains(s, "socket a: ok") || strings.Contains(s, staged.Key) ||
-			strings.Contains(s, "enrolled:  no") == withLive {
-			t.Errorf("live %v:\n%s", withLive, s)
+		for what, ok := range map[string]bool{
+			"staged": strings.Contains(s, "the staged enrolment is confirmed"), "socket": strings.Contains(s, "socket a: ok"),
+			"no key": !strings.Contains(s, staged.Key), "enrolled": strings.Contains(s, "enrolled:  no") != withLive,
+		} {
+			if !ok {
+				t.Errorf("live %v: %s", withLive, what)
+			}
 		}
 	}
 	r, _ = ready(t, "a", strings.Repeat("a", 48))
@@ -1042,6 +1082,182 @@ func TestStatus(t *testing.T) {
 	}
 	r.cancel()
 	if s := show(r); !strings.Contains(s, "socket a: not served") {
-		t.Errorf("stopped:\n%s", s)
+		t.Error("stopped")
+	}
+
+	// On a staged one for another server when the old server is back: what is
+	// really served is shown, and what is not is not called ok.
+	old, fresh := newFake(t, "oldone"), newFake(t, "newone")
+	old.config = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }
+	r = newRig(t)
+	r.write(r.p.machine, old.enrolment(testID))
+	r.write(r.p.staged(), fresh.enrolment("mch_ffffffffffff"))
+	r.start(true)
+	old.set(func() { old.config = nil })
+	if s := show(r); !strings.Contains(s, "socket newone: ok") || !strings.Contains(s, "socket oldone: not there yet") {
+		t.Error("while on the staged one")
+	}
+	os.Remove(r.p.cache())
+	if s := show(r); !strings.Contains(s, "socket newone: ok") {
+		t.Error("the staged one's own list is not shown")
+	}
+	r.cancel()
+	if s := show(r); !strings.Contains(s, "socket newone: not served") || strings.Contains(s, ": ok") {
+		t.Error("stopped, staged")
+	}
+}
+
+// Root's commands look at nothing below a folder that was swapped for a link.
+func TestLinkedEndpoints(t *testing.T) {
+	r, _ := ready(t, "a")
+	r.cancel()
+	outside, err := os.MkdirTemp("/tmp", "phxo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(outside)
+	os.Mkdir(filepath.Join(outside, "a"), 0700) // itself wrong, so a look would show
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(outside, "a", "phoenix.sock"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	os.RemoveAll(r.p.endpoints())
+	os.Symlink(outside, r.p.endpoints())
+	var out strings.Builder
+	if err := cmdStatus(r.p, serviceOwners, &out); err != nil || strings.Contains(out.String(), ": ok") {
+		t.Errorf("status: %v", err)
+	}
+	out.Reset()
+	if err := cmdDoctor(r.p, systemAccounts, serviceOwners, "", &out); err == nil || strings.Contains(out.String(), "socket a") {
+		t.Errorf("doctor: %v", err)
+	}
+	l.SetDeadline(time.Now().Add(100 * time.Millisecond))
+	if c, err := l.Accept(); err == nil {
+		c.Close()
+		t.Error("something connected to a socket outside")
+	}
+}
+
+// R: a reload chooses what a fresh start from the same files would.
+func TestReloadIsLikeAStart(t *testing.T) {
+	bad := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }
+	for name, c := range map[string]struct {
+		noLive bool
+		do     func(r *rig, old, fresh *fakeServer)
+		want   string // live, staged, other or none
+	}{
+		"unchanged":           {want: "staged"},
+		"live active":         {do: func(_ *rig, old, _ *fakeServer) { old.set(func() { old.config = nil }) }, want: "live"},
+		"live: wrong address": {do: func(_ *rig, old, _ *fakeServer) { old.set(func() { old.config = gate(403, "MACHINE_ADDRESS", "") }) }, want: "live"},
+		"live: too often": {do: func(_ *rig, old, _ *fakeServer) {
+			old.set(func() { old.config = gate(429, "MACHINE_RATE_LIMITED", "") })
+		}, want: "live"},
+		"live: marked 500": {do: func(_ *rig, old, _ *fakeServer) { old.set(func() { old.config = gate(500, "MACHINE_ADDRESS", "") }) }, want: "staged"},
+		"live: unknown":    {do: func(_ *rig, old, _ *fakeServer) { old.set(func() { old.config = gate(401, "MACHINE_UNKNOWN", "") }) }, want: "staged"},
+		"both gone": {do: func(r *rig, old, _ *fakeServer) {
+			old.set(func() { old.config = gate(401, "MACHINE_UNKNOWN", "") })
+			os.Remove(r.p.staged())
+		}, want: "live stopped"},
+		"staged removed":         {do: func(r *rig, _, _ *fakeServer) { os.Remove(r.p.staged()) }, want: "live"},
+		"staged unreadable":      {do: func(r *rig, _, _ *fakeServer) { os.WriteFile(r.p.staged(), []byte("{"), 0640) }, want: "live"},
+		"staged replaced":        {do: func(r *rig, _, fresh *fakeServer) { r.write(r.p.staged(), fresh.enrolment("mch_eeeeeeeeeeee")) }, want: "other"},
+		"no live, unchanged":     {noLive: true, want: "staged"},
+		"no live, removed":       {noLive: true, do: func(r *rig, _, _ *fakeServer) { os.Remove(r.p.staged()) }, want: "none"},
+		"no live, replaced":      {noLive: true, do: func(r *rig, _, fresh *fakeServer) { r.write(r.p.staged(), fresh.enrolment("mch_eeeeeeeeeeee")) }, want: "other"},
+		"no live, staged silent": {noLive: true, do: func(_ *rig, _, fresh *fakeServer) { fresh.set(func() { fresh.config = bad }) }, want: "staged"},
+	} {
+		old, fresh := newFake(t, "a"), newFake(t, "a")
+		old.config = bad
+		r := newRig(t)
+		live, staged := old.enrolment(testID), fresh.enrolment("mch_ffffffffffff")
+		if !c.noLive {
+			r.write(r.p.machine, live)
+		}
+		r.write(r.p.staged(), staged)
+		r.start(true)
+		which := func() string {
+			r.k.mu.Lock()
+			defer r.k.mu.Unlock()
+			switch {
+			case r.k.cur == nil:
+				return "none"
+			case r.k.cur.file.sameEnrolment(live) && r.k.stopped:
+				return "live stopped"
+			case r.k.cur.file.sameEnrolment(live):
+				return "live"
+			case r.k.cur.file.sameEnrolment(staged):
+				return "staged"
+			}
+			return "other"
+		}
+		if which() != "staged" {
+			t.Fatalf("%s: begins with %s", name, which())
+		}
+		if c.do != nil {
+			c.do(r, old, fresh)
+		}
+		r.reload()
+		got := which()
+		r.cancel()
+		r.start(true)
+		if fresh := which(); got != c.want || (got != fresh && name != "no live, staged silent") {
+			t.Errorf("%s: reload %s, start %s, want %s", name, got, fresh, c.want)
+		}
+		r.cancel()
+	}
+}
+
+// A staged enrolment that is the only one is asked about again soon when its
+// server did not answer, as after a reboot before the network is up.
+func TestOnlyStagedIsRetriedSoon(t *testing.T) {
+	f := newFake(t, "a")
+	f.config = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }
+	r := newRig(t)
+	r.write(r.p.staged(), f.enrolment(testID))
+	r.start(false)
+	backoff := backoffMin
+	if a, b := r.k.poll(t.Context(), &backoff), r.k.poll(t.Context(), &backoff); a != backoffMin || b != 2*backoffMin {
+		t.Errorf("waits %v, %v", a, b)
+	}
+	f.set(func() { f.config = nil })
+	if r.k.poll(t.Context(), &backoff); !r.k.admitting() {
+		t.Error("not used")
+	}
+}
+
+// A caller's refusal that belongs to an earlier time stops nothing now, even if
+// the same credential is in use again.
+func TestLateRefusalAfterRecovery(t *testing.T) {
+	r, f := ready(t, "a")
+	release := make(chan struct{})
+	f.set(func() {
+		f.data = func(w http.ResponseWriter, req *http.Request) { <-release; gate(401, "MACHINE_UNKNOWN", "")(w, req) }
+	})
+	done := make(chan gotReply, 1)
+	go func() { done <- r.ask("a", "GET", "/v1/whoami", "") }()
+	r.eventually("under way", func() bool { reqs, _ := f.seen(); return len(reqs) == 1 })
+	f.set(func() { f.config = gate(401, "MACHINE_UNKNOWN", "") })
+	r.reload() // refused
+	f.set(func() { f.config = nil })
+	r.reload() // and confirmed again
+	close(release)
+	r.want(<-done, 503, "NOT_SET_UP")
+	if !r.k.admitting() {
+		t.Error("a refusal from before stopped it")
+	}
+}
+
+// A refusal by the gate stops forwarding only with its own status.
+func TestStopNeedsItsStatus(t *testing.T) {
+	for code, statuses := range map[string][]int{"MACHINE_UNKNOWN": {400, 403, 500}, "MACHINE_NOT_CONFIRMED": {400, 401, 500}} {
+		for _, status := range statuses {
+			r, f := ready(t, "a")
+			f.set(func() { f.data = gate(status, code, "") })
+			r.want(r.ask("a", "GET", "/v1/whoami", ""), 503, "NOT_SET_UP")
+			if !r.k.admitting() {
+				t.Errorf("%d %s stopped it", status, code)
+			}
+		}
 	}
 }

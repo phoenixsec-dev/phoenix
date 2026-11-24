@@ -358,7 +358,10 @@ func TestStagedKeyIsNotLost(t *testing.T) {
 		"waiting, same code, old":      {status: "awaiting_confirm", code: codeA, old: true, keep: true, says: "not confirmed yet"},
 		"not confirmed":                {answer: gate(403, "MACHINE_NOT_CONFIRMED", ""), code: codeB, keep: true, says: "enroll --finish"},
 		"500":                          {answer: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }, code: codeB, keep: true, says: "enroll --finish"},
-		"429, same code, old":          {answer: gate(429, "MACHINE_RATE_LIMITED", ""), code: codeA, old: true, keep: true, says: "run this again"},
+		"429, same code, old":          {answer: gate(429, "MACHINE_RATE_LIMITED", ""), code: codeA, old: true, keep: true, says: "enroll --finish"},
+		"not confirmed, same code":     {answer: gate(403, "MACHINE_NOT_CONFIRMED", ""), code: codeA, keep: true, says: "by hand"},
+		"marked 500 unknown":           {answer: gate(500, "MACHINE_UNKNOWN", ""), code: codeB, keep: true, says: "enroll --finish"},
+		"unknown with a 403":           {answer: gate(403, "MACHINE_UNKNOWN", ""), code: codeB, keep: true, says: "enroll --finish"},
 		"429, another code":            {answer: gate(429, "MACHINE_RATE_LIMITED", ""), code: codeB, keep: true, says: "by hand"},
 	} {
 		t.Run(name, func(t *testing.T) {

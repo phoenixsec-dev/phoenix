@@ -119,7 +119,7 @@ func (e *enroller) enroll(ctx context.Context, server, caPEM, code string) error
 			return stop("an earlier enrolment is still waiting to be confirmed. Confirm it, or "+giveUp, e.paths.staged())
 		default:
 			if same {
-				return stop("%s; the staged enrolment was left as it is, so run this again", c.why)
+				return stop("%s; the staged enrolment was left as it is. Run this again, or "+giveUp, c.why, e.paths.staged())
 			}
 			return stop("%s; an earlier enrolment may already be confirmed: "+giveUp, c.why, e.paths.staged())
 		}

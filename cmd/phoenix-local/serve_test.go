@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -54,6 +55,10 @@ func TestForwardedRequests(t *testing.T) {
 		want := append([]string{"Accept-Encoding", "Authorization", "User-Agent", "X-Phoenix-Caller"}, c.headers...)
 		if c.body != "" {
 			want = append(want, "Content-Length")
+		}
+		facts, _ := base64.RawURLEncoding.DecodeString(got.Header.Get("X-Phoenix-Caller"))
+		if string(facts) != fmt.Sprintf(`{"v":1,"socket":"a","uid":%d}`, os.Getuid()) || len(got.Header.Values("X-Phoenix-Caller")) != 1 {
+			t.Errorf("%s: the facts are not the service's own", c.target)
 		}
 		names := slices.Sorted(maps.Keys(got.Header))
 		slices.Sort(want)
@@ -117,7 +122,11 @@ func TestOddRequests(t *testing.T) {
 		"no host":            "GET /v1/whoami HTTP/1.1\r\n\r\n",
 		"big headers":        "GET /v1/whoami HTTP/1.1\r\nHost: x\r\nX: " + strings.Repeat("a", 24<<10) + "\r\n\r\n",
 	} {
+		start := time.Now()
 		got := r.raw("a", text)
+		if d := time.Since(start); d > 12*time.Second {
+			t.Errorf("%s: took %v", name, d)
+		}
 		if strings.Contains(got, "100 Continue") || strings.HasPrefix(got, "HTTP/1.1 2") {
 			t.Errorf("%s: accepted", name)
 		}
