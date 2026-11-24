@@ -78,7 +78,7 @@ func writeMachineCode(w http.ResponseWriter, code, detail string, status int) {
 // machineRemedy is what an admin can do about a machine code.
 var machineRemedy = map[string]string{
 	machine.CodeInvalid:             "correct the request and send it again",
-	machine.CodeEnrolInvalid:        "get a new code: phoenix machine add <name> --again",
+	machine.CodeEnrolInvalid:        "get a new code: phoenix machine add <name>, with --again if phoenix machine list still shows it",
 	machine.CodeEnrolUsed:           "get a new code: phoenix machine add <name> --again; if nobody here used this one, somebody else did",
 	machine.CodeFingerprintMismatch: "read the confirmation string on the machine's own screen; if it differs, do not confirm",
 	machine.CodeEnrolNotPending:     "run phoenix-local enroll again with a fresh code, and confirm the string it shows",

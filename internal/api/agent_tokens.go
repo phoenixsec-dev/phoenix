@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/audit"
@@ -163,8 +165,8 @@ func unusableToken(tok string) string {
 		return "token is required"
 	case strings.HasPrefix(tok, session.TokenPrefix):
 		return "a token cannot start with " + session.TokenPrefix + ": that is for role sessions"
-	case strings.ContainsFunc(tok, func(r rune) bool { return r <= ' ' || r > '~' }):
-		return "a token must be plain characters without spaces"
+	case strings.ContainsFunc(tok, unicode.IsControl), tok != strings.TrimSpace(tok), !utf8.ValidString(tok):
+		return "a token cannot have control characters, or spaces around it: no request could carry it"
 	}
 	return ""
 }

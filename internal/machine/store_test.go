@@ -27,7 +27,7 @@ type env struct {
 	path string
 	now  time.Time
 	ops  fsutil.AtomicOps
-	seen func(kind, name, keyHash string)
+	seen func(kind, name, enrolmentID, keyHash string)
 	s    *Store
 }
 
@@ -53,9 +53,9 @@ func (e *env) open() {
 			return nil
 		},
 	}
-	s, err := Open(Options{Path: e.path, Now: func() time.Time { return e.now }, Ops: ops, Observe: func(k, n, h string) {
+	s, err := Open(Options{Path: e.path, Now: func() time.Time { return e.now }, Ops: ops, Observe: func(k, n, id, h string) {
 		if e.seen != nil {
-			e.seen(k, n, h)
+			e.seen(k, n, id, h)
 		}
 	}})
 	if err != nil {
@@ -147,7 +147,7 @@ func TestEnrolAndConfirm(t *testing.T) {
 	a := e.add("nas", false)
 	m := e.get("nas")
 	if m.Status() != "pending_code" || len(a.Code) != 16 || !m.Pending.CodeExpires.Equal(e.now.Add(600*time.Second)) || len(m.AllowedAddresses) != 0 || !m.AddressLock {
-		t.Errorf("after add: %+v %+v", m, m.Pending)
+		t.Errorf("after add: %s, not as expected", m.Status())
 	}
 	if b, _ := os.ReadFile(e.path); strings.Contains(string(b), a.Code) || m.Pending.CodeHash != crypto.HashToken(a.Code) {
 		t.Error("not only the code's hash is kept")
@@ -155,7 +155,7 @@ func TestEnrolAndConfirm(t *testing.T) {
 	key, en := e.enrol(a.Code)
 	m = e.get("nas")
 	if p := m.Pending; m.Status() != "awaiting_confirm" || p.KeyHash != crypto.HashToken(key) || p.EnrolAddress != addr || p.Fingerprint != shortSHA(key) || en.Fingerprint != p.Fingerprint || !p.ConfirmBy.Equal(e.now.Add(600*time.Second)) || en.EnrolmentID != a.EnrolmentID {
-		t.Errorf("after enrol: %+v", m.Pending)
+		t.Errorf("after enrol: %s, not the enrolment that was made", m.Status())
 	}
 	e.state(a.ID, key, KeyPending)
 	id, fp, ok := SplitConfirmation(strings.ToUpper(ConfirmationString(en.EnrolmentID, en.Fingerprint)))
@@ -474,21 +474,27 @@ func TestBadFilesRefused(t *testing.T) {
 	e.active("nas")
 	good := readFile(t, e.path)
 	for name, data := range map[string]string{
-		"empty":         "",
-		"cut off":       good[:len(good)/2],
-		"trailing":      good + "{}",
-		"other json":    `{"agents":{}}`,
-		"no machines":   `{}`,
-		"null":          `null`,
-		"newer field":   strings.Replace(good, `"hostname"`, `"future": 1, "hostname"`, 1),
-		"wrong id":      strings.Replace(good, `"id": "mch_`, `"id": "mch_0`, 1),
-		"not an object": `[]`,
-		"no lock":       strings.Replace(good, `"address_lock": true,`, ``, 1),
-		"null lock":     strings.Replace(good, `"address_lock": true`, `"address_lock": null`, 1),
-		"no addresses":  strings.Replace(good, `"addresses_set_by_admin": false,`, ``, 1),
-		"no key":        regexp.MustCompile(`(?s)"active": \{.*?\},`).ReplaceAllString(good, ``),
-		"bad key":       regexp.MustCompile(`"key_hash": "[^"]*"`).ReplaceAllString(good, `"key_hash": "x"`),
-		"bad enrolment": regexp.MustCompile(`"enrolment_id": "[^"]*"`).ReplaceAllString(good, `"enrolment_id": ""`),
+		"empty":                "",
+		"cut off":              good[:len(good)/2],
+		"trailing":             good + "{}",
+		"other json":           `{"agents":{}}`,
+		"no machines":          `{}`,
+		"null":                 `null`,
+		"newer field":          strings.Replace(good, `"hostname"`, `"future": 1, "hostname"`, 1),
+		"wrong id":             strings.Replace(good, `"id": "mch_`, `"id": "mch_0`, 1),
+		"not an object":        `[]`,
+		"no lock":              strings.Replace(good, `"address_lock": true,`, ``, 1),
+		"null lock":            strings.Replace(good, `"address_lock": true`, `"address_lock": null`, 1),
+		"no addresses":         strings.Replace(good, `"addresses_set_by_admin": false,`, ``, 1),
+		"no key":               regexp.MustCompile(`(?s)"active": \{.*?\},`).ReplaceAllString(good, ``),
+		"bad key":              regexp.MustCompile(`"key_hash": "[^"]*"`).ReplaceAllString(good, `"key_hash": "x"`),
+		"unlocked by nobody":   strings.Replace(good, `"address_lock": true`, `"address_lock": false`, 1),
+		"unlocked with a list": strings.NewReplacer(`"address_lock": true`, `"address_lock": false`, `"addresses_set_by_admin": false`, `"addresses_set_by_admin": true`).Replace(good),
+		"locked, no list":      regexp.MustCompile(`(?s)"allowed_addresses": \[.*?\]`).ReplaceAllString(good, `"allowed_addresses": []`),
+		"address form":         strings.Replace(good, `"`+addr+`"`, `"::ffff:`+addr+`"`, 1),
+		"confirmed by nobody":  strings.Replace(good, `"confirmed_by": "admin"`, `"confirmed_by": ""`, 1),
+		"never confirmed":      regexp.MustCompile(`"confirmed_at": "[^"]*"`).ReplaceAllString(good, `"confirmed_at": "0001-01-01T00:00:00Z"`),
+		"bad enrolment":        regexp.MustCompile(`"enrolment_id": "[^"]*"`).ReplaceAllString(good, `"enrolment_id": ""`),
 	} {
 		if data == good {
 			t.Fatalf("%s: nothing was broken", name)
@@ -498,6 +504,33 @@ func TestBadFilesRefused(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// States of a pending enrolment that no transition makes.
+	e = newEnv(t)
+	e.active("nas")
+	e.enrol(e.add("nas", true).Code)
+	good = readFile(t, e.path)
+	pending := e.get("nas").Pending
+	for name, data := range map[string]string{
+		"same attempt twice":   strings.Replace(good, pending.EnrolmentID, e.get("nas").Active.EnrolmentID, 1),
+		"pending address form": strings.Replace(good, `"enrol_address": "`+addr, `"enrol_address": "::ffff:`+addr, 1),
+		"pending no address":   strings.Replace(good, `"enrol_address": "`+addr, `"enrol_address": "`, 1),
+		"pending no code":      strings.Replace(good, pending.CodeHash, "", 1),
+		"pending no deadline":  regexp.MustCompile(`"confirm_by": "[^"]*"`).ReplaceAllString(good, `"confirm_by": "0001-01-01T00:00:00Z"`),
+	} {
+		if data == good {
+			t.Fatalf("%s: nothing was broken", name)
+		}
+		os.WriteFile(e.path, []byte(data), 0600)
+		if _, err := Open(Options{Path: e.path}); err == nil {
+			t.Errorf("%s: loaded", name)
+		}
+	}
+	os.WriteFile(e.path, []byte(good), 0600)
+	e.open() // and the good one still loads
+	if _, _, err := e.s.SetAddresses("nas", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	e.open() // so does one an admin unlocked
 	// A FIFO must not be waited on.
 	os.Remove(e.path)
 	if err := syscall.Mkfifo(e.path, 0600); err != nil {
@@ -567,10 +600,11 @@ func TestForms(t *testing.T) {
 // ever becomes active. Run for both a race detector and the recorded order.
 func TestConcurrentTransitions(t *testing.T) {
 	e := newEnv(t)
-	var seq []string // the observer runs under the store's lock
-	e.seen = func(kind, _, hash string) {
+	type event struct{ kind, id, hash string }
+	var seq []event // the observer runs under the store's lock
+	e.seen = func(kind, _, id, hash string) {
 		if kind != "lookup" {
-			seq = append(seq, kind+" "+hash)
+			seq = append(seq, event{kind, id, hash})
 		}
 	}
 	e.add("nas", false)
@@ -607,17 +641,20 @@ func TestConcurrentTransitions(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	redeemed, activated := "", 0
+	var standing event // the attempt that may still be confirmed
+	activated := 0
 	for _, ev := range seq {
-		kind, hash, _ := strings.Cut(ev, " ")
-		switch kind {
+		switch ev.kind {
 		case "add", "remove":
-			redeemed = ""
+			standing = event{id: ev.id}
 		case "enroll":
-			redeemed = hash
+			if ev.id != standing.id {
+				t.Fatal("a replaced code was redeemed")
+			}
+			standing.hash = ev.hash
 		case "activate":
 			activated++
-			if hash == "" || hash != redeemed {
+			if ev.hash == "" || ev.hash != standing.hash || ev.id != standing.id {
 				t.Fatal("activated a key that was not the standing one")
 			}
 		}

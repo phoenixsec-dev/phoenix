@@ -671,7 +671,7 @@ func sessionErrorCode(err error) string {
 // machine-readable code. Otherwise, it returns a generic 401.
 func handleAuthError(w http.ResponseWriter, err error) {
 	if errors.As(err, new(machineAuthError)) {
-		jsonDenied(w, "access_denied", CodeOperationNotAvailable, err.Error(), "", http.StatusForbidden)
+		writeMachineCode(w, CodeOperationNotAvailable, err.Error(), http.StatusForbidden)
 		return
 	}
 	var sae *sessionAuthError
@@ -1042,6 +1042,12 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 	}
 
 	secret, err := s.backend.Get(path)
+	// Reading can take a while; the token may have been taken away meanwhile.
+	// A value that costs a use is left to Spend, which asks under its lock.
+	costsUse := err == nil && dec.Grant != nil && dec.Grant.MaxUses > 0
+	if !costsUse && s.writeLoginEnded(w, r, info) {
+		return
+	}
 	if err == store.ErrInvalidPath {
 		jsonError(w, "invalid secret path", http.StatusBadRequest)
 		return
@@ -1073,10 +1079,6 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	if reason := s.useGrants(info, ip, "read_value", []string{path}, []*grant.Grant{dec.Grant}, false)[0]; reason != "" {
 		s.writeDataDenial(w, r, info, "read_value", path, ip, reason)
-		return
-	}
-	// Reading can take a while; the token may have been taken away meanwhile.
-	if s.writeLoginEnded(w, r, info) {
 		return
 	}
 	s.auditAllowedAccess(r, info, "read_value", path, ip, sealKey != nil, dec.Grant)
@@ -1742,6 +1744,11 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Reading can take a while; the token may have been taken away meanwhile.
+	// Asked after every read, before its outcome counts for anything. A session
+	// is checked per reference: what it was already allowed stays.
+	tokenEnded := func() bool { return !info.UsedSession && s.writeLoginEnded(w, r, info) }
+
 	var deliveries []delivery
 	seen := map[string]bool{}
 	for _, refStr := range req.Refs {
@@ -1794,7 +1801,11 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 
 		if dryRun {
 			// Dry-run: verify path exists without returning the secret value.
-			if _, err := s.backend.Get(path); err != nil {
+			_, err := s.backend.Get(path)
+			if tokenEnded() {
+				return
+			}
+			if err != nil {
 				if err == store.ErrSecretNotFound {
 					s.auditDenied(r, info, "dry-resolve", path, ip, "not_found")
 					deny(refStr, CodeNotFound, "secret not found")
@@ -1814,6 +1825,9 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		}
 
 		secret, err := s.backend.Get(path)
+		if tokenEnded() {
+			return
+		}
 		if err != nil {
 			if err == store.ErrSecretNotFound {
 				s.auditDenied(r, info, "resolve", path, ip, "not_found")
@@ -1850,11 +1864,6 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 				code, msg := resolveDenial(reasons[i])
 				denyStep(d.ref, code, msg, s.denialNextStep(info, code, d.path, "read_value"))
 			}
-		}
-		// Reading can take a while; the token may have been taken away meanwhile.
-		// A session is checked per reference above: what it was already allowed stays.
-		if !info.UsedSession && s.writeLoginEnded(w, r, info) {
-			return
 		}
 		for _, d := range deliveries {
 			if errors[d.ref] != "" || (req.AllOrNothing && len(errors) > 0) {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -57,7 +58,7 @@ func newMachineEnv(t *testing.T, h2 bool) *machineEnv {
 	e.store, err = machine.Open(machine.Options{
 		Path: filepath.Join(e.dir, "machines.json"),
 		Now:  func() time.Time { return e.clock },
-		Observe: func(kind, _, _ string) {
+		Observe: func(kind, _, _, _ string) {
 			if kind == "lookup" {
 				e.lookups++
 			}
@@ -221,6 +222,8 @@ func (a answer) refCode(path string) string {
 		return "WRONG VALUE"
 	case sealed:
 		return "SEALED"
+	case denied && d.Code == "":
+		return "NO CODE"
 	case denied:
 		return d.Code
 	}
@@ -231,9 +234,9 @@ func (a answer) refCode(path string) string {
 var storedValue = map[string]string{"test/a": "synthetic-value", "other/b": "other-value", "test/c": "third-value"}
 
 // String is an answer for failure messages: never a body, which may hold a
-// value, a code or a token.
+// value, a code or a token. Only a code this server knows is shown.
 func (a answer) String() string {
-	if a.denial() != "" {
+	if _, known := denialNextStep[a.denial()]; known {
 		return fmt.Sprintf("%d %s", a.code, a.denial())
 	}
 	return fmt.Sprintf("%d, %d bytes", a.code, len(a.body))
@@ -247,7 +250,7 @@ func (e *machineEnv) want(a answer, code int, denial string) {
 		e.t.Errorf("%v, want %d %s", a, code, denial)
 	}
 	if gate := a.hdr.Get("X-Phoenix-Denial-Origin") == "machine-gate"; gate != (denial != "") {
-		e.t.Errorf("marker header %v on %d %s", gate, a.code, a.denial())
+		e.t.Errorf("marker header %v on %v", gate, a)
 	}
 }
 
@@ -355,19 +358,19 @@ func TestMachineGateRefusals(t *testing.T) {
 			denial       string
 			machine      string // machine id on the audit line
 			host         string
-			socket       bool
+			socket       string
 		}{
-			{"wrong key", "/v1/whoami", as(e.id, machine.NewKey(), appFacts), 401, CodeMachineUnknown, e.id, "", false},
-			{"another machine's key", "/v1/whoami", as(e.id, otherKey, appFacts), 401, CodeMachineUnknown, e.id, "", false},
-			{"malformed id", "/v1/whoami", as("mch_x", e.key, appFacts), 401, CodeMachineUnknown, "", "", false},
-			{"no key", "/v1/whoami", http.Header{"Authorization": {"PhoenixMachine admin-token"}}, 401, CodeMachineUnknown, "", "", false},
-			{"pending on data", "/v1/whoami", as(e.id, pending, appFacts), 403, CodeMachineNotConfirmed, e.id, "", false},
-			{"pending from elsewhere", "/v1/machine/config", as(e.id, pending, ""), 403, CodeMachineAddress, e.id, "nas", false},
-			{"unknown on config", "/v1/machine/config", as(e.id, machine.NewKey(), ""), 401, CodeMachineUnknown, e.id, "", false},
-			{"no facts", "/v1/whoami", as(e.id, e.key, ""), 400, CodeCallerFactsInvalid, e.id, "nas", false},
-			{"unknown socket", "/v1/whoami", as(e.id, e.key, `{"v":1,"socket":"nope","uid":1}`), 403, CodeNotRecognized, e.id, "nas", true},
-			{"another machine's socket", "/v1/whoami", as(e.id, e.key, `{"v":1,"socket":"boxonly","uid":1}`), 403, CodeNotRecognized, e.id, "nas", true},
-			{"identity gone", "/v1/whoami", as(e.id, e.key, `{"v":1,"socket":"gone","uid":1}`), 403, CodeIdentityChanged, e.id, "nas", true},
+			{"wrong key", "/v1/whoami", as(e.id, machine.NewKey(), appFacts), 401, CodeMachineUnknown, e.id, "", ""},
+			{"another machine's key", "/v1/whoami", as(e.id, otherKey, appFacts), 401, CodeMachineUnknown, e.id, "", ""},
+			{"malformed id", "/v1/whoami", as("mch_x", e.key, appFacts), 401, CodeMachineUnknown, "", "", ""},
+			{"no key", "/v1/whoami", http.Header{"Authorization": {"PhoenixMachine admin-token"}}, 401, CodeMachineUnknown, "", "", ""},
+			{"pending on data", "/v1/whoami", as(e.id, pending, appFacts), 403, CodeMachineNotConfirmed, e.id, "", ""},
+			{"pending from elsewhere", "/v1/machine/config", as(e.id, pending, ""), 403, CodeMachineAddress, e.id, "nas", ""},
+			{"unknown on config", "/v1/machine/config", as(e.id, machine.NewKey(), ""), 401, CodeMachineUnknown, e.id, "", ""},
+			{"no facts", "/v1/whoami", as(e.id, e.key, ""), 400, CodeCallerFactsInvalid, e.id, "nas", ""},
+			{"unknown socket", "/v1/whoami", as(e.id, e.key, `{"v":1,"socket":"nope","uid":4711}`), 403, CodeNotRecognized, e.id, "nas", "nope"},
+			{"another machine's socket", "/v1/whoami", as(e.id, e.key, `{"v":1,"socket":"boxonly","uid":4711}`), 403, CodeNotRecognized, e.id, "nas", "boxonly"},
+			{"identity gone", "/v1/whoami", as(e.id, e.key, `{"v":1,"socket":"gone","uid":4711}`), 403, CodeIdentityChanged, e.id, "nas", "gone"},
 		} {
 			e.srv.machineRL = newRateLimiter()
 			n := e.auditCount()
@@ -379,7 +382,7 @@ func TestMachineGateRefusals(t *testing.T) {
 			lines := e.lines(audit.QueryOptions{})
 			l := lines[len(lines)-1]
 			if l.Action != "machine.auth" || l.Status != "denied" || l.Reason != c.denial || l.IP != localAddr || l.Agent != "" || l.Attested ||
-				l.Metadata["machine"] != c.machine || l.Host != c.host || (l.Metadata["socket"] != "") != c.socket || (l.Metadata["uid"] != "") != c.socket {
+				l.Metadata["machine"] != c.machine || l.Host != c.host || l.Metadata["socket"] != c.socket || l.Metadata["uid"] != map[bool]string{true: "4711"}[c.socket != ""] {
 				t.Errorf("%s: line %+v", c.name, l)
 			}
 			if ref := a.json()["ref"]; ref == nil || len(ref.(string)) != 8 || l.Metadata["ref"] != ref {
@@ -825,7 +828,7 @@ func TestMachineCallerSecondLock(t *testing.T) {
 		r.RemoteAddr = localAddr + ":1"
 		w := httptest.NewRecorder()
 		h(w, r.WithContext(contextWithMachine(r, info)))
-		if w.Code != 403 || !strings.Contains(w.Body.String(), CodeOperationNotAvailable) {
+		if w.Code != 403 || !strings.Contains(w.Body.String(), CodeOperationNotAvailable) || !strings.Contains(w.Body.String(), `"remediation"`) {
 			t.Errorf("%s: %d", path, w.Code)
 		}
 	}
@@ -918,10 +921,13 @@ func TestOptionsStar(t *testing.T) {
 	defer c.Close()
 	e.lookups = 0
 	fmt.Fprintf(c, "OPTIONS * HTTP/1.1\r\nHost: x\r\nAuthorization: PhoenixMachine %s:%s\r\nConnection: close\r\n\r\n", e.id, e.key)
-	b, _ := io.ReadAll(c)
-	_, body, _ := strings.Cut(string(b), "\r\n\r\n")
-	if body != "" || e.lookups != 0 {
-		t.Errorf("%d bytes of body, %d lookups", len(body), e.lookups)
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != 200 || len(body) != 0 || e.lookups != 0 {
+		t.Errorf("%d, %d bytes of body, %d lookups, %v", resp.StatusCode, len(body), e.lookups, err)
 	}
 }
 
@@ -1054,7 +1060,7 @@ func TestAllowNeedsSavedSerial(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.srv.acl = a
-	writable := lockDir(t, filepath.Dir(path))
+	writable := breakDir(t, filepath.Dir(path))
 	if code, body := e.do("PUT", "/v1/machines/nas/sockets/svc", "admin-token", `{"identity":"svc"}`); code != 500 || !strings.Contains(body, machine.CodeSaveFailed) {
 		t.Errorf("allow with an unsaved serial: %d", code)
 	}
@@ -1065,8 +1071,10 @@ func TestAllowNeedsSavedSerial(t *testing.T) {
 	writable()
 	e.allow("nas", "svc", "svc")
 	list, _ = e.store.List()
-	if b, _ := os.ReadFile(path); list[0].Sockets["svc"].Serial == "" || !strings.Contains(string(b), list[0].Sockets["svc"].Serial) {
-		t.Error("the mapping's serial is not in the file")
+	var file acl.ACLConfig
+	b, _ := os.ReadFile(path)
+	if err := json.Unmarshal(b, &file); err != nil || file.Agents["svc"].Serial == "" || list[0].Sockets["svc"].Serial != file.Agents["svc"].Serial {
+		t.Error("the mapping's serial is not svc's in the file:", err)
 	}
 }
 
@@ -1083,14 +1091,14 @@ func TestMachineRoutesAfterTokenReplaced(t *testing.T) {
 			t.Fatal(err)
 		}
 		before, _ := os.ReadFile(filepath.Join(e.dir, "machines.json"))
-		code, body := e.doReader(c[0], c[1], "old-token", &hookBody{Reader: strings.NewReader(c[2]), hook: func() {
+		code, _ := e.doReader(c[0], c[1], "old-token", &hookBody{Reader: strings.NewReader(c[2]), hook: func() {
 			if err := e.srv.acl.UpdateAgent("worker", "new-token", nil); err != nil {
 				t.Error(err)
 			}
 		}})
 		after, _ := os.ReadFile(filepath.Join(e.dir, "machines.json"))
 		if code != 401 || string(before) != string(after) || e.srv.acl.HasToken("app") || !e.srv.acl.HasToken("worker") {
-			t.Errorf("%s %s: %d %s", c[0], c[1], code, body)
+			t.Errorf("%s %s: %d", c[0], c[1], code)
 		}
 	}
 }
@@ -1158,20 +1166,49 @@ func TestStolenCode(t *testing.T) {
 	if a := e.send("POST", "/v1/machine/enroll", nil, enrolBody(add["code"].(string), mine)); a.denial() != machine.CodeEnrolUsed {
 		t.Errorf("the real machine: %v", a)
 	}
-	e.admin("POST", "/v1/machines/nas/confirm", fmt.Sprintf(`{"enrolment_id":%q,"fingerprint":%q}`, add["enrolment_id"], machine.Fingerprint(crypto.HashToken(mine))), 403)
+	confirm := fmt.Sprintf(`{"enrolment_id":%q,"fingerprint":%q}`, add["enrolment_id"], machine.Fingerprint(crypto.HashToken(mine)))
+	if m := e.admin("POST", "/v1/machines/nas/confirm", confirm, 403); m["code"] != machine.CodeFingerprintMismatch {
+		t.Error("the confirm was not refused for its fingerprint")
+	}
 	old := e.key
-	check := func(when string) {
+	check := func(when string, code int, denial string, status string) {
 		t.Helper()
 		e.key = thief
-		if a := e.resolve("test/a"); a.code == 200 {
-			t.Errorf("%s: the thief's key was served", when)
+		e.want(e.resolve("test/a"), code, denial)
+		if a := e.send("GET", "/v1/machine/config", e.headers(""), ""); status == "" {
+			e.want(a, 401, CodeMachineUnknown)
+		} else if !reflect.DeepEqual(a.json(), map[string]any{"status": status, "name": "nas"}) {
+			t.Errorf("%s: the thief's config: %v", when, a)
 		}
 		e.key = old
 		if a := e.resolve("test/a"); a.refCode("test/a") != "" {
 			t.Errorf("%s: the old key: %v", when, a)
 		}
 	}
-	check("waiting")
+	check("waiting", 403, CodeMachineNotConfirmed, "awaiting_confirm")
 	e.clock = e.clock.Add(601 * time.Second)
-	check("after the deadline")
+	check("after the deadline", 401, CodeMachineUnknown, "")
+	if m, _ := e.store.Get("nas"); m.Pending != nil || m.Status() != "active" {
+		t.Error("the pending enrolment is still there")
+	}
+}
+
+// A missing or empty entry is not a delivery.
+func TestRefCodeNeedsAValue(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"values":{"phoenix://test/a":"synthetic-value"}}`: "",
+		`{"values":{"phoenix://test/a":"another"}}`:         "WRONG VALUE",
+		`{}`: "MISSING",
+		`{"error_codes":{"phoenix://test/a":{}}}`:           "NO CODE",
+		`{"error_codes":{"phoenix://test/a":null}}`:         "NO CODE",
+		`{"error_codes":{"phoenix://test/a":{"code":"X"}}}`: "X",
+		`nothing`: "NO ANSWER",
+	} {
+		if got := (answer{code: 200, body: body}).refCode("test/a"); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+	if got := (answer{code: 403, body: `{"values":{"phoenix://test/a":"synthetic-value"}}`}).refCode("test/a"); got != "NO ANSWER" {
+		t.Errorf("a refusal counts as %q", got)
+	}
 }

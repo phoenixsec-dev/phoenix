@@ -27,7 +27,7 @@ func TestAgentTokenCommands(t *testing.T) {
 	log := identityServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, answer) })
 	runMain(t, "agent", "create", "app", "--no-token", "--acl", "a/*:read_value")
 	if s := log.String(); !strings.Contains(s, `"no_token":true`) || strings.Contains(s, `"token"`) {
-		t.Errorf("sent %s", s)
+		t.Errorf("no_token sent %v, token sent %v", strings.Contains(s, `"no_token":true`), strings.Contains(s, `"token"`))
 	}
 	for _, extra := range [][]string{{"-t", "fake"}, {"--force"}} {
 		if err := cmdAgentCreate(append([]string{"app", "--no-token"}, extra...)); err == nil || !strings.Contains(err.Error(), "--no-token") {
@@ -37,7 +37,7 @@ func TestAgentTokenCommands(t *testing.T) {
 	answer = `{"removed":true,"always":["other/b"]}`
 	_, out, _ := runMain(t, "agent", "remove-token", "a/token")
 	if !strings.HasSuffix(log.String(), `POST /v1/agent-tokens/remove {"name":"a/token"}`) {
-		t.Errorf("sent %s", log)
+		t.Error("remove-token did not send the name alone in the body")
 	}
 	if !strings.Contains(out, "Always: other/b") || !strings.Contains(out, "socket") {
 		t.Errorf("output %s", out)

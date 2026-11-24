@@ -29,7 +29,7 @@ type Options struct {
 	Now  func() time.Time
 	Ops  fsutil.AtomicOps
 	// Observe is told every lookup and transition, under the store's lock.
-	Observe func(kind, name, keyHash string)
+	Observe func(kind, name, enrolmentID, keyHash string)
 }
 
 // Store holds the machine records and saves every change before it answers.
@@ -116,20 +116,34 @@ func checkRecord(id string, m *Machine) error {
 	if m.Active == nil && m.Pending == nil {
 		return fmt.Errorf("machine %q has no key and no enrolment", m.Name)
 	}
-	if a := m.Active; a != nil && (!enrolmentRE.MatchString(a.EnrolmentID) || !ValidKeyHash(a.KeyHash) || a.Fingerprint != Fingerprint(a.KeyHash)) {
+	if a := m.Active; a != nil && (!enrolmentRE.MatchString(a.EnrolmentID) || !ValidKeyHash(a.KeyHash) || a.Fingerprint != Fingerprint(a.KeyHash) ||
+		a.ConfirmedAt.IsZero() || a.ConfirmedBy == "") {
 		return fmt.Errorf("machine %q: the active key is not valid", m.Name)
 	}
 	if p := m.Pending; p != nil {
 		redeemed := p.KeyHash != ""
 		if !enrolmentRE.MatchString(p.EnrolmentID) || !ValidKeyHash(p.CodeHash) || p.CodeExpires.IsZero() || redeemed == p.ConfirmBy.IsZero() ||
-			redeemed && (!ValidKeyHash(p.KeyHash) || p.Fingerprint != Fingerprint(p.KeyHash) || p.EnrolAddress == "") {
+			redeemed && (!ValidKeyHash(p.KeyHash) || p.Fingerprint != Fingerprint(p.KeyHash)) ||
+			m.Active != nil && m.Active.EnrolmentID == p.EnrolmentID {
 			return fmt.Errorf("machine %q: the pending enrolment is not valid", m.Name)
 		}
 	}
-	for _, a := range m.AllowedAddresses {
+	addresses := m.AllowedAddresses
+	if m.Pending != nil && m.Pending.KeyHash != "" {
+		addresses = append([]string{m.Pending.EnrolAddress}, addresses...)
+	}
+	for _, a := range addresses {
 		if n, err := NormalizeAddress(a); err != nil || n != a {
 			return fmt.Errorf("machine %q: address %q is not valid", m.Name, a)
 		}
+	}
+	// The lock is only off because an admin said "any", which empties the list.
+	// With the lock on the list is empty only before the first confirm.
+	n := len(m.AllowedAddresses)
+	if !m.AddressLock && (!m.AddressesSetByAdmin || n > 0) ||
+		m.AddressLock && n == 0 && (m.Active != nil || m.AddressesSetByAdmin) ||
+		n > 0 && m.Active == nil && !m.AddressesSetByAdmin {
+		return fmt.Errorf("machine %q: its address lock and addresses do not fit together", m.Name)
 	}
 	for name, so := range m.Sockets {
 		if !ValidSocket(name) || so.Identity == "" || so.Serial == "" {
@@ -139,9 +153,9 @@ func checkRecord(id string, m *Machine) error {
 	return nil
 }
 
-func (s *Store) observe(kind, name, keyHash string) {
+func (s *Store) observe(kind, name, enrolmentID, keyHash string) {
 	if s.opts.Observe != nil {
-		s.opts.Observe(kind, name, keyHash)
+		s.opts.Observe(kind, name, enrolmentID, keyHash)
 	}
 }
 
@@ -254,7 +268,7 @@ func (s *Store) Add(name string, again bool) (Added, error) {
 		return Added{}, err
 	}
 	out.Warned = warned
-	s.observe("add", name, "")
+	s.observe("add", name, out.EnrolmentID, "")
 	return out, nil
 }
 
@@ -306,7 +320,7 @@ func (s *Store) Enroll(code, keyHash, hostname, address string) (Enrolled, error
 		return Enrolled{}, err
 	}
 	out.Warned = warned
-	s.observe("enroll", out.Name, keyHash)
+	s.observe("enroll", out.Name, out.EnrolmentID, keyHash)
 	return out, nil
 }
 
@@ -349,7 +363,7 @@ func (s *Store) Confirm(name, enrolmentID, fingerprint string, acceptAddress boo
 		return true, nil
 	})
 	if err == nil && activated != "" {
-		s.observe("activate", name, activated)
+		s.observe("activate", name, enrolmentID, activated)
 	}
 	return activated != "" && err == nil, warned, err
 }
@@ -371,7 +385,7 @@ func (s *Store) Remove(name, id string) (warned bool, err error) {
 		return true, nil
 	})
 	if err == nil {
-		s.observe("remove", name, "")
+		s.observe("remove", name, "", "")
 	}
 	return warned, err
 }
@@ -460,7 +474,7 @@ const (
 func (s *Store) Authenticate(id, key string) (Machine, KeyState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.observe("lookup", id, "")
+	s.observe("lookup", id, "", "")
 	m := s.machines[id]
 	if m == nil || !ValidKey(key) {
 		return Machine{}, KeyUnknown

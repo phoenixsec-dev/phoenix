@@ -153,11 +153,17 @@ func (s *Server) handleSecretMetadata(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	if s.writeLoginEnded(w, r, info) { // before saying whether it is there
+		return
+	}
 	if !slices.Contains(paths, path) {
 		jsonError(w, "secret not found", http.StatusNotFound)
 		return
 	}
 	m, err := s.backend.Metadata(path)
+	if s.writeLoginEnded(w, r, info) {
+		return
+	}
 	if err == store.ErrSecretNotFound {
 		jsonError(w, "secret not found", http.StatusNotFound)
 		return
@@ -165,9 +171,6 @@ func (s *Server) handleSecretMetadata(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Printf("error reading metadata for %q: %v", path, err)
 		jsonError(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	if s.writeLoginEnded(w, r, info) {
 		return
 	}
 	s.auditAllowed(r, info, "list", path, ip)

@@ -75,8 +75,7 @@ func TestRemoveAndSetTokenRoutes(t *testing.T) {
 		{"unknown", "admin-token", "set", `{"name":"ghost","token":"fake"}`, 404},
 		{"empty", "admin-token", "set", `{"name":"worker","token":""}`, 400},
 		{"line break", "admin-token", "set", `{"name":"worker","token":"a\nb"}`, 400},
-		{"space", "admin-token", "set", `{"name":"worker","token":"a b"}`, 400},
-		{"not ascii", "admin-token", "set", `{"name":"worker","token":"a\u00e9"}`, 400},
+		{"outer space", "admin-token", "set", `{"name":"worker","token":"a "}`, 400},
 		{"session prefix", "admin-token", "set", `{"name":"worker","token":"phxs_x"}`, 400},
 		{"another's", "admin-token", "set", `{"name":"worker","token":"admin-token"}`, 409},
 		{"not an admin", "old-token", "remove", `{"name":"app"}`, 403},
@@ -157,7 +156,7 @@ func TestTokenRoutesFailedSave(t *testing.T) {
 	for _, c := range [][2]string{{"set", `{"name":"worker","token":"new-token"}`}, {"remove", `{"name":"worker"}`}} {
 		e := newMachineEnv(t, false)
 		e.srv.grants = nil // its file is in the same folder
-		writable := lockDir(t, e.dir)
+		writable := breakDir(t, e.dir)
 		code, body := e.do("POST", "/v1/agent-tokens/"+c[0], "admin-token", c[1])
 		writable()
 		if code != 500 || !strings.Contains(body, "after a restart") {
@@ -240,10 +239,10 @@ func TestRemoveTokenEndsGrantsAndLogins(t *testing.T) {
 func TestRemoveTokenNeedsSavedRevoke(t *testing.T) {
 	e := newGrantEnv(t)
 	e.approve(t, e.request(t, vectorTok, "infra/other"), "")
-	writable := lockDir(t, e.dir)
+	writable := breakDir(t, e.dir)
 	w := e.do("POST", "/v1/agent-tokens/remove", adminTok, `{"name":"vector"}`)
 	expect(t, w, http.StatusInternalServerError, CodeRevokeNotDurable)
-	if !e.srv.acl.HasToken("vector") {
+	if n, err := e.srv.acl.Authenticate(vectorTok); err != nil || n != "vector" {
 		t.Error("the token is gone although its grants may come back")
 	}
 	// An identity without a token is answered without touching that store.
@@ -280,19 +279,27 @@ func TestRemoveTokenLeavesAlways(t *testing.T) {
 	}
 }
 
-// lockDir makes a folder unwritable, and skips the test where that stops
-// nobody (root). The returned function undoes it.
-func lockDir(t *testing.T, dir string) func() {
+// breakDir makes every save into a folder fail, for root too: the folder is
+// moved away and a file put in its place. Files already open stay usable. The
+// returned function undoes it.
+func breakDir(t *testing.T, dir string) func() {
 	t.Helper()
-	if err := os.Chmod(dir, 0500); err != nil {
+	away := dir + ".away"
+	if err := os.Rename(dir, away); err != nil {
 		t.Fatal(err)
 	}
-	undo := func() { os.Chmod(dir, 0700) }
-	t.Cleanup(undo)
-	if f, err := os.CreateTemp(dir, "probe"); err == nil {
-		f.Close()
-		t.Skip("running as a user the mode does not stop")
+	if err := os.WriteFile(dir, nil, 0600); err != nil {
+		t.Fatal(err)
 	}
+	done := false
+	undo := func() {
+		if !done {
+			done = true
+			os.Remove(dir)
+			os.Rename(away, dir)
+		}
+	}
+	t.Cleanup(undo)
 	return undo
 }
 
@@ -309,7 +316,12 @@ func TestTokenRemovedWhileReading(t *testing.T) {
 			{"GET", "/v1/secrets/test/a", "", false}, {"GET", "/v1/secrets/test/a", "", true},
 			{"POST", "/v1/resolve", refsBody("test/a"), false}, {"POST", "/v1/resolve", refsBody("test/a"), true},
 			{"POST", "/v1/resolve?dry_run=true", refsBody("test/a"), false}, {"POST", "/v1/resolve-approved", refsBody("test/a"), false},
-			{"GET", "/v1/metadata/test/a", "", false},
+			{"GET", "/v1/metadata/test/a", "", false}, {"GET", "/v1/metadata/test/missing", "", false}, {"GET", "/v1/secrets/test/missing", "", false},
+			{"POST", "/v1/resolve", refsBody("test/missing"), false}, {"POST", "/v1/resolve?dry_run=true", refsBody("test/missing"), false},
+			// An earlier refusal must not skip the check.
+			{"POST", "/v1/resolve?dry_run=true", `{"refs":["bad","phoenix://test/a"],"all_or_nothing":true}`, false},
+			{"POST", "/v1/resolve", `{"refs":["bad","phoenix://test/a"],"all_or_nothing":true}`, false},
+			{"POST", "/v1/resolve-approved?dry_run=true", `{"refs":["bad","phoenix://test/a"],"all_or_nothing":true}`, false},
 		} {
 			t.Run(fmt.Sprintf("%s %s %s sealed=%v", how, read.method, read.path, read.sealed), func(t *testing.T) {
 				e := newCredEnv(t)
@@ -343,10 +355,59 @@ func TestTokenRemovedWhileReading(t *testing.T) {
 				if !ran || w.Code != 401 || strings.Contains(w.Body.String(), "synthetic-value") || strings.Contains(w.Body.String(), "sealed_value") {
 					t.Errorf("ran %v, %d, want 401 and nothing delivered", ran, w.Code)
 				}
-				if b, _ := os.ReadFile(filepath.Join(e.dir, "audit.log")); !strings.Contains(string(b), `"reason":"token_replaced"`) {
+				b, _ := os.ReadFile(filepath.Join(e.dir, "audit.log"))
+				if !strings.Contains(string(b), `"reason":"token_replaced"`) {
 					t.Error("no token_replaced line")
+				}
+				for _, l := range e.lines(audit.QueryOptions{Agent: "worker"}) {
+					if l.Status == "allowed" {
+						t.Errorf("audited as allowed: %s %s", l.Action, l.Path)
+					}
 				}
 			})
 		}
+	}
+}
+
+// A use is not spent on an answer that is refused, by GET or by resolve.
+func TestTokenReplacedWhileReadingSpendsNoUse(t *testing.T) {
+	for _, read := range [][3]string{{"GET", "/v1/secrets/infra/other", ""}, {"POST", "/v1/resolve", refsBody("infra/other")}, {"POST", "/v1/resolve-approved", refsBody("infra/other")}} {
+		e := newGrantEnv(t)
+		e.set(func(s *config.AccessRequestsSettings) { s.RequireSealed = false })
+		id := e.request(t, vectorTok, "infra/other")
+		gid := expect(t, e.do("POST", "/v1/access-requests/"+id+"/approve-limited", approverTok, `{"uses":1}`), http.StatusOK, "")["grant_id"]
+		ran := false
+		e.srv.backend = &pausedBackend{e.srv.backend, func() {
+			if !ran {
+				ran = true
+				expect(t, e.do("POST", "/v1/agent-tokens/set", adminTok, `{"name":"vector","token":"another-token"}`), http.StatusOK, "")
+			}
+		}}
+		w := e.do(read[0], read[1], vectorTok, read[2])
+		g, ok := e.store.GetGrant(fmt.Sprint(gid))
+		refused := w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden
+		if !ran || !refused || strings.Contains(w.Body.String(), "other-secret-value") || !ok || g.UseCount != 0 {
+			t.Errorf("%s %s: ran %v, %d, grant found %v, %d uses", read[0], read[1], ran, w.Code, ok, g.UseCount)
+		}
+	}
+}
+
+// A token with a space or a letter outside ASCII in it works today, so it can
+// be taken away and given back.
+func TestSetTokenTakesWhatCreateTakes(t *testing.T) {
+	e := newMachineEnv(t, false)
+	for i, tok := range []string{"two words", "caf\u00e9"} {
+		login := func() int {
+			return e.send("GET", "/v1/whoami", http.Header{"Authorization": {"Bearer " + tok}}, "").code
+		}
+		e.admin("POST", "/v1/agents", fmt.Sprintf(`{"name":"svc","token":%q,"permissions":[]}`, tok), 200)
+		made := login()
+		e.admin("POST", "/v1/agent-tokens/remove", `{"name":"svc"}`, 200)
+		gone := login()
+		e.admin("POST", "/v1/agent-tokens/set", fmt.Sprintf(`{"name":"svc","token":%q}`, tok), 200)
+		if again := login(); made != 200 || gone != 401 || again != 200 {
+			t.Errorf("token %d: login after create %d, remove %d, set %d", i, made, gone, again)
+		}
+		e.admin("DELETE", "/v1/agents/svc", "", 200)
 	}
 }
