@@ -67,7 +67,8 @@ func pairInKeyFile(certNow, keyNow []byte) (tls.Certificate, bool) {
 }
 
 // savePair writes the certificate and key. Both files are opened before either
-// is changed, and the key file is locked so that two saves cannot mix.
+// is changed, and the key file is locked, where locking works, so that two saves
+// cannot mix.
 func (b *CertBundle) savePair(certPath, keyPath string) error {
 	key, err := openInPlace(keyPath, 0600)
 	if err != nil {

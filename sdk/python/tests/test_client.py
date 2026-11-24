@@ -19,6 +19,9 @@ import unittest
 from phoenix_secrets import PhoenixClient
 from phoenix_secrets.client import PhoenixError
 
+# Not in a test body: a failure report shows those.
+_TOKEN = "fake-token"
+
 
 def _has_server():
     """Check if a Phoenix server is reachable."""
@@ -42,10 +45,9 @@ class TestClientUnit(unittest.TestCase):
         self.assertEqual(client.timeout, 10)
 
     def test_init_custom(self):
-        want = "my-token"
-        client = PhoenixClient(server="https://phoenix.example.com", token=want, timeout=30)
+        client = PhoenixClient(server="https://phoenix.example.com", token=_TOKEN, timeout=30)
         self.assertEqual(client.server, "https://phoenix.example.com")
-        self.assertTrue(client.token == want, "wrong value")
+        self.assertTrue(client.token == _TOKEN, "wrong value")
         self.assertEqual(client.timeout, 30)
 
     def test_init_strips_trailing_slash(self):

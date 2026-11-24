@@ -903,7 +903,7 @@ func cmdExport(args []string) error {
 	for _, path := range listResult.Paths {
 		name := exportName(path)
 		if format == "env" && !fitsEnv(name) {
-			return fmt.Errorf("a .env file cannot hold the name of %q: it would be read back as something else. Nothing was exported; use -f json, or export another folder", path)
+			return fmt.Errorf("a .env file cannot hold the name of %q: it would be read back as something else. Nothing was exported; use -f json, which takes every name that is still unique, or export another folder", path)
 		}
 		if other, taken := names[name]; taken {
 			return fmt.Errorf("%q and %q would both be exported as %q, and only one would be read back. Nothing was exported; use phoenix get for them, or export another folder", other, path, name)

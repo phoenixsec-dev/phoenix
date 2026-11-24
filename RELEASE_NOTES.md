@@ -64,8 +64,8 @@ that did not match, and the server did not start with it. The new pair is now
 first added at the end of the key file, and cut off again once both files are
 written. After an interruption the server uses it and logs a warning; running
 `--reissue-cert` again repairs the files. Two runs at once (where
-file locking works) and a pair that cannot be written are refused before it is
-changed.
+file locking works) and files that cannot be opened for writing are refused before
+the pair is changed.
 
 ### Fixed: a revoked session looked merely invalid after `rotate-master`
 
