@@ -482,7 +482,7 @@ func TestCmdKeypairGenerateOldServerRefused(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 		if data, _ := os.ReadFile(outPath); string(data) != "existing" {
-			t.Fatalf("key file changed: %q", data)
+			t.Fatal("key file changed")
 		}
 		if left, _ := filepath.Glob(outPath + ".*.tmp"); len(left) != 0 {
 			t.Fatalf("temp key file left behind: %v", left)
@@ -509,7 +509,7 @@ func TestCmdKeypairGenerateIgnoresPlantedTmp(t *testing.T) {
 		})
 	})
 	if data, _ := os.ReadFile(victim); string(data) != "victim" {
-		t.Fatalf("write followed the planted symlink: %q", data)
+		t.Fatal("write followed the planted symlink")
 	}
 	if fi, err := os.Lstat(outPath); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0600 {
 		t.Fatalf("key file is not a private regular file: %v %v", fi, err)
@@ -545,7 +545,7 @@ func TestCmdKeypairGenerateKeepsKeyOnLostResponse(t *testing.T) {
 				t.Fatal("expected an error for a lost response")
 			}
 			if data, _ := os.ReadFile(outPath); string(data) != "old" {
-				t.Fatalf("existing key file changed: %q", data)
+				t.Fatal("existing key file changed")
 			}
 			m := regexp.MustCompile(`kept at (\S+)`).FindStringSubmatch(err.Error())
 			if m == nil {

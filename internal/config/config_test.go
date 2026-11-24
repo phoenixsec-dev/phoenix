@@ -441,7 +441,7 @@ func TestGrantStorePathCollisions(t *testing.T) {
 		}
 		mustCollide(t, cfg, "store.path")
 		if b, _ := os.ReadFile(cfg.Store.Path); string(b) != "secrets-db" {
-			t.Fatalf("data file changed: %q", b)
+			t.Fatal("data file changed")
 		}
 	})
 	t.Run("no block, ACL is grants.json", func(t *testing.T) {
@@ -707,7 +707,7 @@ func TestSessionStorePathCollisions(t *testing.T) {
 				t.Fatalf("err = %v, want a collision with %s", err, field)
 			}
 			if b, _ := os.ReadFile(p); string(b) != "secrets-db" {
-				t.Fatalf("file changed: %q", b)
+				t.Fatal("file changed")
 			}
 		})
 	}

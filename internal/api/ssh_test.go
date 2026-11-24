@@ -197,12 +197,12 @@ func TestSSHRequestRules(t *testing.T) {
 		"login and a secret": {"ssh/build-1", "infra/other"},
 	} {
 		if r := post(paths...); r.code != http.StatusForbidden || r.body["code"] != CodeNotRequestable {
-			t.Errorf("%s: %d %v", name, r.code, r.body)
+			t.Errorf("%s: %d", name, r.code)
 		}
 	}
 	// deny_paths ["*"] keeps secrets out of this flow.
 	if r := post("infra/other"); r.body["code"] != CodeNotRequestable {
-		t.Errorf("secret under deny-all: %v", r.body)
+		t.Error("secret under deny-all")
 	}
 	// A denied secret read does not advertise request_use.
 	w := e.do("GET", "/v1/secrets/infra/other", deployerTok, "")

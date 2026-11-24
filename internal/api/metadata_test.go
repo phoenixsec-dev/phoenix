@@ -119,15 +119,15 @@ func TestSetReportsHasDescription(t *testing.T) {
 	srv, admin := setupTestServer(t)
 	resp := putSecret(t, srv, admin, "test/a", setSecretRequest{Value: "v1", Description: "private first"})
 	if resp["has_description"] != true {
-		t.Fatalf("want has_description true: %v", resp)
+		t.Fatal("want has_description true")
 	}
 	resp = putSecret(t, srv, admin, "test/a", setSecretRequest{Value: "v2"})
 	if resp["has_description"] != true {
-		t.Fatalf("update without -d keeps the old description: %v", resp)
+		t.Fatal("update without -d keeps the old description")
 	}
 	resp = putSecret(t, srv, admin, "test/b", setSecretRequest{Value: "v"})
 	if resp["has_description"] != false {
-		t.Fatalf("want has_description false: %v", resp)
+		t.Fatal("want has_description false")
 	}
 
 	// R1-1: a writer without list learns nothing about the description.
@@ -136,11 +136,11 @@ func TestSetReportsHasDescription(t *testing.T) {
 	}
 	resp = putSecret(t, srv, "writer-token", "test/a", setSecretRequest{Value: "v3"})
 	if _, ok := resp["has_description"]; ok {
-		t.Fatalf("write-only caller got description info: %v", resp)
+		t.Fatal("write-only caller got description info")
 	}
 	for _, v := range resp {
 		if s, _ := v.(string); strings.Contains(s, "private first") {
-			t.Fatalf("write-only caller got the description: %v", resp)
+			t.Fatal("write-only caller got the description")
 		}
 	}
 }

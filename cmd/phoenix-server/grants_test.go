@@ -42,7 +42,7 @@ func TestOpenGrantStoreRefusesCollisionWithoutTouchingFiles(t *testing.T) {
 		t.Fatalf("openGrantStore = %v, %v; want a refusal naming store_path", st, err)
 	}
 	if b, _ := os.ReadFile(cfg.Store.Path); string(b) != `{"secrets":"not grants"}` {
-		t.Fatalf("data file changed: %q", b)
+		t.Fatal("data file changed")
 	}
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {

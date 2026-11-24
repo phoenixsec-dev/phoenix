@@ -454,7 +454,7 @@ func TestAuditQueryByIdentity(t *testing.T) {
 	e.do("GET", "/v1/secrets/test/a", "old-token", "") // before any label
 	if code, body := e.do("POST", "/v1/agents", "admin-token",
 		`{"name":"desk","token":"desk-token","permissions":`+workerACL+`,"who":"robin","authority":"night-desk","formerly":["worker"]}`); code != 200 {
-		t.Fatalf("create: %d %s", code, body)
+		t.Fatalf("create: %d %s", code, failBody(body))
 	}
 	e.do("GET", "/v1/secrets/test/a", "desk-token", "")
 	count := func(q string) int {

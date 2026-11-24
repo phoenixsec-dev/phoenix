@@ -42,9 +42,10 @@ class TestClientUnit(unittest.TestCase):
         self.assertEqual(client.timeout, 10)
 
     def test_init_custom(self):
-        client = PhoenixClient(server="https://phoenix.example.com", token="my-token", timeout=30)
+        want = "my-token"
+        client = PhoenixClient(server="https://phoenix.example.com", token=want, timeout=30)
         self.assertEqual(client.server, "https://phoenix.example.com")
-        self.assertTrue(client.token == "my-token", "wrong value")
+        self.assertTrue(client.token == want, "wrong value")
         self.assertEqual(client.timeout, 30)
 
     def test_init_strips_trailing_slash(self):

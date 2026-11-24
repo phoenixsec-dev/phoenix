@@ -70,7 +70,7 @@ func TestOnlyDeliverySpendsAUse(t *testing.T) {
 	want("all_or_nothing", 1)
 
 	if got := e.openSealed(t, e.sealedGet(path, courierTok)); got != "b2-secret-value" {
-		t.Fatalf("value = %q", got)
+		t.Fatal("wrong value")
 	}
 	want("delivered", 0)
 	m := expect(t, e.sealedGet(path, courierTok), http.StatusForbidden, CodeGrantExpired)
@@ -309,27 +309,27 @@ func TestResolveApprovedIgnoresOtherAccess(t *testing.T) {
 		return len(m), body
 	}
 	const ip = "192.0.2.1" // httptest's address, where the request came from
-	if n, b := approved(courierTok, "192.0.2.99", true); n != 0 {
-		t.Fatalf("from another address: %v", b)
+	if n, _ := approved(courierTok, "192.0.2.99", true); n != 0 {
+		t.Fatalf("from another address: %d values", n)
 	}
-	if n, b := approved(courierTok, ip, false); n != 0 {
-		t.Fatalf("unsealed: %v", b)
+	if n, _ := approved(courierTok, ip, false); n != 0 {
+		t.Fatalf("unsealed: %d values", n)
 	}
-	if n, b := approved(courierTok, ip, true); n != 1 {
-		t.Fatalf("the approval itself: %v", b)
+	if n, _ := approved(courierTok, ip, true); n != 1 {
+		t.Fatalf("the approval itself: %d values", n)
 	}
 	if e.left(t, gid, "infra/b2/app-key") != 0 {
 		t.Fatal("no use was spent")
 	}
-	if n, b := approved(courierTok, ip, true); n != 0 {
-		t.Fatalf("spent path read through ordinary access: %v", b)
+	if n, _ := approved(courierTok, ip, true); n != 0 {
+		t.Fatalf("spent path read through ordinary access: %d values", n)
 	}
-	if n, b := approved(approverTok, ip, false); n != 0 {
-		t.Fatalf("another agent: %v", b)
+	if n, _ := approved(approverTok, ip, false); n != 0 {
+		t.Fatalf("another agent: %d values", n)
 	}
 	e.addSessions(t)
-	if n, b := approved(e.mintSession(t, e.sealPub), ip, true); n != 0 {
-		t.Fatalf("a session: %v", b)
+	if n, _ := approved(e.mintSession(t, e.sealPub), ip, true); n != 0 {
+		t.Fatalf("a session: %d values", n)
 	}
 	// Ordinary reads are not affected.
 	expect(t, e.sealedGet("infra/b2/app-key", courierTok), http.StatusOK, "")
@@ -341,8 +341,8 @@ func TestResolveApprovedIgnoresOtherAccess(t *testing.T) {
 		t.Fatal("a staged always was used")
 	}
 	e.srv.acl.FinishAlways("courier", "req_x", ok)
-	if n, b := approved(courierTok, ip, true); n != 1 {
-		t.Fatalf("always: %v", b)
+	if n, _ := approved(courierTok, ip, true); n != 1 {
+		t.Fatalf("always: %d values", n)
 	}
 	e.srv.acl.RemoveAlways("courier", "infra/b2/app-key", "req_x")
 	if n, _ := approved(courierTok, ip, true); n != 0 {
