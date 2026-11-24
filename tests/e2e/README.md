@@ -58,5 +58,6 @@ Scenario 09 additionally needs Docker Compose and `psql`; it chooses a per-run p
 | 22 | Removed settings: config and policy with removed fields fail `phoenix-server --check-config` (exit 1, one line per field) and startup; clean files pass; removed API route answers 410; removed CLI command explains itself | implemented |
 | 23 | Previous release → current → previous → current on the same files: secrets, descriptions, policy, agents, deleted agent, seal key, active/revoked/pending grants, role session, dashboard login; the previous release on the new files must work with everything there, or refuse and change nothing | implemented |
 | 24 | Fresh install: `--init` (no config editing) ends with a dashboard login that approves an agent's request; the password is printed once and is not on disk; `--init --https` | implemented |
+| 25 | First request brings the key: a fresh token asks, one tap approves and registers, the agent uses it with no admin command; read-only home, restart, second key, lost key, No, new token | implemented |
 
 Scenario 18 verifies that a session signed by the old server's random key is rejected after the upgrade, that the preserved role configuration can mint a new session, that the new session survives a restart (no token in `role-sessions.json`), and that the CLI replaces a dead cached role session once on its own.
