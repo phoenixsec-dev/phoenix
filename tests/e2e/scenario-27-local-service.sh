@@ -21,7 +21,10 @@ JSON
 config_patch "d['access_requests']['approvers']=['e2e-approver']"
 start_server
 
-DUMMY=dummy-27a DUMMY2=dummy-27b
+DUMMY="$(new_token)" DUMMY2="$(new_token)"
+READER="$(new_token)" HALF1="$(new_token)" HALF2="$(new_token)" SVC="$(new_token)" SVC2="$(new_token)" APPROVER="$(new_token)"
+# agent_with NAME TOKEN ACL
+agent_with() { printf '%s' "$2" | phoenix_admin agent create "$1" --token-stdin --acl "$3" >/dev/null; }
 for path in svc/app svc/wide svc/asked; do printf '%s' "$DUMMY" | phoenix_admin set "$path" -d synthetic --value-stdin >/dev/null; done
 for path in svc/other sealed/app; do printf '%s' "$DUMMY2" | phoenix_admin set "$path" -d synthetic --value-stdin >/dev/null; done
 stop_server; keep_log 1
@@ -29,7 +32,7 @@ config_patch "d['policy']={'path':'$RUN_DIR/policy.json'}"
 start_server
 
 # resolves SOCKET PATH [VALUE]: exec gets the right value, which is never shown.
-resolves() { sock_phoenix "$1" exec --env "X=phoenix://$2" -- env WANT="${3:-$DUMMY}" sh -c 'test "$X" = "$WANT"' 2>"$RUN_DIR/err"; }
+resolves() { WANT="${3:-$DUMMY}" sock_phoenix "$1" exec --env "X=phoenix://$2" -- sh -c 'test "$X" = "$WANT"' 2>"$RUN_DIR/err"; }
 # refused SOCKET PATH TEXT: exec fails with that text.
 refused() {
   if resolves "$1" "$2"; then die "$1 could read $2"; fi
@@ -108,7 +111,7 @@ PHOENIX_SEAL_KEY="$RUN_DIR/other.key" resolves other sealed/app "$DUMMY2" || die
 ok "a socket reads its own identity's secrets and nothing else"
 
 # --- Whoever holds an open connection can use its one request (A-LIM-5) ---
-python3 - "$(socket_path app)" "$DUMMY" <<'PY' || die "a passed-on connection"
+WANT="$DUMMY" python3 - "$(socket_path app)" <<'PY' || die "a passed-on connection"
 import json, os, socket, sys
 mine, other = socket.socketpair()
 pid = os.fork()
@@ -121,7 +124,7 @@ if pid == 0:
     got = b''
     while chunk := c.recv(65536):
         got += chunk
-    ok = json.loads(got.split(b'\r\n\r\n', 1)[1])['values'] == {'phoenix://svc/app': sys.argv[2]}
+    ok = json.loads(got.split(b'\r\n\r\n', 1)[1])['values'] == {'phoenix://svc/app': os.environ['WANT']}
     os._exit(0 if ok else 1)
 c = socket.socket(socket.AF_UNIX)
 c.connect(sys.argv[1])
@@ -131,8 +134,8 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 PY
 
 # --- What the admin sees (T-E-5, T-E-6, T-E-9) ---
-phoenix_admin agent create reader -t synthetic-27-reader --acl 'svc/*:read_value' >/dev/null
-PHOENIX_TOKEN=synthetic-27-reader "$PHOENIX" get svc/app >/dev/null
+agent_with reader "$READER" 'svc/*:read_value'
+PHOENIX_TOKEN="$READER" "$PHOENIX" get svc/app >/dev/null
 id="$(jq -r .machine_id "$RUN_DIR/local/machine.json")"
 audit="$(phoenix_admin audit -n 500)"
 line="$(grep '  app  ' <<<"$audit" | grep ' svc/app ' | grep ' allowed ' | tail -1)"
@@ -145,10 +148,9 @@ assert_contains "$list" "Machine:   box ($id)"
 assert_contains "$list" "Status:    active"
 assert_contains "$list" "Last seen: 20"
 grep -qx 'Socket:    app -> app' <<<"$list" || die "machine list: the socket is not shown as good"
-assert_eq "$(api_admin GET /v1/machines | jq -c '[.machines[0].sockets[] | select(.name=="app") | .identity_ok]')" '[true]' "identity_ok"
-phoenix_admin agent create half1 -t synthetic-27-half1 --acl 'machines:admin' >/dev/null
-phoenix_admin agent create half2 -t synthetic-27-half2 --acl 'agents:admin' >/dev/null
-for tok in synthetic-27-half1 synthetic-27-half2; do
+agent_with half1 "$HALF1" 'machines:admin'
+agent_with half2 "$HALF2" 'agents:admin'
+for tok in "$HALF1" "$HALF2"; do
   for cmd in "add y" "add box --again" "list" "confirm box e7c1-90ab-4f2a-91c3-07be" "allow box --socket z --as app" "disallow box --socket app" "addresses box any" "remove box"; do
     if PHOENIX_TOKEN=$tok "$PHOENIX" machine $cmd >"$RUN_DIR/out" 2>&1; then die "half an admin could: machine $cmd"; fi
     assert_contains "$(cat "$RUN_DIR/out")" "HTTP 403" "machine $cmd: not refused for its rights"
@@ -157,34 +159,35 @@ done
 ok "the audit log, the list and the rights"
 
 # --- Moving a consumer off its token (T-E-7, A-ST-6) ---
-phoenix_admin agent create svc -t synthetic-27-svc --acl 'svc/app:read_value' >/dev/null
-phoenix_admin agent create e2e-approver -t synthetic-27-approver --acl 'none/*:list' >/dev/null
+agent_with svc "$SVC" 'svc/app:read_value'
+agent_with e2e-approver "$APPROVER" 'none/*:list'
 phoenix_admin machine allow box --socket svc --as svc >/dev/null
 wait_socket svc
 svc_token() { PHOENIX_TOKEN="$1" "$PHOENIX" get svc/app 2>&1; }
-assert_secret "$(svc_token synthetic-27-svc)" "$DUMMY" "token read before"
+assert_secret "$(svc_token "$SVC")" "$DUMMY" "token read before"
 phoenix_admin keypair generate svc -o "$RUN_DIR/svc.key" >/dev/null 2>&1
-request="$(api_token synthetic-27-svc POST /v1/access-requests '{"paths":["svc/asked"],"reason":"e2e","ttl":"30m"}' | jq -r .id)"
-grant="$(api_token synthetic-27-approver POST "/v1/access-requests/$request/approve" '{}' | jq -r .grant_id)"
-grants() { PHOENIX_TOKEN=synthetic-27-approver "$PHOENIX" grants "$@"; }
+request="$(PHOENIX_TOKEN="$SVC" PHOENIX_SEAL_KEY="$RUN_DIR/svc.key" "$PHOENIX" request svc/asked --reason e2e --ttl 30m 2>&1 | grep -o 'req_[0-9a-f]*' | head -1)"
+grant="$(PHOENIX_TOKEN="$APPROVER" "$PHOENIX" approve "$request" --yes 2>&1 | grep -o 'gnt_[0-9a-f]*' | head -1)"
+[[ -n "$grant" ]] || die "nothing was approved"
+grants() { PHOENIX_TOKEN="$APPROVER" "$PHOENIX" grants "$@"; }
 assert_contains "$(grants)" "$grant"
 resolves svc svc/app || die "socket read before"
 phoenix_admin agent remove-token svc >/dev/null
-assert_contains "$(svc_token synthetic-27-svc || true)" "HTTP 401" "the removed token"
+assert_contains "$(svc_token "$SVC" || true)" "HTTP 401" "the removed token"
 resolves svc svc/app || die "socket read without a token"
 assert_contains "$(phoenix_admin agent list)" "svc  (no token)"
 assert_not_contains "$(grants)" "$grant" "the grant is still active"
 assert_contains "$(grants --all | grep "$grant")" revoked "the grant is not shown as revoked"
-printf '%s' synthetic-27-svc2 | phoenix_admin agent set-token svc --token-stdin >/dev/null
-assert_secret "$(svc_token synthetic-27-svc2)" "$DUMMY" "the new token"
+printf '%s' "$SVC2" | phoenix_admin agent set-token svc --token-stdin >/dev/null
+assert_secret "$(svc_token "$SVC2")" "$DUMMY" "the new token"
 resolves svc svc/app || die "socket read with a token again"
 # Back on its token as the guide says: the same consumer, its settings changed.
-consumer() { env "$@" PHOENIX_SOCKET="$(socket_path svc)" "$PHOENIX" exec --env X=phoenix://svc/app -- env WANT="$DUMMY" sh -c 'test "$X" = "$WANT"' 2>"$RUN_DIR/err"; }
+consumer() { WANT="$DUMMY" PHOENIX_SOCKET="$(socket_path svc)" env "$@" "$PHOENIX" exec --env X=phoenix://svc/app -- sh -c 'test "$X" = "$WANT"' 2>"$RUN_DIR/err"; }
 consumer -u PHOENIX_SERVER PHOENIX_AUTH=socket || die "the consumer on its socket"
-consumer PHOENIX_TOKEN=synthetic-27-svc2 || die "the consumer back on its token"
+PHOENIX_TOKEN="$SVC2" consumer -u PHOENIX_AUTH || die "the consumer back on its token"
 assert_contains "$(phoenix_admin audit -n 1 -a svc)" "attested=no" "the consumer's read with its token"
 phoenix_admin machine disallow box --socket svc >/dev/null
-consumer PHOENIX_TOKEN=synthetic-27-svc2 || die "the consumer on its token after the disallow"
+PHOENIX_TOKEN="$SVC2" consumer -u PHOENIX_AUTH || die "the consumer on its token after the disallow"
 if consumer -u PHOENIX_SERVER PHOENIX_AUTH=socket; then die "the disallowed socket still reads"; fi
 phoenix_admin machine allow box --socket svc --as svc >/dev/null
 ok "a consumer moved off its token and back"
@@ -256,7 +259,7 @@ if grep -q RATE_LIMITED "$RUN_DIR/keeper.log" "$RUN_DIR/audit.log"; then die "th
 phoenix_admin agent delete app >/dev/null
 phoenix_admin agent create app --no-token --acl 'svc/*:read_value' >/dev/null
 refused app svc/wide "is not set up for this"
-api_admin GET '/v1/audit?limit=500' | jq -e '[.entries[] | select(.reason=="IDENTITY_CHANGED")] | length > 0' >/dev/null || die "IDENTITY_CHANGED is not in the audit log"
+assert_contains "$(phoenix_admin audit -n 500)" "(IDENTITY_CHANGED)" "the audit log"
 phoenix_admin machine remove box >/dev/null
 refused other svc/other "is not set up for this"
 ok "a swapped identity and a removed machine are refused"
@@ -268,10 +271,10 @@ cat "$RUN_DIR/enroll.log" >>"$RUN_DIR/enroll-all.log"
 logs=("$RUN_DIR"/{keeper,server-all,audit,enroll-all}.log)
 for log in "${logs[@]}"; do [[ -s "$log" ]] || die "$(basename "$log") is missing"; done
 # in_logs TEXT: 0 found, 1 not there; a log that cannot be read ends the run.
-in_logs() { local rc=0; grep -qF -- "$1" "${logs[@]}" || rc=$?; [[ $rc -le 1 ]] || die "a log cannot be read"; return "$rc"; }
+in_logs() { local rc=0; grep -qFf <(printf '%s\n' "$1") "${logs[@]}" || rc=$?; [[ $rc -le 1 ]] || die "a log cannot be read"; return "$rc"; }
 for mark in kept-log-1 kept-log-2 kept-log-3; do in_logs "$mark" || die "a log is missing from the search"; done
 assert_eq "$(grep -c '^Confirmation string: ' "$RUN_DIR/enroll-all.log")" 2 "enrolment logs"
-for s in "$key" "$oldkey" "$DUMMY" "$DUMMY2" "${ENROL_CODES[@]}" "${ENROL_CODES[@]//-/}"; do
+for s in "$key" "$oldkey" "$DUMMY" "$DUMMY2" "$ADMIN_TOKEN" "$READER" "$SVC" "$SVC2" "$APPROVER" "${ENROL_CODES[@]}" "${ENROL_CODES[@]//-/}"; do
   if in_logs "$s"; then die "a secret is in a log"; fi
 done
 ok "Scenario 27 PASS"

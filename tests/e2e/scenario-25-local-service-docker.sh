@@ -22,9 +22,11 @@ trap cleanup_docker EXIT
 enable_https
 start_server
 (cd "$REPO_ROOT" && CGO_ENABLED=0 "$GO_BIN" build -o "$RUN_DIR/bin/phoenix" ./cmd/phoenix)
+chmod 0755 "$RUN_DIR/bin/phoenix" # for the users inside; its folder stays closed
 assert_eq "$(stat -c %a "$RUN_DIR")" 700 "the scenario's own folder holds an admin token"
 
-DUMMY=dummy-25a DUMMY2=dummy-25b
+DUMMY="$(new_token)" DUMMY2="$(new_token)" APP_TOKEN="$(new_token)"
+export DUMMY DUMMY2 # containers get them by name
 printf '%s' "$DUMMY" | phoenix_admin set svc/one -d synthetic --value-stdin >/dev/null
 printf '%s' "$DUMMY2" | phoenix_admin set svc/two -d synthetic --value-stdin >/dev/null
 start_keeper
@@ -36,19 +38,19 @@ wait_socket app
 leaf() { printf '%s' "$RUN_DIR/local/state/endpoints/$1"; }
 mount_of() { printf 'type=bind,source=%s,target=/run/phoenix,readonly' "$(leaf "$1")"; }
 BIN=(--mount "type=bind,source=$RUN_DIR/bin/phoenix,target=/usr/local/bin/phoenix,readonly")
-RUN=(docker run --rm --network none --label "$LABEL" "${BIN[@]}" -e PHOENIX_AUTH=socket)
+RUN=(docker run --rm --network none --label "$LABEL" "${BIN[@]}" -e PHOENIX_AUTH=socket -e DUMMY -e DUMMY2)
 # start NAME SOCKET [flags]: a container that just runs.
 start() { local name="$1" socket="$2"; shift 2; "${RUN[@]}" -d --name "$LABEL-$name" --mount "$(mount_of "$socket")" "$@" "$IMAGE" sleep 600 >/dev/null; }
 # inside NAME [flags]: the right value over the socket, never shown.
-inside() { local name="$1"; shift; docker exec "$@" "$LABEL-$name" phoenix exec --env X=phoenix://svc/one -- sh -c "test \"\$X\" = $DUMMY"; }
+inside() { local name="$1"; shift; docker exec "$@" "$LABEL-$name" phoenix exec --env X=phoenix://svc/one -- sh -c 'test "$X" = "$DUMMY"'; }
 # reach PATH: whoami over a socket from the host.
 reach() { env -u PHOENIX_SERVER PHOENIX_AUTH=socket PHOENIX_SOCKET="$1" PHOENIX_SOCKET_WAIT=0 "$PHOENIX" whoami 2>&1; }
 pid_of() { docker inspect -f '{{.State.Pid}}' "$LABEL-$1"; }
 
 # --- A container as a number no login has (T-E-10, A-ID-6, A-LIM-1, A-LIM-2, A-LIM-3) ---
-"${RUN[@]}" --user 54321:54321 --mount "$(mount_of app)" "$IMAGE" phoenix exec --env X=phoenix://svc/one -- sh -c "test \"\$X\" = $DUMMY" || die "exec in a container"
+"${RUN[@]}" --user 54321:54321 --mount "$(mount_of app)" "$IMAGE" phoenix exec --env X=phoenix://svc/one -- sh -c 'test "$X" = "$DUMMY"' || die "exec in a container"
 "${RUN[@]}" --user 54321:54321 --mount "$(mount_of app)" "$IMAGE" \
-  phoenix exec --env A=phoenix://svc/one -- phoenix exec --env B=phoenix://svc/two -- sh -c "test \"\$B\" = $DUMMY2" || die "a child reaches the same socket"
+  phoenix exec --env A=phoenix://svc/one -- phoenix exec --env B=phoenix://svc/two -- sh -c 'test "$B" = "$DUMMY2"' || die "a child reaches the same socket"
 start long app --user 54321:54321
 inside long || die "docker exec"
 inside long -u 0 || die "docker exec as root"
@@ -67,7 +69,7 @@ assert_contains "$(reach "/proc/$(pid_of same)/root/run/phoenix/phoenix.sock")" 
 ok "only the same user number gets in through /proc"
 
 # --- A token wins over a socket at the default path (T-C-10) ---
-out="$(docker run --rm --network none --label "$LABEL" "${BIN[@]}" --mount "$(mount_of app)" -e PHOENIX_TOKEN=synthetic-25 "$IMAGE" phoenix whoami 2>&1 || true)"
+out="$(PHOENIX_TOKEN="$(new_token)" docker run --rm --network none --label "$LABEL" "${BIN[@]}" --mount "$(mount_of app)" -e PHOENIX_TOKEN "$IMAGE" phoenix whoami 2>&1 || true)"
 assert_contains "$out" "127.0.0.1:9090" "a token with a socket at the default path"
 assert_contains "$(docker run --rm --network none --label "$LABEL" "${BIN[@]}" --mount "$(mount_of app)" "$IMAGE" phoenix whoami)" "socket:    app" "no token with a socket at the default path"
 
@@ -90,9 +92,9 @@ phoenix_admin machine allow box --socket back --as app >/dev/null
 wait_socket back
 start back back
 inside back || die "before going back"
-printf '%s' synthetic-25-app | phoenix_admin agent set-token app --token-stdin >/dev/null
+printf '%s' "$APP_TOKEN" | phoenix_admin agent set-token app --token-stdin >/dev/null
 docker rm -f "$LABEL-back" >/dev/null # recreated: a restart would keep the old settings and the folder
-docker run -d --rm --network host --label "$LABEL" --name "$LABEL-back" "${BIN[@]}" -e PHOENIX_TOKEN=synthetic-25-app -e PHOENIX_SERVER="$PHOENIX_SERVER" "$IMAGE" sleep 600 >/dev/null
+PHOENIX_TOKEN="$APP_TOKEN" docker run -d --rm --network host --label "$LABEL" --name "$LABEL-back" "${BIN[@]}" -e DUMMY -e PHOENIX_TOKEN -e PHOENIX_SERVER="$PHOENIX_SERVER" "$IMAGE" sleep 600 >/dev/null
 inside back || die "on its token"
 assert_contains "$(phoenix_admin audit -n 1 -a app)" "attested=no" "its read with the token"
 phoenix_admin machine disallow box --socket back >/dev/null

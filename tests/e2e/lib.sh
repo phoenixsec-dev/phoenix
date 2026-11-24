@@ -52,6 +52,9 @@ dashboard_login() {
   curl -sS "$@" -c "$jar" -o /dev/null --data-urlencode "credential=$password" "$url/dashboard/login" || return 1
   [[ "$(curl -sS --no-location "$@" -b "$jar" -o /dev/null -w '%{http_code}' "$url/dashboard/requests")" == 200 ]]
 }
+# A new token or value, so that none that works is written down anywhere. Hand it
+# on by stdin or the environment, never as an argument: others can see those.
+new_token() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
 assert_not_contains() { [[ "$1" != *"$2"* ]] || die "${3:-output contains forbidden text}"; }
 
 build_current() {
@@ -218,8 +221,8 @@ wait_socket() {
   reload_keeper
   local end=$((SECONDS + 10))
   while (( SECONDS < end )); do
-    # A whole HTTP answer, whatever it says; curl fails for anything less.
-    if curl -sS --max-time 2 -o /dev/null --unix-socket "$(socket_path "$1")" http://phoenix-local/v1/whoami 2>/dev/null; then return 0; fi
+    # A whole answer of the service's, whatever it says.
+    if curl -sS --max-time 1 --unix-socket "$(socket_path "$1")" http://phoenix-local/v1/whoami 2>/dev/null | jq -es 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1; then return 0; fi
     sleep 0.2
   done
   tail -5 "$RUN_DIR/keeper.log" >&2

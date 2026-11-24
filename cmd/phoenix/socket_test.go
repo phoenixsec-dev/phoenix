@@ -526,7 +526,9 @@ func TestSocketCommands(t *testing.T) {
 	if r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "resolve", "phoenix://app/x"); r.exit != 0 || r.out != "dummy" {
 		t.Errorf("resolve: exit %d", r.exit)
 	}
-	for _, missing := range []string{`{}`, `{"agent":"app","machine":"nas"}`, `{"agent":"app","socket":"a"}`, `{"machine":"nas","socket":"a"}`, `{"agent":"\u0007","machine":"\u0007","socket":"\u0007"}`, `{"agent":"app","machine":" ","socket":"a"}`} {
+	blank := strings.Repeat(" ", 400)
+	for _, missing := range []string{`{}`, `{"agent":"app","machine":"nas"}`, `{"agent":"app","socket":"a"}`, `{"machine":"nas","socket":"a"}`, `{"agent":"\u0007","machine":"\u0007","socket":"\u0007"}`, `{"agent":"app","machine":" ","socket":"a"}`,
+		`{"agent":"` + blank + `","machine":"nas","socket":"a"}`, `{"agent":"app","machine":"` + blank + `","socket":"a"}`, `{"agent":"app","machine":"nas","socket":"` + blank + `"}`} {
 		f = newService(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, missing) })
 		if r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "whoami"); r.exit != 1 || r.out != "" {
 			t.Errorf("whoami %s: exit %d", missing, r.exit)

@@ -22,6 +22,7 @@ for login in "$LOGIN_A" "$LOGIN_B" phoenix-local; do
   ! getent group "$login" >/dev/null || die "there is already a group $login"
 done
 for u in "${UNITS[@]}" phoenix-local; do
+  [[ ! -e "/etc/systemd/system/$u.service" && ! -L "/etc/systemd/system/$u.service" ]] || die "there is already a unit $u"
   ! systemctl cat "$u.service" >/dev/null 2>&1 || die "there is already a unit $u"
 done
 IMAGE="${PHOENIX_E2E_IMAGE:-alpine:3.21}"
@@ -44,7 +45,9 @@ start_server
 chmod 0755 /usr/local/bin/phoenix
 useradd --system --no-create-home --shell /usr/sbin/nologin "$LOGIN_A"
 useradd --system --no-create-home --shell /usr/sbin/nologin "$LOGIN_B"
-DUMMY=dummy-26
+DUMMY="$(new_token)"
+printf 'WANT=%s\n' "$DUMMY" >"$RUN_DIR/want.env"
+chmod 0600 "$RUN_DIR/want.env"
 printf '%s' "$DUMMY" | phoenix_admin set svc/one -d synthetic --value-stdin >/dev/null
 phoenix_admin agent create app --no-token --acl 'svc/*:read_value' >/dev/null
 
@@ -89,12 +92,13 @@ unit() { # NAME SOCKET COMMAND TYPE
 Type=$4
 User=$LOGIN_B
 Environment=PHOENIX_AUTH=socket
+EnvironmentFile=$RUN_DIR/want.env
 BindReadOnlyPaths=$STATE/endpoints/$2:/run/phoenix
 ExecStart=$3
 UNIT
   systemctl daemon-reload
 }
-unit phx-e2e-once app "/usr/local/bin/phoenix exec --env X=phoenix://svc/one -- /bin/sh -c 'test \"\$\$X\" = $DUMMY'" oneshot
+unit phx-e2e-once app "/usr/local/bin/phoenix exec --env X=phoenix://svc/one -- /bin/sh -c 'test \"\$\$X\" = \"\$\$WANT\"'" oneshot
 if systemctl start phx-e2e-once.service 2>/dev/null; then die "the unit started before its socket was allowed"; fi
 assert_eq "$(systemctl show -p ExecMainStatus --value phx-e2e-once)" 226 "why the unit did not start (226 is the missing folder)"
 systemctl reset-failed phx-e2e-once.service

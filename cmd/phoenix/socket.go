@@ -283,7 +283,8 @@ func whoamiOverSocket() error {
 	if _, err := apiJSON("GET", "/v1/whoami", nil, &w); err != nil {
 		return err
 	}
-	clean := func(s string) string { return strings.TrimSpace(cleanServerText(s)) }
+	// Trimmed before it is cut to length: a name of blanks is none.
+	clean := func(s string) string { return cleanServerText(strings.TrimSpace(cleanTextMax(s, len(s)))) }
 	agent, machine, socket := clean(w.Agent), clean(w.Machine), clean(w.Socket)
 	if agent == "" || machine == "" || socket == "" {
 		return errors.New("the answer does not say who this is; is that a socket of the local Phoenix service?")
