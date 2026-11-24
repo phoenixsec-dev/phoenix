@@ -48,7 +48,9 @@ namespaces ([Session Identity](session-identity.md)).
 `phoenix agent create <name> --no-token` makes an identity that no token logs in
 as. It is used through a socket of a machine that runs Phoenix's local service
 (`phoenix machine allow`). `phoenix agent set-token` and `remove-token` give any
-identity a token or take it away without changing anything else.
+identity a token or take it away. Its access list, labels and sockets stay;
+sessions made with an older token end, and taking the token away also ends the
+approvals given to it.
 
 ## Who, authority and kind
 

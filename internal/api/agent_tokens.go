@@ -11,6 +11,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/fsutil"
 	"github.com/phoenixsec/phoenix/internal/grant"
+	"github.com/phoenixsec/phoenix/internal/session"
 )
 
 // Taking an identity's token away and giving it one. The name is in the body,
@@ -43,6 +44,11 @@ func (s *Server) agentTokenAuth(w http.ResponseWriter, r *http.Request, body any
 	if s.writeLoginEnded(w, r, info) {
 		return nil
 	}
+	// Again: a slow body can outlast the right as well as the login.
+	if s.authorize(info, "agents", acl.ActionAdmin) != nil {
+		jsonError(w, "access denied: admin required", http.StatusForbidden)
+		return nil
+	}
 	return info
 }
 
@@ -67,6 +73,23 @@ func (s *Server) handleAgentTokenRemove(w http.ResponseWriter, r *http.Request) 
 	}
 	if target == actor {
 		jsonError(w, "cannot remove your own token", http.StatusBadRequest)
+		return
+	}
+	resp := func(removed bool) {
+		always := []string{}
+		for _, rule := range s.acl.ListAlways() {
+			if rule.Agent == target && !rule.Unsaved && !slices.Contains(always, rule.Path) {
+				always = append(always, rule.Path)
+			}
+		}
+		m := map[string]any{"status": "ok", "agent": target, "removed": removed, "always": always}
+		if len(always) > 0 {
+			m["note"] = alwaysStays
+		}
+		jsonOK(w, m)
+	}
+	if s.acl.TokenGone(target) {
+		resp(false) // nothing to do, so nothing is touched
 		return
 	}
 	had := false
@@ -97,17 +120,7 @@ func (s *Server) handleAgentTokenRemove(w http.ResponseWriter, r *http.Request) 
 	if had {
 		s.auditLogAllowed(r, actor, "agent.token_removed", target, ip)
 	}
-	always := []string{}
-	for _, rule := range s.acl.ListAlways() {
-		if rule.Agent == target && !rule.Unsaved && !slices.Contains(always, rule.Path) {
-			always = append(always, rule.Path)
-		}
-	}
-	resp := map[string]any{"status": "ok", "agent": target, "removed": had, "always": always}
-	if len(always) > 0 {
-		resp["note"] = alwaysStays
-	}
-	jsonOK(w, resp)
+	resp(had)
 }
 
 // handleAgentTokenSet: POST /v1/agent-tokens/set gives an identity a token,
@@ -122,8 +135,8 @@ func (s *Server) handleAgentTokenSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := info.Agent
-	if body.Token == "" {
-		jsonError(w, "token is required", http.StatusBadRequest)
+	if msg := unusableToken(body.Token); msg != "" {
+		jsonError(w, msg, http.StatusBadRequest)
 		return
 	}
 	err := s.changeAgentCredential(r, actor, body.Name, "token_replaced", func() error {
@@ -140,6 +153,20 @@ func (s *Server) handleAgentTokenSet(w http.ResponseWriter, r *http.Request) {
 		s.auditLogAllowed(r, actor, "agent.token_set", body.Name, clientIP(r))
 		jsonOK(w, map[string]any{"status": "ok", "agent": body.Name})
 	}
+}
+
+// unusableToken says why a token could never log in, or "". Setting one would
+// only take the working token away.
+func unusableToken(tok string) string {
+	switch {
+	case tok == "":
+		return "token is required"
+	case strings.HasPrefix(tok, session.TokenPrefix):
+		return "a token cannot start with " + session.TokenPrefix + ": that is for role sessions"
+	case strings.ContainsFunc(tok, func(r rune) bool { return r <= ' ' || r > '~' }):
+		return "a token must be plain characters without spaces"
+	}
+	return ""
 }
 
 // tokenNotSaved answers and audits a token change that was not saved for

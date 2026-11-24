@@ -11,7 +11,7 @@ follows.
 - **Machines.** `phoenix machine add`, `confirm`, `list`, `allow`, `disallow`,
   `addresses`, `remove`. A machine enrols with a one-time code and counts only
   once an admin confirmed what its own screen shows. Its key works over HTTPS
-  only, from its own address, and only to resolve references and ask who it is:
+  only, from the address it enrolled from (shared behind NAT or a proxy), and only to resolve references and ask who it is:
   no session, no write, no list, no grant. Needs `admin` on `machines` and on
   `agents`.
 - **Audit lines of such reads** have the machine as `host`, the socket in the

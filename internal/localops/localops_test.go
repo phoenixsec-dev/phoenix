@@ -54,6 +54,7 @@ func TestTableMatchesOperationsFile(t *testing.T) {
 			Method  string   `json:"method"`
 			Targets []string `json:"request_targets_allowed_exactly"`
 			Headers []string `json:"caller_headers_forwarded"`
+			Body    string   `json:"body"`
 		} `json:"forwarded"`
 	}
 	if err := json.Unmarshal(b, &f); err != nil {
@@ -63,14 +64,15 @@ func TestTableMatchesOperationsFile(t *testing.T) {
 		id, method string
 		targets    []string
 		headers    string
+		body       bool
 	}
 	var got, want []row
 	for _, o := range f.Forwarded {
-		want = append(want, row{o.ID, o.Method, o.Targets, strings.Join(o.Headers, ",")})
+		want = append(want, row{o.ID, o.Method, o.Targets, strings.Join(o.Headers, ","), strings.HasPrefix(o.Body, "JSON, required")})
 	}
 	for _, o := range ops {
 		if o.Forwarded {
-			got = append(got, row{o.ID, o.Method, o.Targets, strings.Join(o.Headers, ",")})
+			got = append(got, row{o.ID, o.Method, o.Targets, strings.Join(o.Headers, ","), o.Body})
 		}
 	}
 	if len(want) == 0 || !reflect.DeepEqual(got, want) {

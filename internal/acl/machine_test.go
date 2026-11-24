@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -131,8 +132,8 @@ func TestSerialChecks(t *testing.T) {
 	if err := a.SetAgentSealKey("svc", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="); err != nil {
 		t.Fatal(err)
 	}
-	if k, err := a.SealKeyBySerial("svc", ag.Serial); err != nil || k == "" {
-		t.Error(err)
+	if k, err := a.SealKeyBySerial("svc", ag.Serial); err != nil || k != strings.Repeat("A", 43)+"=" {
+		t.Error("not the registered seal key:", err)
 	}
 	if got, err := a.IdentityBySerial("svc", ag.Serial); err != nil || got.Name != "svc" {
 		t.Error(err)
@@ -171,5 +172,22 @@ func TestEnsureSerialIsOnDisk(t *testing.T) {
 	}
 	if _, err := a.EnsureSerial("ghost"); !errors.Is(err, ErrAgentNotFound) {
 		t.Error(err)
+	}
+
+	// A block copied by hand: the serial given out is one that stays.
+	shared := `{"agents":{"a":{"name":"a","serial":"s1","permissions":[]},"b":{"name":"b","serial":"s1","permissions":[]}}}`
+	if err := os.WriteFile(path, []byte(shared), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a = reload(t, path)
+	serial, err = a.EnsureSerial("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AddAgent("c", "fake-c", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reload(t, path).IdentityBySerial("a", serial); err != nil || serial == "s1" {
+		t.Error("the serial did not last:", err)
 	}
 }

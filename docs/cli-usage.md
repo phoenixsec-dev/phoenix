@@ -309,7 +309,9 @@ phoenix machine remove nas           # refused from the next request on
 ```
 
 A key works only from the address the machine enrolled from, unless you set
-others. `confirm` stops when a replacement came from a new address; add
+others. That is the address the connection comes from: behind NAT, or a proxy
+that opens TLS, it is shared with everything else there (and such a proxy sees
+the key). `confirm` stops when a replacement came from a new address; add
 `--new-address` if that is right.
 
 ACL paths are glob patterns: `ns/*` matches one level, `ns/**` matches

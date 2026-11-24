@@ -69,10 +69,10 @@ func hasMachineScheme(r *http.Request) bool {
 // machineRefusal is one refusal by the gate. Fields of the audit line are
 // filled in as they become known.
 type machineRefusal struct {
-	status              int
-	code, detail, fixIt string
-	metadata            map[string]string // nil: not audited
-	host                string
+	status       int
+	code, detail string
+	metadata     map[string]string // nil: not audited
+	host         string
 }
 
 // refuseMachine writes a refusal and, from the key check on, its audit line.
@@ -90,7 +90,7 @@ func (s *Server) refuseMachine(w http.ResponseWriter, r *http.Request, d machine
 			IP: clientIP(r), Metadata: d.metadata, Caller: audit.Caller{Host: d.host},
 		}))
 	}
-	jsonDeniedRef(w, "access_denied", d.code, d.detail, d.fixIt, nextStepFor(d.code), ref, d.status)
+	jsonDeniedRef(w, "access_denied", d.code, d.detail, machineRemedy[d.code], nextStepFor(d.code), ref, d.status)
 }
 
 // serveMachine handles every request that presents a machine key. It never
@@ -99,7 +99,7 @@ func (s *Server) serveMachine(w http.ResponseWriter, r *http.Request) {
 	// 1. Only over HTTPS, before anything is looked up.
 	if r.TLS == nil {
 		s.refuseMachine(w, r, machineRefusal{status: http.StatusBadRequest, code: CodeMachineTLSRequired,
-			detail: "machine keys are only accepted over HTTPS", fixIt: "use the server's https address"})
+			detail: "machine keys are only accepted over HTTPS"})
 		return
 	}
 	// 2. One credential, one set of facts.
@@ -212,7 +212,7 @@ func (s *Server) machineAllowed(w http.ResponseWriter, r *http.Request, ip strin
 	if gate {
 		s.refuseMachine(w, r, d)
 	} else {
-		jsonDenied(w, "request_failed", d.code, d.detail, "", d.status)
+		writeMachineCode(w, d.code, d.detail, d.status)
 	}
 	return false
 }
@@ -221,11 +221,11 @@ func (s *Server) machineAllowed(w http.ResponseWriter, r *http.Request, ip strin
 // names are only for a confirmed machine.
 func (s *Server) writeMachineConfig(w http.ResponseWriter, m machine.Machine, state machine.KeyState) {
 	w.Header().Set("Cache-Control", "no-store")
+	s.machines.Seen(m.ID)
 	if state == machine.KeyPending {
 		jsonOK(w, map[string]any{"status": "awaiting_confirm", "name": m.Name})
 		return
 	}
-	s.machines.Seen(m.ID)
 	jsonOK(w, map[string]any{"status": "active", "name": m.Name, "sockets": sortedSockets(m)})
 }
 

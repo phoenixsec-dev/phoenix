@@ -31,7 +31,7 @@ func TestAgentTokenCommands(t *testing.T) {
 	}
 	for _, extra := range [][]string{{"-t", "fake"}, {"--force"}} {
 		if err := cmdAgentCreate(append([]string{"app", "--no-token"}, extra...)); err == nil || !strings.Contains(err.Error(), "--no-token") {
-			t.Errorf("%v: %v", extra, err)
+			t.Errorf("with %s: %v", extra[0], err)
 		}
 	}
 	answer = `{"removed":true,"always":["other/b"]}`

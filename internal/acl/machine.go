@@ -111,6 +111,15 @@ func (a *ACL) HasToken(name string) bool {
 	return a.config.Agents[name].TokenHash != ""
 }
 
+// TokenGone reports whether the identity has no token and that is saved, so
+// there is nothing left to remove.
+func (a *ACL) TokenGone(name string) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	agent, ok := a.config.Agents[name]
+	return ok && agent.TokenHash == "" && !a.unsavedTokens[name]
+}
+
 // EnsureSerial returns the identity's serial once it is on disk, giving it one
 // first if needed. An error means it may not be there, so nothing may be tied
 // to it yet.
@@ -120,6 +129,11 @@ func (a *ACL) EnsureSerial(name string) (string, error) {
 	agent, ok := a.config.Agents[name]
 	if !ok {
 		return "", ErrAgentNotFound
+	}
+	for other, o := range a.config.Agents {
+		if other != name && o.Serial == agent.Serial {
+			a.unsavedSerials = true // the save below gives both a new one
+		}
 	}
 	if agent.Serial == "" {
 		agent.Serial = newRandomID()

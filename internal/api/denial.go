@@ -301,7 +301,7 @@ func resolveDenial(reason string) (code, msg string) {
 func writeIdentityChanged(w http.ResponseWriter) {
 	jsonDenied(w, "access_denied", CodeIdentityChanged,
 		"the identity this socket was allowed as is gone or was replaced",
-		"an admin can run phoenix machine allow again", http.StatusForbidden)
+		machineRemedy[CodeIdentityChanged], http.StatusForbidden)
 }
 
 // writeACLDenied writes the denial for a caller whose ACL does not allow

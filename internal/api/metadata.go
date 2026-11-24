@@ -167,6 +167,9 @@ func (s *Server) handleSecretMetadata(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	if s.writeLoginEnded(w, r, info) {
+		return
+	}
 	s.auditAllowed(r, info, "list", path, ip)
 	jsonOK(w, newSecretInfo(path, m))
 }

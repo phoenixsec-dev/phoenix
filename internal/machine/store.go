@@ -53,6 +53,9 @@ func Open(opts Options) (*Store, error) {
 		opts.Now = time.Now
 	}
 	s := &Store{opts: opts, machines: map[string]*Machine{}, lastSeen: map[string]time.Time{}}
+	if fi, err := os.Stat(opts.Path); err == nil && !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("machines file %s: not a regular file", opts.Path)
+	}
 	data, err := os.ReadFile(opts.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -69,6 +72,9 @@ func Open(opts Options) (*Store, error) {
 	if _, err := dec.Token(); err != io.EOF || f.Machines == nil {
 		return nil, fmt.Errorf("machines file %s: not a Phoenix machines file", opts.Path)
 	}
+	if err := checkFields(data); err != nil {
+		return nil, fmt.Errorf("machines file %s: %w", opts.Path, err)
+	}
 	names := map[string]bool{}
 	for id, m := range f.Machines {
 		if err := checkRecord(id, m); err != nil {
@@ -83,16 +89,42 @@ func Open(opts Options) (*Store, error) {
 	return s, nil
 }
 
+// checkFields refuses a record with a field missing or null. A missing
+// address_lock would otherwise read as "off".
+func checkFields(data []byte) error {
+	var f struct {
+		Machines map[string]map[string]json.RawMessage `json:"machines"`
+	}
+	if err := json.Unmarshal(data, &f); err != nil {
+		return err
+	}
+	for id, m := range f.Machines {
+		for _, k := range []string{"id", "name", "hostname", "created_at", "address_lock", "allowed_addresses", "addresses_set_by_admin", "sockets"} {
+			if v, ok := m[k]; !ok || string(v) == "null" {
+				return fmt.Errorf("record %q has no %s", id, k)
+			}
+		}
+	}
+	return nil
+}
+
 // checkRecord refuses a record that no transition could have made.
 func checkRecord(id string, m *Machine) error {
 	if m == nil || m.ID != id || !ValidID(id) || !ValidName(m.Name) {
 		return fmt.Errorf("record %q is not valid", id)
 	}
-	if m.Active != nil && (!ValidKeyHash(m.Active.KeyHash) || m.Active.Fingerprint != Fingerprint(m.Active.KeyHash)) {
+	if m.Active == nil && m.Pending == nil {
+		return fmt.Errorf("machine %q has no key and no enrolment", m.Name)
+	}
+	if a := m.Active; a != nil && (!enrolmentRE.MatchString(a.EnrolmentID) || !ValidKeyHash(a.KeyHash) || a.Fingerprint != Fingerprint(a.KeyHash)) {
 		return fmt.Errorf("machine %q: the active key is not valid", m.Name)
 	}
-	if p := m.Pending; p != nil && p.KeyHash != "" && (!ValidKeyHash(p.KeyHash) || p.Fingerprint != Fingerprint(p.KeyHash)) {
-		return fmt.Errorf("machine %q: the pending key is not valid", m.Name)
+	if p := m.Pending; p != nil {
+		redeemed := p.KeyHash != ""
+		if !enrolmentRE.MatchString(p.EnrolmentID) || !ValidKeyHash(p.CodeHash) || p.CodeExpires.IsZero() || redeemed == p.ConfirmBy.IsZero() ||
+			redeemed && (!ValidKeyHash(p.KeyHash) || p.Fingerprint != Fingerprint(p.KeyHash) || p.EnrolAddress == "") {
+			return fmt.Errorf("machine %q: the pending enrolment is not valid", m.Name)
+		}
 	}
 	for _, a := range m.AllowedAddresses {
 		if n, err := NormalizeAddress(a); err != nil || n != a {
@@ -114,8 +146,8 @@ func (s *Store) observe(kind, name, keyHash string) {
 }
 
 // change runs one transition on a copy and saves it before it takes effect.
-// fn returns false when there is nothing to save. warned is true when the
-// change was saved but not synced. Caller holds s.mu.
+// fn returns false when there is nothing to save. warned is true when what is
+// in use was saved but not synced, also when that was an earlier change. Caller holds s.mu.
 func (s *Store) change(fn func(next map[string]*Machine, now time.Time) (bool, error)) (warned bool, err error) {
 	now := s.opts.Now()
 	next := make(map[string]*Machine, len(s.machines))
@@ -126,7 +158,7 @@ func (s *Store) change(fn func(next map[string]*Machine, now time.Time) (bool, e
 	}
 	changed, err := fn(next, now)
 	if err != nil || !changed {
-		return false, err
+		return s.warning, err
 	}
 	data, err := json.MarshalIndent(file{Machines: next}, "", "  ")
 	if err != nil {
@@ -230,6 +262,7 @@ func (s *Store) Add(name string, again bool) (Added, error) {
 type Enrolled struct {
 	ID, Name, EnrolmentID, Fingerprint string
 	Repeat                             bool // a lost answer asked for again; nothing changed
+	Warned                             bool
 }
 
 // Enroll redeems a code for a key. The same code and key may be sent again
@@ -248,7 +281,7 @@ func (s *Store) Enroll(code, keyHash, hostname, address string) (Enrolled, error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out Enrolled
-	_, err = s.change(func(next map[string]*Machine, now time.Time) (bool, error) {
+	warned, err := s.change(func(next map[string]*Machine, now time.Time) (bool, error) {
 		for _, m := range next {
 			p := m.Pending
 			if p == nil || subtle.ConstantTimeCompare([]byte(p.CodeHash), codeHash) != 1 {
@@ -272,14 +305,16 @@ func (s *Store) Enroll(code, keyHash, hostname, address string) (Enrolled, error
 	if err != nil {
 		return Enrolled{}, err
 	}
+	out.Warned = warned
 	s.observe("enroll", out.Name, keyHash)
 	return out, nil
 }
 
 // Confirm makes a redeemed enrolment's key the active one. The previous key
 // stops working in the same step. The enrolment id names the attempt, because
-// a fingerprint alone only names a key.
-func (s *Store) Confirm(name, enrolmentID, fingerprint string, acceptAddress bool, by string) (warned bool, err error) {
+// a fingerprint alone only names a key. changed is false for a lost answer asked
+// for again.
+func (s *Store) Confirm(name, enrolmentID, fingerprint string, acceptAddress bool, by string) (changed, warned bool, err error) {
 	enrolmentID, fingerprint = plainHex(enrolmentID), plainHex(fingerprint)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -290,7 +325,7 @@ func (s *Store) Confirm(name, enrolmentID, fingerprint string, acceptAddress boo
 			return false, notFound(name)
 		}
 		if a := m.Active; a != nil && a.EnrolmentID == enrolmentID && a.Fingerprint == fingerprint {
-			return false, nil // a lost answer asked for again
+			return false, nil
 		}
 		p := m.Pending
 		if p == nil || p.KeyHash == "" || p.EnrolmentID != enrolmentID {
@@ -316,7 +351,7 @@ func (s *Store) Confirm(name, enrolmentID, fingerprint string, acceptAddress boo
 	if err == nil && activated != "" {
 		s.observe("activate", name, activated)
 	}
-	return warned, err
+	return activated != "" && err == nil, warned, err
 }
 
 // Remove deletes a machine. The id must be the machine's, so a repeated
@@ -361,8 +396,9 @@ func (s *Store) update(name string, fn func(m *Machine) error) (Machine, bool, e
 }
 
 // Allow maps a socket to an identity, replacing a mapping of that name. The
-// serial must already be on disk (acl.EnsureSerial).
-func (s *Store) Allow(name, socket, identity, serial string) (warned bool, err error) {
+// serial must already be on disk (acl.EnsureSerial), and id is the machine the
+// caller meant: saving that serial takes time, and the name may be another's now.
+func (s *Store) Allow(name, id, socket, identity, serial string) (warned bool, err error) {
 	if !ValidSocket(socket) {
 		return false, fail(CodeInvalid, "a socket name is 1 to 48 of a-z, 0-9, dot, underscore and dash, starting with a letter or digit")
 	}
@@ -370,6 +406,9 @@ func (s *Store) Allow(name, socket, identity, serial string) (warned bool, err e
 		return false, fail(CodeInvalid, "a socket needs an identity")
 	}
 	_, warned, err = s.update(name, func(m *Machine) error {
+		if m.ID != id {
+			return fail(CodeMachineIDMismatch, "%q is now a different machine (%s)", name, m.ID)
+		}
 		m.Sockets[socket] = Socket{Identity: identity, Serial: serial}
 		return nil
 	})
@@ -471,12 +510,16 @@ func (s *Store) List() ([]Listed, bool) {
 	return out, s.warning
 }
 
-// Exists reports whether there is a machine called name.
-func (s *Store) Exists(name string) bool {
+// Get returns the machine called name.
+func (s *Store) Get(name string) (Listed, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m := byName(s.machines, name)
-	return m != nil && m.live(s.opts.Now()) != nil
+	if m := byName(s.machines, name); m != nil {
+		if l := m.live(s.opts.Now()); l != nil {
+			return Listed{Machine: *l, LastSeen: s.lastSeen[m.ID]}, true
+		}
+	}
+	return Listed{}, false
 }
 
 // Expire saves the records without expired enrolments, if there are any. They

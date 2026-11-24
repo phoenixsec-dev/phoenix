@@ -35,6 +35,7 @@ type machineEnv struct {
 	clock   time.Time
 	lookups int
 	id, key string
+	proto   int
 }
 
 const (
@@ -75,6 +76,9 @@ func newMachineEnv(t *testing.T, h2 bool) *machineEnv {
 		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 		tr.ForceAttemptHTTP2 = false
 	}
+	if e.proto = 1; h2 {
+		e.proto = 2
+	}
 	e.client = &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	e.admin("POST", "/v1/agents", `{"name":"app","no_token":true,"permissions":`+appACL+`,"who":"","authority":"service-admin"}`, 200)
 	e.id, e.key = e.machine("nas")
@@ -99,7 +103,7 @@ func (e *machineEnv) activate(name, code string) string {
 	key := machine.NewKey()
 	en, err := e.store.Enroll(code, crypto.HashToken(key), "nas", localAddr)
 	if err == nil {
-		_, err = e.store.Confirm(name, en.EnrolmentID, en.Fingerprint, false, "admin")
+		_, _, err = e.store.Confirm(name, en.EnrolmentID, en.Fingerprint, false, "admin")
 	}
 	if err != nil {
 		e.t.Fatal(err)
@@ -117,7 +121,7 @@ func (e *machineEnv) admin(method, path, body string, want int) map[string]any {
 	e.t.Helper()
 	code, out := e.do(method, path, "admin-token", body)
 	if code != want {
-		e.t.Fatalf("%s %s: %d %s, want %d", method, path, code, out, want)
+		e.t.Fatalf("%s %s: %d, want %d", method, path, code, want)
 	}
 	var m map[string]any
 	json.Unmarshal([]byte(out), &m)
@@ -171,6 +175,9 @@ func (e *machineEnv) send(method, target string, h http.Header, body string) ans
 		e.t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	if resp.ProtoMajor != e.proto {
+		e.t.Fatalf("the request went over HTTP/%d, want HTTP/%d", resp.ProtoMajor, e.proto)
+	}
 	b, _ := io.ReadAll(resp.Body)
 	return answer{resp.StatusCode, resp.Header, string(b)}
 }
@@ -189,23 +196,55 @@ func (e *machineEnv) resolve(paths ...string) answer {
 	return e.send("POST", "/v1/resolve", e.headers(appFacts), refsBody(paths...))
 }
 
-// refCode is the code one reference was refused with, or "" if it has a value.
+// refCode says what one reference of a resolve answer got: "" for exactly the
+// value the test stored there, "SEALED" for an envelope, the denial code, or a
+// word no denial uses when the answer says nothing about it.
 func (a answer) refCode(path string) string {
 	var r struct {
-		Values map[string]string    `json:"values"`
-		Codes  map[string]refDenial `json:"error_codes"`
+		Values map[string]string          `json:"values"`
+		Sealed map[string]json.RawMessage `json:"sealed_values"`
+		Codes  map[string]refDenial       `json:"error_codes"`
 	}
-	json.Unmarshal([]byte(a.body), &r)
-	if _, ok := r.Values["phoenix://"+path]; ok {
+	if a.code != 200 || json.Unmarshal([]byte(a.body), &r) != nil {
+		return "NO ANSWER"
+	}
+	key := "phoenix://" + path
+	v, hasValue := r.Values[key]
+	d, denied := r.Codes[key]
+	_, sealed := r.Sealed[key]
+	switch {
+	case hasValue && denied || sealed && denied:
+		return "BOTH"
+	case hasValue && v == storedValue[path]:
 		return ""
+	case hasValue:
+		return "WRONG VALUE"
+	case sealed:
+		return "SEALED"
+	case denied:
+		return d.Code
 	}
-	return r.Codes["phoenix://"+path].Code
+	return "MISSING"
 }
 
+// storedValue is what the fixture keeps at each path.
+var storedValue = map[string]string{"test/a": "synthetic-value", "other/b": "other-value", "test/c": "third-value"}
+
+// String is an answer for failure messages: never a body, which may hold a
+// value, a code or a token.
+func (a answer) String() string {
+	if a.denial() != "" {
+		return fmt.Sprintf("%d %s", a.code, a.denial())
+	}
+	return fmt.Sprintf("%d, %d bytes", a.code, len(a.body))
+}
+
+// want checks the status, the denial code, and that exactly the gate's refusals
+// carry the marker.
 func (e *machineEnv) want(a answer, code int, denial string) {
 	e.t.Helper()
 	if a.code != code || a.denial() != denial {
-		e.t.Errorf("%d %s, want %d %s", a.code, a.body, code, denial)
+		e.t.Errorf("%v, want %d %s", a, code, denial)
 	}
 	if gate := a.hdr.Get("X-Phoenix-Denial-Origin") == "machine-gate"; gate != (denial != "") {
 		e.t.Errorf("marker header %v on %d %s", gate, a.code, a.denial())
@@ -271,11 +310,16 @@ func TestMachineMixedCredentials(t *testing.T) {
 	eachProto(t, func(t *testing.T, e *machineEnv) {
 		m := "PhoenixMachine " + e.id + ":" + e.key
 		for name, auth := range map[string][]string{"two keys": {m, m}, "bearer first": {"Bearer admin-token", m}, "bearer second": {m, "Bearer admin-token"}} {
-			for _, target := range []string{"/v1/agents", "/v1/whoami"} {
+			for _, target := range []string{"GET /v1/agents", "GET /v1/whoami", "POST /v1/resolve"} {
 				h := e.headers(appFacts)
 				h["Authorization"] = auth
-				a := e.send("GET", target, h, "")
-				if e.want(a, 400, machine.CodeInvalid); strings.Contains(a.body, "worker") {
+				method, path, _ := strings.Cut(target, " ")
+				n, body := e.auditCount(), ""
+				if method == "POST" {
+					body = refsBody("test/a")
+				}
+				a := e.send(method, path, h, body)
+				if e.want(a, 400, machine.CodeInvalid); strings.Contains(a.body, "worker") || strings.Contains(a.body, "synthetic-value") || e.auditCount() != n {
 					t.Errorf("%s: the bearer token was honoured", name)
 				}
 			}
@@ -326,8 +370,12 @@ func TestMachineGateRefusals(t *testing.T) {
 			{"identity gone", "/v1/whoami", as(e.id, e.key, `{"v":1,"socket":"gone","uid":1}`), 403, CodeIdentityChanged, e.id, "nas", true},
 		} {
 			e.srv.machineRL = newRateLimiter()
+			n := e.auditCount()
 			a := e.send("GET", c.target, c.h, "")
 			e.want(a, c.code, c.denial)
+			if got := e.auditCount() - n; got != 1 || a.json()["remediation"] == nil {
+				t.Errorf("%s: %d audit lines, remediation %v", c.name, got, a.json()["remediation"])
+			}
 			lines := e.lines(audit.QueryOptions{})
 			l := lines[len(lines)-1]
 			if l.Action != "machine.auth" || l.Status != "denied" || l.Reason != c.denial || l.IP != localAddr || l.Agent != "" || l.Attested ||
@@ -346,13 +394,36 @@ func TestMachineGateRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, target := range []string{"/v1/whoami", "/v1/machine/config"} {
+			n := e.auditCount()
 			e.want(e.send("GET", target, as(otherID, otherKey, appFacts), ""), 403, CodeMachineAddress)
+			if e.auditCount() != n+1 {
+				t.Error("not one audit line for a wrong address")
+			}
 		}
-		// Refused before the key is looked at: no line.
-		n := e.auditCount()
-		e.want(e.send("GET", "/v1/agents", e.headers(appFacts), ""), 403, CodeOperationNotAvailable)
-		if e.auditCount() != n {
-			t.Error("an unlisted route wrote an audit line")
+		// Steps 1 to 4, before the key is looked at: no line, no ref, no lookup.
+		n, looked := e.auditCount(), e.lookups
+		quiet := func(a answer, code int, denial string) {
+			t.Helper()
+			if e.want(a, code, denial); a.json()["ref"] != nil {
+				t.Errorf("%v has a ref", a)
+			}
+		}
+		req := httptest.NewRequest("GET", "/v1/whoami", nil)
+		req.Header = e.headers(appFacts)
+		w := httptest.NewRecorder()
+		e.srv.ServeHTTP(w, req)
+		quiet(answer{w.Code, w.Header(), w.Body.String()}, 400, CodeMachineTLSRequired)
+		h := e.headers(appFacts)
+		h.Add("X-Phoenix-Caller", factsHeader(appFacts))
+		quiet(e.send("GET", "/v1/whoami", h, ""), 400, machine.CodeInvalid)
+		quiet(e.send("GET", "/v1/agents", e.headers(appFacts), ""), 403, CodeOperationNotAvailable)
+		e.srv.machineRL = newRateLimiter()
+		for range rateLimitMaxFailures {
+			e.srv.machineRL.recordFailure(localAddr)
+		}
+		quiet(e.send("GET", "/v1/whoami", e.headers(appFacts), ""), 429, CodeMachineRateLimited)
+		if e.auditCount() != n || e.lookups != looked {
+			t.Error("a refusal before the key check was audited or looked something up")
 		}
 	})
 }
@@ -421,7 +492,7 @@ func TestMachineLimiterIsSeparate(t *testing.T) {
 			a = try()
 		}
 		if a.code != 429 || a.denial() != CodeMachineRateLimited || a.hdr.Get("Retry-After") == "" {
-			t.Errorf("%s: %d %s", kind, a.code, a.body)
+			t.Errorf("%s: %v", kind, a)
 		}
 	}
 	if whoami("old-token") != 200 {
@@ -433,7 +504,7 @@ func TestMachineLimiterIsSeparate(t *testing.T) {
 	req.TLS, req.RemoteAddr = &tls.ConnectionState{}, "192.0.2.5:1"
 	w := httptest.NewRecorder()
 	if e.srv.ServeHTTP(w, req); w.Code != 200 {
-		t.Errorf("right code elsewhere: %d %s", w.Code, w.Body)
+		t.Errorf("right code elsewhere: %d", w.Code)
 	}
 	// The other way: a machine key as a bearer token counts for tokens only.
 	e.srv.machineRL = newRateLimiter()
@@ -454,40 +525,42 @@ func TestMachineConfigAndEnrol(t *testing.T) {
 		h.Set("X-Phoenix-Caller", "rubbish") // ignored here
 		a := e.send("GET", "/v1/machine/config", h, "")
 		if e.want(a, 200, ""); !reflect.DeepEqual(a.json(), map[string]any{"status": "active", "name": "nas", "sockets": []any{"aaa", "app"}}) {
-			t.Errorf("config %s", a.body)
+			t.Errorf("config %v", a)
 		}
 		add, _ := e.store.Add("nas", true)
 		key := machine.NewKey()
-		for _, body := range []string{"", "{}", `{"code":"x"}`, strings.Replace(enrolBody(add.Code, key), "{", `{"x":1,`, 1), strings.Replace(enrolBody(add.Code, key), "sha256:", "", 1), strings.Replace(enrolBody(add.Code, key), `"nas"`, `"a b"`, 1)} {
-			if a := e.send("POST", "/v1/machine/enroll", nil, body); a.code != 400 || a.denial() != machine.CodeInvalid {
-				t.Errorf("%s: %d %s", body, a.code, a.body)
+		for name, body := range map[string]string{"empty": "", "no fields": "{}", "one field": `{"code":"x"}`,
+			"extra field": strings.Replace(enrolBody(add.Code, key), "{", `{"x":1,`, 1), "bad hash": strings.Replace(enrolBody(add.Code, key), "sha256:", "", 1),
+			"bad hostname": strings.Replace(enrolBody(add.Code, key), `"nas"`, `"a b"`, 1)} {
+			if a := e.send("POST", "/v1/machine/enroll", nil, body); a.code != 400 || a.denial() != machine.CodeInvalid || a.json()["remediation"] == nil {
+				t.Errorf("%s: %v", name, a)
 			}
 		}
 		body := enrolBody(add.Code, key)
 		if a := e.send("POST", "/v1/machine/enroll", http.Header{"Authorization": {"Bearer admin-token"}}, body); a.code != 400 || a.denial() != machine.CodeInvalid {
-			t.Errorf("with a bearer token: %d %s", a.code, a.body)
+			t.Errorf("with a bearer token: %v", a)
 		}
 		e.want(e.send("POST", "/v1/machine/enroll", e.headers(appFacts), body), 403, CodeOperationNotAvailable)
 		req := httptest.NewRequest("POST", "/v1/machine/enroll", strings.NewReader(body))
 		w := httptest.NewRecorder()
 		if e.srv.ServeHTTP(w, req); w.Code != 400 || !strings.Contains(w.Body.String(), CodeMachineTLSRequired) {
-			t.Errorf("without TLS: %d %s", w.Code, w.Body)
+			t.Errorf("without TLS: %d", w.Code)
 		}
 		for range 2 { // and once more, as after a lost answer
 			a := e.send("POST", "/v1/machine/enroll", nil, body)
 			if a.code != 200 || a.json()["id"] != e.id || a.json()["enrolment_id"] != add.EnrolmentID || a.json()["status"] != "awaiting_confirm" {
-				t.Errorf("enrol: %d %s", a.code, a.body)
+				t.Errorf("enrol: %v", a)
 			}
 		}
 		if a := e.send("POST", "/v1/machine/enroll", nil, enrolBody(add.Code, machine.NewKey())); a.code != 403 || a.denial() != machine.CodeEnrolUsed {
-			t.Errorf("another key: %d %s", a.code, a.body)
+			t.Errorf("another key: %v", a)
 		}
 		// A-EN-2: an unconfirmed key learns nothing.
 		old := e.key
 		e.key = key
 		a = e.send("GET", "/v1/machine/config", e.headers(""), "")
 		if e.want(a, 200, ""); !reflect.DeepEqual(a.json(), map[string]any{"status": "awaiting_confirm", "name": "nas"}) {
-			t.Errorf("pending config %s", a.body)
+			t.Errorf("pending config %v", a)
 		}
 		e.want(e.resolve("test/a"), 403, CodeMachineNotConfirmed)
 		e.key = old
@@ -524,14 +597,14 @@ func TestIdentitySwappedDuringRequest(t *testing.T) {
 		e.srv.afterMachineAuth = once(e.swap)
 		a := e.resolve("test/a", "other/b")
 		if e.want(a, 200, ""); a.refCode("test/a") != CodeIdentityChanged || a.refCode("other/b") != CodeIdentityChanged || strings.Contains(a.body, "-value") {
-			t.Errorf("resolve %s", a.body)
+			t.Errorf("resolve %v", a)
 		}
 		e.allow("nas", "app", "app")
 
 		e.srv.afterMachineAuth = once(e.swap)
 		a = e.send("GET", "/v1/whoami", e.headers(appFacts), "")
 		if a.code != 403 || a.denial() != CodeIdentityChanged || a.hdr.Get(machineDenialHeader) != "" || strings.Contains(a.body, "**") {
-			t.Errorf("whoami %d %s", a.code, a.body)
+			t.Errorf("whoami %v", a)
 		}
 		e.allow("nas", "app", "app")
 
@@ -541,7 +614,7 @@ func TestIdentitySwappedDuringRequest(t *testing.T) {
 		h.Set("X-Phoenix-Seal-Key", crypto.EncodeSealKey(&kp.PublicKey))
 		a = e.send("POST", "/v1/resolve", h, refsBody("test/a"))
 		if a.code != 403 || a.denial() != CodeIdentityChanged || a.hdr.Get(machineDenialHeader) != "" {
-			t.Errorf("seal header %d %s", a.code, a.body)
+			t.Errorf("seal header %v", a)
 		}
 		e.allow("nas", "app", "app")
 
@@ -554,7 +627,7 @@ func TestIdentitySwappedDuringRequest(t *testing.T) {
 		}
 		a = e.resolve("test/a", "other/b", "test/c")
 		if a.refCode("test/a") != "" || a.refCode("other/b") != CodeIdentityChanged || a.refCode("test/c") != CodeIdentityChanged || strings.Contains(a.body, "third-value") {
-			t.Errorf("mixed %s", a.body)
+			t.Errorf("mixed %v", a)
 		}
 	})
 }
@@ -565,7 +638,7 @@ func TestMachineFreshJudgement(t *testing.T) {
 	ok := func(when string) {
 		t.Helper()
 		if a := e.resolve("test/a"); a.code != 200 || a.refCode("test/a") != "" {
-			t.Errorf("%s: %d %s", when, a.code, a.body)
+			t.Errorf("%s: %v", when, a)
 		}
 	}
 	ok("at first")
@@ -583,7 +656,7 @@ func TestMachineFreshJudgement(t *testing.T) {
 	e.admin("POST", "/v1/agents", `{"name":"narrow","token":"narrow-token","permissions":[{"path":"none/*","actions":["list"]}]}`, 200)
 	e.allow("nas", "app", "narrow")
 	if a := e.resolve("test/a"); a.refCode("test/a") != "ACL_DENIED" {
-		t.Errorf("re-pointed: %s", a.body)
+		t.Errorf("re-pointed: %v", a)
 	}
 	lines := e.lines(audit.QueryOptions{})
 	if l := lines[len(lines)-1]; l.Agent != "narrow" || !l.Attested {
@@ -594,6 +667,15 @@ func TestMachineFreshJudgement(t *testing.T) {
 		t.Fatal(err)
 	}
 	ok("wider access, new token")
+	if err := e.srv.acl.UpdateAgent("narrow", "another-token", []acl.Permission{{Path: "none/*", Actions: []acl.Action{acl.ActionList}}}); err != nil {
+		t.Fatal(err)
+	}
+	if a := e.resolve("test/a"); a.refCode("test/a") != "ACL_DENIED" {
+		t.Errorf("narrowed: %v", a)
+	}
+	if err := e.srv.acl.UpdateAgent("narrow", "another-token", []acl.Permission{{Path: "test/*", Actions: []acl.Action{acl.ActionReadValue}}}); err != nil {
+		t.Fatal(err)
+	}
 	e.admin("POST", "/v1/agent-tokens/remove", `{"name":"narrow"}`, 200)
 	ok("token removed")
 
@@ -638,7 +720,7 @@ func TestHandlersForMachineCaller(t *testing.T) {
 		matches = 0
 		want := strings.ReplaceAll(tok.body, NextRequestUse, NextAskUser)
 		if m.code != 200 || m.body != want || !strings.Contains(tok.body, NextRequestUse) {
-			t.Errorf("machine %s\ntoken   %s", m.body, tok.body)
+			t.Errorf("%q: machine %v and token %v answers differ", dry, m, tok)
 		}
 		if dry != "" && strings.Contains(m.body, "synthetic-value") {
 			t.Error("a dry run returned a value")
@@ -646,8 +728,17 @@ func TestHandlersForMachineCaller(t *testing.T) {
 	}
 
 	e.allow("nas", "twin", "twin")
-	if code, body := e.do("POST", "/v1/access-requests", "twin-token", `{"paths":["other/b"],"reason":"x"}`); code != 201 {
-		t.Fatalf("%d %s", code, body)
+	if code, _ := e.do("POST", "/v1/access-requests", "twin-token", `{"paths":["other/b"],"reason":"x"}`); code != 201 {
+		t.Fatalf("access request: %d", code)
+	}
+	// An active grant of the same identity, and one request still waiting.
+	e.srv.SetAccessRequests(config.AccessRequestsSettings{Enabled: true, GrantableActions: []string{"read_value"}, Approvers: []string{"admin"},
+		RequestTTL: time.Minute, DefaultGrantTTL: time.Minute, MaxGrantTTL: time.Hour})
+	granted := jsonField(t, e, "POST", "/v1/access-requests", "twin-token", `{"paths":["other/c"],"reason":"x"}`, 201, "id")
+	jsonField(t, e, "POST", "/v1/access-requests/"+granted+"/approve", "admin-token", `{}`, 200, "")
+	tok := e.send("GET", "/v1/whoami", token, "").json()
+	if len(tok["grants"].([]any)) != 1 || len(tok["pending_requests"].([]any)) != 1 {
+		t.Fatalf("fixture: %d grants, %d pending", len(tok["grants"].([]any)), len(tok["pending_requests"].([]any)))
 	}
 	anyAgent := func(acl.Agent) error { return nil }
 	if err := e.srv.acl.StageAlways("twin", acl.AlwaysOrigin{RequestID: "req_x", By: "someone"}, []string{"other/b"}, anyAgent); err != nil {
@@ -663,10 +754,21 @@ func TestHandlersForMachineCaller(t *testing.T) {
 		"note": "requests and grants are not available through the local service yet",
 	}
 	if !reflect.DeepEqual(a.json(), want) {
-		t.Errorf("whoami %s", a.body)
+		t.Errorf("whoami %v", a)
 	}
-	if a.hdr.Get("X-Phoenix-Denial-Origin") != "" {
-		t.Error("a handler set the marker")
+	// A-INFO-0: no handler answer carries the marker, whatever the caller sends.
+	spoof := e.headers(appFacts)
+	spoof.Set("X-Phoenix-Denial-Origin", "machine-gate")
+	for _, c := range []struct {
+		method, target, body string
+		code                 int
+	}{
+		{"GET", "/v1/whoami", "", 200}, {"POST", "/v1/resolve", refsBody("test/a", "other/b"), 200},
+		{"POST", "/v1/resolve?dry_run=true", refsBody("test/a"), 200}, {"POST", "/v1/resolve", "{", 400}, {"POST", "/v1/resolve", "{}", 400},
+	} {
+		if a := e.send(c.method, c.target, spoof, c.body); a.code != c.code || a.hdr.Get("X-Phoenix-Denial-Origin") != "" {
+			t.Errorf("%s %s: %v, marker %q", c.method, c.target, a, a.hdr.Get("X-Phoenix-Denial-Origin"))
+		}
 	}
 
 	p, err := policy.Load([]byte(`{"attestation": {"test/*": {"source_ip": ["10.9.9.9"]}}}`))
@@ -675,7 +777,7 @@ func TestHandlersForMachineCaller(t *testing.T) {
 	}
 	e.srv.SetPolicy(p)
 	if a := e.resolve("test/a"); a.refCode("test/a") != "ATTESTATION_REQUIRED" {
-		t.Errorf("source_ip: %s", a.body)
+		t.Errorf("source_ip: %v", a)
 	}
 }
 
@@ -695,20 +797,20 @@ func TestMachineCallerSealing(t *testing.T) {
 		return e.send("POST", "/v1/resolve", h, refsBody("test/a"))
 	}
 	if a := e.resolve("test/a"); a.refCode("test/a") != "SEALED_REQUIRED" {
-		t.Errorf("no header: %s", a.body)
+		t.Errorf("no header: %v", a)
 	}
 	if a := with(own); a.code != 400 || !strings.Contains(a.body, "no registered seal key") {
-		t.Errorf("none registered: %d %s", a.code, a.body)
+		t.Errorf("none registered: %v", a)
 	}
 	if err := e.srv.acl.SetAgentSealKey("app", own); err != nil {
 		t.Fatal(err)
 	}
 	other, _ := crypto.GenerateSealKeyPair()
 	if a := with(crypto.EncodeSealKey(&other.PublicKey)); a.code != 400 || !strings.Contains(a.body, "does not match") {
-		t.Errorf("own key: %d %s", a.code, a.body)
+		t.Errorf("own key: %v", a)
 	}
 	if a := with(own); a.code != 200 || !strings.Contains(a.body, "sealed_values") || strings.Contains(a.body, "synthetic-value") {
-		t.Errorf("registered: %d %s", a.code, a.body)
+		t.Errorf("registered: %v", a)
 	}
 }
 
@@ -724,7 +826,7 @@ func TestMachineCallerSecondLock(t *testing.T) {
 		w := httptest.NewRecorder()
 		h(w, r.WithContext(contextWithMachine(r, info)))
 		if w.Code != 403 || !strings.Contains(w.Body.String(), CodeOperationNotAvailable) {
-			t.Errorf("%s: %d %s", path, w.Code, w.Body)
+			t.Errorf("%s: %d", path, w.Code)
 		}
 	}
 	if got := e.srv.approvedAccess(info, "test/a", localAddr).Reason; got != "acl" {
@@ -744,7 +846,7 @@ func TestMachineKeyReachesOnlyListedRoutes(t *testing.T) {
 			t.Helper()
 			a := e.send(method, target, e.headers(appFacts), "")
 			if a.code != 403 || (method != "HEAD" && a.denial() != CodeOperationNotAvailable) || a.hdr.Get(machineDenialHeader) == "" {
-				t.Errorf("%s %s: %d %s", method, target, a.code, a.body)
+				t.Errorf("%s %s: %v", method, target, a)
 			}
 		}
 		inventory := func() {
@@ -766,14 +868,31 @@ func TestMachineKeyReachesOnlyListedRoutes(t *testing.T) {
 				refuse(method, strings.NewReplacer("{$}", "", "{", "", "}", "").Replace(path))
 			}
 		}
-		inventory()
+		sessions := e.srv.sessions
+		settings := func() {
+			for _, s := range []bool{true, false} {
+				for _, g := range []bool{true, false} {
+					if e.srv.sessions = nil; s {
+						e.srv.sessions = sessions
+					}
+					e.srv.SetAccessRequests(config.AccessRequestsSettings{Enabled: g, GrantableActions: []string{"read_value"}})
+					inventory()
+				}
+			}
+		}
+		settings()
 		e.srv.SetDashboard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("dashboard")) }))
-		e.srv.SetAccessRequests(config.AccessRequestsSettings{Enabled: true, GrantableActions: []string{"read_value"}})
-		inventory()
-		e.srv.sessions = nil
-		inventory()
+		settings()
+		e.srv.sessions = sessions
 
+		// Independent of what the mux knows: every entry of operations.json.
 		for _, c := range []string{
+			"GET /v1/metadata/a", "PATCH /v1/metadata/a", "POST /v1/session/mint", "POST /v1/session/renew", "GET /v1/sessions", "GET /v1/sessions/x",
+			"POST /v1/agents", "GET /v1/agents", "DELETE /v1/agents/x", "POST /v1/keypair", "POST /v1/rotate-master", "GET /v1/audit", "GET /v1/status",
+			"POST /v1/access-requests", "GET /v1/access-requests", "GET /v1/access-requests/x", "POST /v1/access-requests/x/approve", "POST /v1/access-requests/x/deny",
+			"GET /v1/grants", "POST /v1/grants/x/revoke", "POST /v1/ssh/sign", "GET /v1/ssh/machines", "GET /v1/ssh/ca", "GET /v1/ssh/window/h/g", "GET /v1/health", "GET /dashboard",
+			"POST /v1/resolve-approved", "GET /v1/machines", "DELETE /v1/machines/nas", "POST /v1/machines/nas/confirm", "PUT /v1/machines/nas/addresses",
+			"PUT /v1/machines/nas/sockets/x", "DELETE /v1/machines/nas/sockets/x",
 			"HEAD /v1/whoami", "GET /v1/whoami/", "GET /v1/whoami?x=1", "GET //v1/whoami", "POST /v1/resolve/", "OPTIONS /v1/whoami",
 			"POST /v1/resolve?dry_run=true&x=1", "POST /v1/resolve?dry_run=false", "POST /v1/resolve?", "GET /", "GET /dashboard/",
 			"GET /v1/secrets/a", "PUT /v1/secrets/a", "DELETE /v1/secrets/a", "GET /v1/policy/check?path=a&check=allow_unseal",
@@ -789,6 +908,23 @@ func TestMachineKeyReachesOnlyListedRoutes(t *testing.T) {
 	})
 }
 
+// A-CR-7: Go answers HTTP/1's OPTIONS * itself: nothing in it, nothing looked up.
+func TestOptionsStar(t *testing.T) {
+	e := newMachineEnv(t, false)
+	c, err := tls.Dial("tcp", e.ts.Listener.Addr().String(), &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	e.lookups = 0
+	fmt.Fprintf(c, "OPTIONS * HTTP/1.1\r\nHost: x\r\nAuthorization: PhoenixMachine %s:%s\r\nConnection: close\r\n\r\n", e.id, e.key)
+	b, _ := io.ReadAll(c)
+	_, body, _ := strings.Cut(string(b), "\r\n\r\n")
+	if body != "" || e.lookups != 0 {
+		t.Errorf("%d bytes of body, %d lookups", len(body), e.lookups)
+	}
+}
+
 // A-ID-2: a token caller's facts header changes nothing about it.
 func TestTokenCallerFactsIgnored(t *testing.T) {
 	e := newMachineEnv(t, false)
@@ -798,7 +934,7 @@ func TestTokenCallerFactsIgnored(t *testing.T) {
 	h.Set("X-Phoenix-Denial-Origin", "machine-gate")
 	with := e.send("GET", "/v1/whoami", h, "")
 	if with.body != without.body || with.json()["attested"] != false || with.json()["agent"] != "worker" || with.hdr.Get("X-Phoenix-Denial-Origin") != "" {
-		t.Errorf("%s\n%s", without.body, with.body)
+		t.Errorf("without %v, with %v", without, with)
 	}
 }
 
@@ -809,7 +945,7 @@ func TestMachineStatedLimits(t *testing.T) {
 	e.allow("nas", "power", "admin")
 	h := e.headers(`{"v":1,"socket":"power","uid":4242}`)
 	if a := e.send("POST", "/v1/resolve", h, refsBody("other/b")); a.refCode("other/b") != "" {
-		t.Errorf("%s", a.body)
+		t.Errorf("%v", a)
 	}
 }
 
@@ -833,7 +969,7 @@ func TestMachineAdminRights(t *testing.T) {
 		} {
 			e.srv.authRL = newRateLimiter()
 			if a := e.send(c[0], c[1], h, c[2]); a.code != 401 && a.code != 403 {
-				t.Errorf("%s %s as %s: %d %s", c[0], c[1], name, a.code, a.body)
+				t.Errorf("%s %s as %s: %v", c[0], c[1], name, a)
 			}
 		}
 	}
@@ -889,7 +1025,7 @@ func TestMachineAdminRoutes(t *testing.T) {
 			t.Errorf("line %+v", l)
 		}
 	}
-	want := map[string]int{"machine.add": 1, "machine.enroll": 1, "machine.confirm": 2, "machine.addresses": 1, "machine.allow": 1, "machine.disallow": 1, "machine.remove": 1}
+	want := map[string]int{"machine.add": 1, "machine.enroll": 1, "machine.confirm": 1, "machine.addresses": 1, "machine.allow": 1, "machine.disallow": 1, "machine.remove": 1}
 	if !reflect.DeepEqual(count, want) {
 		t.Errorf("audit lines %v, want %v", count, want)
 	}
@@ -918,20 +1054,15 @@ func TestAllowNeedsSavedSerial(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.srv.acl = a
-	if err := os.Chmod(filepath.Dir(path), 0500); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chmod(filepath.Dir(path), 0700)
-	if code, body := e.do("PUT", "/v1/machines/nas/sockets/svc", "admin-token", `{"identity":"svc"}`); code == 200 {
-		t.Skip("running as a user the mode does not stop")
-	} else if code != 500 || !strings.Contains(body, machine.CodeSaveFailed) {
-		t.Errorf("%d %s", code, body)
+	writable := lockDir(t, filepath.Dir(path))
+	if code, body := e.do("PUT", "/v1/machines/nas/sockets/svc", "admin-token", `{"identity":"svc"}`); code != 500 || !strings.Contains(body, machine.CodeSaveFailed) {
+		t.Errorf("allow with an unsaved serial: %d", code)
 	}
 	list, _ := e.store.List()
 	if _, ok := list[0].Sockets["svc"]; ok {
 		t.Error("mapped without a saved serial")
 	}
-	os.Chmod(filepath.Dir(path), 0700)
+	writable()
 	e.allow("nas", "svc", "svc")
 	list, _ = e.store.List()
 	if b, _ := os.ReadFile(path); list[0].Sockets["svc"].Serial == "" || !strings.Contains(string(b), list[0].Sockets["svc"].Serial) {
@@ -962,4 +1093,85 @@ func TestMachineRoutesAfterTokenReplaced(t *testing.T) {
 			t.Errorf("%s %s: %d %s", c[0], c[1], code, body)
 		}
 	}
+}
+
+// jsonField sends one request as a token and returns one field of the answer.
+func jsonField(t *testing.T, e *machineEnv, method, path, tok, body string, want int, field string) string {
+	t.Helper()
+	code, out := e.do(method, path, tok, body)
+	if code != want {
+		t.Fatalf("%s %s: %d, want %d", method, path, code, want)
+	}
+	var m map[string]any
+	json.Unmarshal([]byte(out), &m)
+	s, _ := m[field].(string)
+	return s
+}
+
+// An admin who loses a right while the body is on its way changes nothing.
+func TestMachineRoutesAfterRightLost(t *testing.T) {
+	admin := func(paths ...string) (out []acl.Permission) {
+		for _, p := range paths {
+			out = append(out, acl.Permission{Path: p, Actions: []acl.Action{acl.ActionAdmin}})
+		}
+		return out
+	}
+	for _, c := range []struct{ method, path, body string }{
+		{"POST", "/v1/machines", `{"name":"x"}`}, {"PUT", "/v1/machines/nas/sockets/x", `{"identity":"admin"}`},
+		{"PUT", "/v1/machines/nas/addresses", `{"any":true}`}, {"POST", "/v1/machines/nas/confirm", `{}`},
+		{"POST", "/v1/agent-tokens/set", `{"name":"app","token":"fake"}`}, {"POST", "/v1/agent-tokens/remove", `{"name":"narrow"}`},
+	} {
+		for _, left := range [][]string{{"machines"}, {"agents"}} {
+			if strings.HasPrefix(c.path, "/v1/agent-tokens") && left[0] == "agents" {
+				continue // that right is all those need
+			}
+			e := newMachineEnv(t, false)
+			e.admin("POST", "/v1/agents", `{"name":"narrow","token":"narrow-token","permissions":[]}`, 200)
+			if err := e.srv.acl.UpdateAgent("worker", "old-token", admin("machines", "agents")); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := os.ReadFile(filepath.Join(e.dir, "machines.json"))
+			code, _ := e.doReader(c.method, c.path, "old-token", &hookBody{Reader: strings.NewReader(c.body), hook: func() {
+				if err := e.srv.acl.UpdateAgent("worker", "old-token", admin(left...)); err != nil {
+					t.Error(err)
+				}
+			}})
+			after, _ := os.ReadFile(filepath.Join(e.dir, "machines.json"))
+			if code != 403 || string(before) != string(after) || e.srv.acl.HasToken("app") || !e.srv.acl.HasToken("narrow") {
+				t.Errorf("%s %s with only %s left: %d", c.method, c.path, left[0], code)
+			}
+		}
+	}
+}
+
+// A-EN-2, A-EN-6: a code redeemed by somebody else first never activates
+// anything without the string on the real machine's screen, and the key in use
+// is untouched throughout.
+func TestStolenCode(t *testing.T) {
+	e := newMachineEnv(t, false)
+	add := e.admin("POST", "/v1/machines", `{"name":"nas","again":true}`, 201)
+	thief := machine.NewKey()
+	if a := e.send("POST", "/v1/machine/enroll", nil, enrolBody(add["code"].(string), thief)); a.code != 200 {
+		t.Fatalf("thief: %v", a)
+	}
+	mine := machine.NewKey()
+	if a := e.send("POST", "/v1/machine/enroll", nil, enrolBody(add["code"].(string), mine)); a.denial() != machine.CodeEnrolUsed {
+		t.Errorf("the real machine: %v", a)
+	}
+	e.admin("POST", "/v1/machines/nas/confirm", fmt.Sprintf(`{"enrolment_id":%q,"fingerprint":%q}`, add["enrolment_id"], machine.Fingerprint(crypto.HashToken(mine))), 403)
+	old := e.key
+	check := func(when string) {
+		t.Helper()
+		e.key = thief
+		if a := e.resolve("test/a"); a.code == 200 {
+			t.Errorf("%s: the thief's key was served", when)
+		}
+		e.key = old
+		if a := e.resolve("test/a"); a.refCode("test/a") != "" {
+			t.Errorf("%s: the old key: %v", when, a)
+		}
+	}
+	check("waiting")
+	e.clock = e.clock.Add(601 * time.Second)
+	check("after the deadline")
 }

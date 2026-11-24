@@ -2,10 +2,14 @@ package api
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +17,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/config"
+	"github.com/phoenixsec/phoenix/internal/crypto"
 )
 
 // T-NT-2, 4: making an identity without a token, and seeing which have one.
@@ -54,38 +59,42 @@ func TestRemoveAndSetTokenRoutes(t *testing.T) {
 	socket := func(when string) {
 		t.Helper()
 		if a := e.send("POST", "/v1/resolve", e.headers(`{"v":1,"socket":"worker","uid":1}`), refsBody("test/a")); a.code != 200 || a.refCode("test/a") != "" {
-			t.Errorf("%s: the socket: %d %s", when, a.code, a.body)
+			t.Errorf("%s: the socket: %v", when, a)
 		}
 	}
 	before, _ := e.srv.acl.GetAgent("worker")
 	sess := e.mint("old-token")
 
 	for _, c := range []struct {
-		tok, path, body string
-		code            int
+		name, tok, path, body string
+		code                  int
 	}{
-		{"admin-token", "remove", `{"name":"ghost"}`, 404},
-		{"admin-token", "remove", `{"name":"admin"}`, 400},
-		{"admin-token", "remove", `{"name":"worker","x":1}`, 400},
-		{"admin-token", "set", `{"name":"ghost","token":"fake"}`, 404},
-		{"admin-token", "set", `{"name":"worker","token":""}`, 400},
-		{"admin-token", "set", `{"name":"worker","token":"admin-token"}`, 409},
-		{"old-token", "remove", `{"name":"app"}`, 403},
-		{"old-token", "set", `{"name":"app","token":"fake"}`, 403},
-		{e.mint("admin-token"), "remove", `{"name":"worker"}`, 401},
+		{"unknown", "admin-token", "remove", `{"name":"ghost"}`, 404},
+		{"own", "admin-token", "remove", `{"name":"admin"}`, 400},
+		{"extra field", "admin-token", "remove", `{"name":"worker","x":1}`, 400},
+		{"unknown", "admin-token", "set", `{"name":"ghost","token":"fake"}`, 404},
+		{"empty", "admin-token", "set", `{"name":"worker","token":""}`, 400},
+		{"line break", "admin-token", "set", `{"name":"worker","token":"a\nb"}`, 400},
+		{"space", "admin-token", "set", `{"name":"worker","token":"a b"}`, 400},
+		{"not ascii", "admin-token", "set", `{"name":"worker","token":"a\u00e9"}`, 400},
+		{"session prefix", "admin-token", "set", `{"name":"worker","token":"phxs_x"}`, 400},
+		{"another's", "admin-token", "set", `{"name":"worker","token":"admin-token"}`, 409},
+		{"not an admin", "old-token", "remove", `{"name":"app"}`, 403},
+		{"not an admin", "old-token", "set", `{"name":"app","token":"fake"}`, 403},
+		{"session", e.mint("admin-token"), "remove", `{"name":"worker"}`, 401},
 	} {
-		if code, body := e.do("POST", "/v1/agent-tokens/"+c.path, c.tok, c.body); code != c.code {
-			t.Errorf("%s %s: %d %s, want %d", c.path, c.body, code, body, c.code)
+		if code, _ := e.do("POST", "/v1/agent-tokens/"+c.path, c.tok, c.body); code != c.code {
+			t.Errorf("%s, %s: %d, want %d", c.path, c.name, code, c.code)
 		}
 	}
 	e.wantAlive("after refused calls", sess)
 	n := e.auditCount()
 	if m := e.admin("POST", "/v1/agent-tokens/remove", `{"name":"app"}`, 200); m["removed"] != false || e.auditCount() != n {
-		t.Errorf("removing from one without: %v", m)
+		t.Errorf("removing from one without: removed %v", m["removed"])
 	}
 
 	if m := e.admin("POST", "/v1/agent-tokens/remove", `{"name":"worker"}`, 200); m["removed"] != true || m["note"] != nil {
-		t.Errorf("remove: %v", m)
+		t.Errorf("remove: removed %v, note %v", m["removed"], m["note"])
 	}
 	after, _ := e.srv.acl.GetAgent("worker")
 	if after.TokenHash != "" || after.CredentialID != "" {
@@ -94,7 +103,7 @@ func TestRemoveAndSetTokenRoutes(t *testing.T) {
 	bare := *before
 	bare.TokenHash, bare.CredentialID = "", ""
 	if !reflect.DeepEqual(&bare, after) {
-		t.Errorf("%+v became %+v", before, after)
+		t.Error("something besides the token changed")
 	}
 	e.wantDead("after remove", sess)
 	e.wantEnded("admin", "token_removed")
@@ -148,16 +157,11 @@ func TestTokenRoutesFailedSave(t *testing.T) {
 	for _, c := range [][2]string{{"set", `{"name":"worker","token":"new-token"}`}, {"remove", `{"name":"worker"}`}} {
 		e := newMachineEnv(t, false)
 		e.srv.grants = nil // its file is in the same folder
-		if err := os.Chmod(e.dir, 0500); err != nil {
-			t.Fatal(err)
-		}
+		writable := lockDir(t, e.dir)
 		code, body := e.do("POST", "/v1/agent-tokens/"+c[0], "admin-token", c[1])
-		os.Chmod(e.dir, 0700)
-		if code == 200 {
-			t.Skip("running as a user the mode does not stop")
-		}
+		writable()
 		if code != 500 || !strings.Contains(body, "after a restart") {
-			t.Errorf("%s: %d %s", c[0], code, body)
+			t.Errorf("%s: %d", c[0], code)
 		}
 		for _, tok := range []string{"old-token", "new-token"} {
 			if code, _ := e.do("GET", "/v1/whoami", tok, ""); code != 401 {
@@ -188,13 +192,13 @@ func TestRunningRequestAfterTokenRemoved(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newCredEnv(t)
 			hook := &hookBody{Reader: strings.NewReader(refsBody("test/a")), hook: func() {
-				if code, body := change(e); code != 200 {
-					t.Errorf("%d %s", code, body)
+				if code, _ := change(e); code != 200 {
+					t.Errorf("the change: %d", code)
 				}
 			}}
 			code, body := e.doReader("POST", "/v1/resolve", "old-token", hook)
 			if code != 401 || strings.Contains(body, "synthetic-value") {
-				t.Errorf("%d %s, want 401", code, body)
+				t.Errorf("%d, want 401 and no value", code)
 			}
 			if b, _ := os.ReadFile(filepath.Join(e.dir, "audit.log")); !strings.Contains(string(b), `"reason":"token_replaced"`) {
 				t.Error("no token_replaced line")
@@ -217,6 +221,9 @@ func TestRemoveTokenEndsGrantsAndLogins(t *testing.T) {
 	if e.windowOpen(t, "build-1", login) {
 		t.Error("the login is still open")
 	}
+	if b, _ := os.ReadFile(e.srv.auditPath); !regexp.MustCompile(`"action":"grant.revoked"[^\n]*"grant_id":"` + login).Match(b) {
+		t.Error("no line about the revoked grant")
+	}
 	if g, _ := e.store.GetGrant(login); g.RevokedAt.IsZero() || g.RevokedBy != "admin" {
 		t.Errorf("grant %+v", g)
 	}
@@ -233,19 +240,18 @@ func TestRemoveTokenEndsGrantsAndLogins(t *testing.T) {
 func TestRemoveTokenNeedsSavedRevoke(t *testing.T) {
 	e := newGrantEnv(t)
 	e.approve(t, e.request(t, vectorTok, "infra/other"), "")
-	if err := os.Chmod(e.dir, 0500); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chmod(e.dir, 0700)
+	writable := lockDir(t, e.dir)
 	w := e.do("POST", "/v1/agent-tokens/remove", adminTok, `{"name":"vector"}`)
-	if w.Code == 200 {
-		t.Skip("running as a user the mode does not stop")
-	}
 	expect(t, w, http.StatusInternalServerError, CodeRevokeNotDurable)
 	if !e.srv.acl.HasToken("vector") {
 		t.Error("the token is gone although its grants may come back")
 	}
-	os.Chmod(e.dir, 0700)
+	// An identity without a token is answered without touching that store.
+	if err := e.srv.acl.AddTokenlessAgent("bare", nil, acl.LabelChange{}); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, e.do("POST", "/v1/agent-tokens/remove", adminTok, `{"name":"bare"}`), http.StatusOK, "")
+	writable()
 	expect(t, e.do("POST", "/v1/agent-tokens/remove", adminTok, `{"name":"vector"}`), http.StatusOK, "")
 	if e.srv.acl.HasToken("vector") {
 		t.Error("the retry did not remove it")
@@ -267,9 +273,80 @@ func TestRemoveTokenLeavesAlways(t *testing.T) {
 	}
 	m := e.admin("POST", "/v1/agent-tokens/remove", `{"name":"worker"}`, 200)
 	if !reflect.DeepEqual(m["always"], []any{"other/b"}) || m["note"] == nil {
-		t.Errorf("answer %v", m)
+		t.Errorf("always %v, note %v", m["always"], m["note"])
 	}
 	if a := e.send("POST", "/v1/resolve", e.headers(`{"v":1,"socket":"worker","uid":1}`), refsBody("other/b")); a.refCode("other/b") != "" {
-		t.Errorf("the socket: %s", a.body)
+		t.Errorf("the socket: %v", a)
+	}
+}
+
+// lockDir makes a folder unwritable, and skips the test where that stops
+// nobody (root). The returned function undoes it.
+func lockDir(t *testing.T, dir string) func() {
+	t.Helper()
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	undo := func() { os.Chmod(dir, 0700) }
+	t.Cleanup(undo)
+	if f, err := os.CreateTemp(dir, "probe"); err == nil {
+		f.Close()
+		t.Skip("running as a user the mode does not stop")
+	}
+	return undo
+}
+
+// T-NT-3d: a token taken away while the secret is being read is not handed the
+// value, by any way of reading, sealed or not.
+func TestTokenRemovedWhileReading(t *testing.T) {
+	kp, _ := crypto.GenerateSealKeyPair()
+	sealKey := crypto.EncodeSealKey(&kp.PublicKey)
+	for how, change := range map[string]string{"remove": `{"name":"worker"}`, "set": `{"name":"worker","token":"new-token"}`} {
+		for _, read := range []struct {
+			method, path, body string
+			sealed             bool
+		}{
+			{"GET", "/v1/secrets/test/a", "", false}, {"GET", "/v1/secrets/test/a", "", true},
+			{"POST", "/v1/resolve", refsBody("test/a"), false}, {"POST", "/v1/resolve", refsBody("test/a"), true},
+			{"POST", "/v1/resolve?dry_run=true", refsBody("test/a"), false}, {"POST", "/v1/resolve-approved", refsBody("test/a"), false},
+			{"GET", "/v1/metadata/test/a", "", false},
+		} {
+			t.Run(fmt.Sprintf("%s %s %s sealed=%v", how, read.method, read.path, read.sealed), func(t *testing.T) {
+				e := newCredEnv(t)
+				if err := e.srv.acl.SetAgentSealKey("worker", sealKey); err != nil {
+					t.Fatal(err)
+				}
+				anyAgent := func(acl.Agent) error { return nil }
+				if err := errors.Join(e.srv.acl.StageAlways("worker", acl.AlwaysOrigin{RequestID: "req_x", By: "someone"}, []string{"test/a"}, anyAgent),
+					e.srv.acl.FinishAlways("worker", "req_x", anyAgent)); err != nil {
+					t.Fatal(err)
+				}
+				ran := false
+				real := e.srv.backend
+				e.srv.backend = &pausedBackend{real, func() {
+					if ran {
+						return
+					}
+					ran = true
+					if code, _ := e.do("POST", "/v1/agent-tokens/"+how, "admin-token", change); code != 200 {
+						t.Errorf("the change: %d", code)
+					}
+				}}
+				r := httptest.NewRequest(read.method, read.path, strings.NewReader(read.body))
+				r.RemoteAddr = "127.0.0.1:1"
+				r.Header.Set("Authorization", "Bearer old-token")
+				if read.sealed {
+					r.Header.Set("X-Phoenix-Seal-Key", sealKey)
+				}
+				w := httptest.NewRecorder()
+				e.srv.ServeHTTP(w, r)
+				if !ran || w.Code != 401 || strings.Contains(w.Body.String(), "synthetic-value") || strings.Contains(w.Body.String(), "sealed_value") {
+					t.Errorf("ran %v, %d, want 401 and nothing delivered", ran, w.Code)
+				}
+				if b, _ := os.ReadFile(filepath.Join(e.dir, "audit.log")); !strings.Contains(string(b), `"reason":"token_replaced"`) {
+					t.Error("no token_replaced line")
+				}
+			})
+		}
 	}
 }

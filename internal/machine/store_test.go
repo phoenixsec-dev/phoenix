@@ -1,11 +1,14 @@
 package machine
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -95,7 +98,7 @@ func (e *env) active(name string) string {
 
 func (e *env) confirm(name string, en Enrolled, wantCode string) {
 	e.Helper()
-	_, err := e.s.Confirm(name, en.EnrolmentID, en.Fingerprint, false, "admin")
+	_, _, err := e.s.Confirm(name, en.EnrolmentID, en.Fingerprint, false, "admin")
 	e.want(err, wantCode)
 }
 
@@ -123,6 +126,14 @@ func (e *env) get(name string) *Machine {
 	return nil
 }
 
+// id is the machine's id, or "" if there is none.
+func (e *env) id(name string) string {
+	if m, ok := e.s.Get(name); ok {
+		return m.ID
+	}
+	return ""
+}
+
 func (e *env) state(m, key string, want KeyState) {
 	e.Helper()
 	if _, got := e.s.Authenticate(m, key); got != want {
@@ -138,12 +149,12 @@ func TestEnrolAndConfirm(t *testing.T) {
 	if m.Status() != "pending_code" || len(a.Code) != 16 || !m.Pending.CodeExpires.Equal(e.now.Add(600*time.Second)) || len(m.AllowedAddresses) != 0 || !m.AddressLock {
 		t.Errorf("after add: %+v %+v", m, m.Pending)
 	}
-	if b, _ := os.ReadFile(e.path); strings.Contains(string(b), a.Code) {
-		t.Error("the code is in the file")
+	if b, _ := os.ReadFile(e.path); strings.Contains(string(b), a.Code) || m.Pending.CodeHash != crypto.HashToken(a.Code) {
+		t.Error("not only the code's hash is kept")
 	}
 	key, en := e.enrol(a.Code)
 	m = e.get("nas")
-	if p := m.Pending; m.Status() != "awaiting_confirm" || p.KeyHash != crypto.HashToken(key) || p.EnrolAddress != addr || !p.ConfirmBy.Equal(e.now.Add(600*time.Second)) || en.EnrolmentID != a.EnrolmentID {
+	if p := m.Pending; m.Status() != "awaiting_confirm" || p.KeyHash != crypto.HashToken(key) || p.EnrolAddress != addr || p.Fingerprint != shortSHA(key) || en.Fingerprint != p.Fingerprint || !p.ConfirmBy.Equal(e.now.Add(600*time.Second)) || en.EnrolmentID != a.EnrolmentID {
 		t.Errorf("after enrol: %+v", m.Pending)
 	}
 	e.state(a.ID, key, KeyPending)
@@ -169,10 +180,16 @@ func TestEnrolAndConfirm(t *testing.T) {
 	}
 }
 
+// shortSHA is the first 6 bytes of a key's SHA-256, worked out here.
+func shortSHA(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:6])
+}
+
 // T-MS-3b, 12: an address list set by hand is never replaced quietly.
 func TestAddressRuleAtConfirm(t *testing.T) {
 	accept := func(e *env, name string, en Enrolled) {
-		_, err := e.s.Confirm(name, en.EnrolmentID, en.Fingerprint, true, "admin")
+		_, _, err := e.s.Confirm(name, en.EnrolmentID, en.Fingerprint, true, "admin")
 		e.want(err, "")
 	}
 	for name, c := range map[string]struct {
@@ -280,7 +297,7 @@ func TestReplaceKey(t *testing.T) {
 	e := newEnv(t)
 	keyA := e.active("nas")
 	id := e.get("nas").ID
-	if _, err := e.s.Allow("nas", "app", "app", "serial"); err != nil {
+	if _, err := e.s.Allow("nas", e.id("nas"), "app", "app", "serial"); err != nil {
 		t.Fatal(err)
 	}
 	before := e.get("nas")
@@ -299,6 +316,7 @@ func TestReplaceKey(t *testing.T) {
 	keyC, _ := e.enrol(e.add("nas", true).Code)
 	code := e.add("nas", true).Code
 	e.state(id, keyC, KeyUnknown)
+	e.state(id, keyA, KeyActive)
 	keyD, enD := e.enrol(code)
 	e.confirm("nas", enD, "")
 	e.state(id, keyA, KeyUnknown)
@@ -314,13 +332,17 @@ func TestConfirmAnswers(t *testing.T) {
 	e := newEnv(t)
 	e.confirm("ghost", Enrolled{EnrolmentID: "00000000", Fingerprint: "000000000000"}, CodeMachineNotFound)
 	_, en := e.enrol(e.add("nas", false).Code)
+	waiting := e.get("nas")
 	e.confirm("nas", Enrolled{EnrolmentID: en.EnrolmentID, Fingerprint: "000000000000"}, CodeFingerprintMismatch)
 	e.confirm("nas", Enrolled{EnrolmentID: "00000000", Fingerprint: en.Fingerprint}, CodeEnrolNotPending)
-	if e.get("nas").Status() != "awaiting_confirm" {
+	if !reflect.DeepEqual(waiting, e.get("nas")) {
 		t.Error("a refused confirm changed something")
 	}
 	e.confirm("nas", en, "")
-	e.confirm("nas", en, "") // a retry
+	before := e.get("nas")
+	if changed, _, err := e.s.Confirm("nas", en.EnrolmentID, en.Fingerprint, false, "other"); changed || err != nil || !reflect.DeepEqual(before, e.get("nas")) {
+		t.Errorf("a retry: changed %v, %v", changed, err)
+	}
 	e.confirm("nas", Enrolled{EnrolmentID: "00000000", Fingerprint: en.Fingerprint}, CodeEnrolNotPending)
 	a := e.add("nas", true)
 	e.confirm("nas", Enrolled{EnrolmentID: a.EnrolmentID, Fingerprint: en.Fingerprint}, CodeEnrolNotPending)
@@ -359,9 +381,20 @@ func TestAddAndRemove(t *testing.T) {
 	if e.get("nas") == nil {
 		t.Error("a stale remove hit the new machine")
 	}
-	for range 1000 {
-		if a := e.add("nas", true); a.ID == old {
+	_, err = e.s.Allow("nas", old, "app", "app", "serial")
+	e.want(err, CodeMachineIDMismatch)
+	if len(e.get("nas").Sockets) != 0 {
+		t.Error("a late allow hit the new machine")
+	}
+	seen := map[string]bool{old: true}
+	for i := range 1000 {
+		a := e.add(fmt.Sprintf("m%d", i), false)
+		if seen[a.ID] {
 			t.Fatal("an id was handed out twice")
+		}
+		seen[a.ID] = true
+		if i%50 == 49 { // keep the file small
+			e.now = e.now.Add(time.Hour)
 		}
 	}
 }
@@ -373,7 +406,7 @@ func TestFailedSaves(t *testing.T) {
 	e.active("nas")
 	before, file := e.get("nas"), readFile(t, e.path)
 	e.ops.Rename = func(string, string) error { return syscall.ENOSPC }
-	_, err := e.s.Allow("nas", "app", "app", "serial")
+	_, err := e.s.Allow("nas", e.id("nas"), "app", "app", "serial")
 	e.want(err, CodeSaveFailed)
 	_, err = e.s.Add("box", false)
 	e.want(err, CodeSaveFailed)
@@ -381,7 +414,7 @@ func TestFailedSaves(t *testing.T) {
 		t.Error("a failed save changed something")
 	}
 	e.ops.Rename = nil
-	warned, err := e.s.Allow("nas", "app", "app", "serial")
+	warned, err := e.s.Allow("nas", e.id("nas"), "app", "app", "serial")
 	if e.want(err, ""); warned {
 		t.Error("a clean save warned")
 	}
@@ -394,6 +427,19 @@ func TestFailedSaves(t *testing.T) {
 	}
 	if !strings.Contains(readFile(t, e.path), a.ID) || e.get("box") == nil {
 		t.Error("the new record is not both in memory and in the file")
+	}
+	// An enrolment and a confirm, and each asked for again, still say so.
+	for range 2 {
+		key := crypto.HashToken("fake")
+		if en, err := e.s.Enroll(a.Code, key, "box", addr); err != nil || !en.Warned {
+			t.Errorf("enrol: warned %v, %v", en.Warned, err)
+		}
+	}
+	en := e.get("box").Pending
+	for i := range 2 {
+		if changed, warned, err := e.s.Confirm("box", en.EnrolmentID, en.Fingerprint, false, "admin"); err != nil || !warned || changed != (i == 0) {
+			t.Errorf("confirm %d: changed %v, warned %v, %v", i, changed, warned, err)
+		}
 	}
 	e.ops.SyncDir = nil
 	e.add("box", true)
@@ -437,11 +483,28 @@ func TestBadFilesRefused(t *testing.T) {
 		"newer field":   strings.Replace(good, `"hostname"`, `"future": 1, "hostname"`, 1),
 		"wrong id":      strings.Replace(good, `"id": "mch_`, `"id": "mch_0`, 1),
 		"not an object": `[]`,
+		"no lock":       strings.Replace(good, `"address_lock": true,`, ``, 1),
+		"null lock":     strings.Replace(good, `"address_lock": true`, `"address_lock": null`, 1),
+		"no addresses":  strings.Replace(good, `"addresses_set_by_admin": false,`, ``, 1),
+		"no key":        regexp.MustCompile(`(?s)"active": \{.*?\},`).ReplaceAllString(good, ``),
+		"bad key":       regexp.MustCompile(`"key_hash": "[^"]*"`).ReplaceAllString(good, `"key_hash": "x"`),
+		"bad enrolment": regexp.MustCompile(`"enrolment_id": "[^"]*"`).ReplaceAllString(good, `"enrolment_id": ""`),
 	} {
+		if data == good {
+			t.Fatalf("%s: nothing was broken", name)
+		}
 		os.WriteFile(e.path, []byte(data), 0600)
 		if _, err := Open(Options{Path: e.path}); err == nil || !strings.Contains(err.Error(), e.path) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	// A FIFO must not be waited on.
+	os.Remove(e.path)
+	if err := syscall.Mkfifo(e.path, 0600); err != nil {
+		t.Skip(err)
+	}
+	if _, err := Open(Options{Path: e.path}); err == nil {
+		t.Error("a FIFO was opened")
 	}
 }
 
@@ -467,20 +530,22 @@ func TestForms(t *testing.T) {
 		t.Error("key forms")
 	}
 	e := newEnv(t)
-	if e.get("x") != nil {
-		t.Fatal()
-	}
-	for _, in := range []string{"k7qd-3m9x-p2jt-88va", "K7QD 3M9X P2JT 88VA", "K7QD3M9XP2JT88VA"} {
-		if got, ok := NormalizeCode(in); !ok || got != "K7QD3M9XP2JT88VA" {
-			t.Errorf("%q: %q %v", in, got, ok)
+	// Every way of typing one code redeems it; nothing else does.
+	code := e.add("box", false).Code
+	typed := []string{FormatCode(code), strings.ToLower(FormatCode(code)), strings.ReplaceAll(FormatCode(code), "-", " "),
+		strings.NewReplacer("0", "O", "1", "L").Replace(code), strings.NewReplacer("0", "o", "1", "i").Replace(code)}
+	hash := crypto.HashToken("fake")
+	for i, in := range typed {
+		if _, err := e.s.Enroll(in, hash, "box", addr); err != nil {
+			t.Errorf("way %d of typing the code was refused", i)
 		}
 	}
 	if got, _ := NormalizeCode("OLI0-0000-0000-0000"); got != "0110000000000000" {
-		t.Errorf("look-alikes: %q", got)
+		t.Error("look-alike letters")
 	}
-	for _, in := range []string{"", "K7QD", "U7QD-3M9X-P2JT-88VA", "K7QD-3M9X-P2JT-88VAA"} {
+	for i, in := range []string{"", code[:4], "U" + code[1:], code + "A"} {
 		if _, ok := NormalizeCode(in); ok {
-			t.Errorf("%q accepted", in)
+			t.Errorf("bad code %d accepted", i)
 		}
 	}
 	for _, in := range []string{addr, "::ffff:" + addr} {
@@ -499,60 +564,50 @@ func TestForms(t *testing.T) {
 }
 
 // T-MS-20: under load, only a key that was redeemed for a code still standing
-// ever becomes active.
+// ever becomes active. Run for both a race detector and the recorded order.
 func TestConcurrentTransitions(t *testing.T) {
 	e := newEnv(t)
-	var mu sync.Mutex
-	var seq []string
+	var seq []string // the observer runs under the store's lock
 	e.seen = func(kind, _, hash string) {
 		if kind != "lookup" {
-			mu.Lock()
 			seq = append(seq, kind+" "+hash)
-			mu.Unlock()
 		}
 	}
 	e.add("nas", false)
-	codes := make(chan string, 1000)
-	ens := make(chan Enrolled, 1000)
 	var wg sync.WaitGroup
 	for g := range 50 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for range 5 {
+			for range 6 {
 				switch g % 5 {
-				case 0:
-					if a, err := e.s.Add("nas", true); err == nil {
-						codes <- a.Code
+				case 0, 1: // whole rounds; others often replace the code under them
+					a, err := e.s.Add("nas", true)
+					if err != nil {
+						a, err = e.s.Add("nas", false)
 					}
-				case 1:
-					select {
-					case c := <-codes:
-						if en, err := e.s.Enroll(c, crypto.HashToken(NewKey()), "nas", addr); err == nil {
-							ens <- en
-						}
-					default:
+					if err != nil {
+						continue
+					}
+					if en, err := e.s.Enroll(a.Code, crypto.HashToken(NewKey()), "nas", addr); err == nil {
+						_, _, _ = e.s.Confirm("nas", en.EnrolmentID, en.Fingerprint, false, "admin")
 					}
 				case 2:
-					select {
-					case en := <-ens:
-						_, _ = e.s.Confirm("nas", en.EnrolmentID, en.Fingerprint, false, "admin")
-					default:
-					}
+					_, _ = e.s.Allow("nas", e.id("nas"), "app", "app", "serial")
+					_, _ = e.s.Disallow("nas", "app")
 				case 3:
-					_, _ = e.s.Allow("nas", "app", "app", "serial")
-					e.s.Authenticate("mch_000000000000", NewKey())
+					e.s.Authenticate(e.id("nas"), NewKey())
+					e.s.List()
 				case 4:
-					if m := e.get("nas"); m != nil && g == 4 {
-						_, _ = e.s.Remove("nas", m.ID)
-						_, _ = e.s.Add("nas", false)
+					if g == 4 {
+						_, _ = e.s.Remove("nas", e.id("nas"))
 					}
 				}
 			}
 		}()
 	}
 	wg.Wait()
-	redeemed := ""
+	redeemed, activated := "", 0
 	for _, ev := range seq {
 		kind, hash, _ := strings.Cut(ev, " ")
 		switch kind {
@@ -561,9 +616,13 @@ func TestConcurrentTransitions(t *testing.T) {
 		case "enroll":
 			redeemed = hash
 		case "activate":
+			activated++
 			if hash == "" || hash != redeemed {
-				t.Fatalf("activated a key that was not the standing one: %v", seq)
+				t.Fatal("activated a key that was not the standing one")
 			}
 		}
+	}
+	if activated == 0 {
+		t.Error("nothing was activated, so this proved nothing")
 	}
 }

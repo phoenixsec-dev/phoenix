@@ -1075,6 +1075,10 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 		s.writeDataDenial(w, r, info, "read_value", path, ip, reason)
 		return
 	}
+	// Reading can take a while; the token may have been taken away meanwhile.
+	if s.writeLoginEnded(w, r, info) {
+		return
+	}
 	s.auditAllowedAccess(r, info, "read_value", path, ip, sealKey != nil, dec.Grant)
 	w.Header().Set("Cache-Control", "no-store")
 	if env != nil {
@@ -1846,6 +1850,11 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 				code, msg := resolveDenial(reasons[i])
 				denyStep(d.ref, code, msg, s.denialNextStep(info, code, d.path, "read_value"))
 			}
+		}
+		// Reading can take a while; the token may have been taken away meanwhile.
+		// A session is checked per reference above: what it was already allowed stays.
+		if !info.UsedSession && s.writeLoginEnded(w, r, info) {
+			return
 		}
 		for _, d := range deliveries {
 			if errors[d.ref] != "" || (req.AllOrNothing && len(errors) > 0) {

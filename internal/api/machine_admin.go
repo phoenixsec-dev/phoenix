@@ -63,7 +63,41 @@ func writeMachineError(w http.ResponseWriter, err error) {
 	if status == 0 {
 		status = http.StatusInternalServerError
 	}
-	writeAccessError(w, me.Code, me.Msg, status)
+	writeMachineCode(w, me.Code, me.Msg, status)
+}
+
+// writeMachineCode answers one refusal of a machine route.
+func writeMachineCode(w http.ResponseWriter, code, detail string, status int) {
+	errMsg := "request_failed"
+	if status == http.StatusForbidden {
+		errMsg = "access_denied"
+	}
+	jsonDenied(w, errMsg, code, detail, machineRemedy[code], status)
+}
+
+// machineRemedy is what an admin can do about a machine code.
+var machineRemedy = map[string]string{
+	machine.CodeInvalid:             "correct the request and send it again",
+	machine.CodeEnrolInvalid:        "get a new code: phoenix machine add <name> --again",
+	machine.CodeEnrolUsed:           "get a new code: phoenix machine add <name> --again; if nobody here used this one, somebody else did",
+	machine.CodeFingerprintMismatch: "read the confirmation string on the machine's own screen; if it differs, do not confirm",
+	machine.CodeEnrolNotPending:     "run phoenix-local enroll again with a fresh code, and confirm the string it shows",
+	machine.CodeEnrolAddressNew:     "if the new address is right, confirm with --new-address",
+	machine.CodeMachineExists:       "use --again to give it a new key, or another name",
+	machine.CodeMachineIDMismatch:   "check phoenix machine list",
+	machine.CodeMachineNotFound:     "check phoenix machine list",
+	machine.CodeSocketNotFound:      "check phoenix machine list",
+	machine.CodeSaveFailed:          "fix the server's disk, then run it again",
+	CodeMachineTLSRequired:          "use the server's https address",
+	CodeOperationNotAvailable:       "use phoenix exec, or a token",
+	CodeMachineRateLimited:          "wait, then try again",
+	CodeMachineUnknown:              "enrol this machine again, or check phoenix machine list",
+	CodeMachineNotConfirmed:         "an admin runs phoenix machine confirm",
+	CodeMachineAddress:              "an admin runs phoenix machine addresses",
+	CodeCallerFactsInvalid:          "update phoenix-local",
+	CodeNotRecognized:               "an admin runs phoenix machine allow",
+	CodeIdentityChanged:             "an admin runs phoenix machine allow again",
+	CodeIdentityNotFound:            "check phoenix agent list",
 }
 
 // handleMachineEnroll: POST /v1/machine/enroll. A machine redeems a one-time
@@ -71,11 +105,11 @@ func writeMachineError(w http.ResponseWriter, err error) {
 func (s *Server) handleMachineEnroll(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.TLS == nil {
-		jsonDenied(w, "request_failed", CodeMachineTLSRequired, "enrolment is only accepted over HTTPS", "use the server's https address", http.StatusBadRequest)
+		writeMachineCode(w, CodeMachineTLSRequired, "enrolment is only accepted over HTTPS", http.StatusBadRequest)
 		return
 	}
 	if len(r.Header.Values("Authorization")) > 0 {
-		writeAccessError(w, machine.CodeInvalid, "enrolment takes no Authorization header", http.StatusBadRequest)
+		writeMachineCode(w, machine.CodeInvalid, "enrolment takes no Authorization header", http.StatusBadRequest)
 		return
 	}
 	ip := clientIP(r)
@@ -89,7 +123,7 @@ func (s *Server) handleMachineEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	if decodeStrict(http.MaxBytesReader(w, r.Body, 4<<10), &body) != nil || body.Code == nil || body.KeyHash == nil || body.Hostname == nil ||
 		!machine.ValidKeyHash(*body.KeyHash) || !machine.ValidHostname(*body.Hostname) {
-		writeAccessError(w, machine.CodeInvalid, "send exactly code, key_hash and hostname", http.StatusBadRequest)
+		writeMachineCode(w, machine.CodeInvalid, "send exactly code, key_hash and hostname", http.StatusBadRequest)
 		return
 	}
 	if !s.machinesOn(w) {
@@ -110,7 +144,7 @@ func (s *Server) handleMachineEnroll(w http.ResponseWriter, r *http.Request) {
 			"machine": en.ID, "enrolment": en.EnrolmentID, "fingerprint": en.Fingerprint, "hostname": *body.Hostname,
 		}}))
 	}
-	jsonOK(w, map[string]string{"id": en.ID, "name": en.Name, "enrolment_id": en.EnrolmentID, "status": "awaiting_confirm"})
+	machineOK(w, http.StatusOK, map[string]any{"id": en.ID, "name": en.Name, "enrolment_id": en.EnrolmentID, "status": "awaiting_confirm"}, en.Warned)
 }
 
 // machinesOn answers 501 when the server has no machine store.
@@ -132,16 +166,21 @@ func (s *Server) machineAdmin(w http.ResponseWriter, r *http.Request) *authInfo 
 		handleAuthError(w, err)
 		return nil
 	}
-	for _, path := range []string{"machines", "agents"} {
-		if s.authorize(info, path, acl.ActionAdmin) != nil {
-			jsonError(w, "access denied: admin on machines and on agents required", http.StatusForbidden)
-			return nil
-		}
-	}
-	if !s.machinesOn(w) {
+	if !s.machineRights(w, info) || !s.machinesOn(w) {
 		return nil
 	}
 	return info
+}
+
+// machineRights answers 403 unless the caller has both rights.
+func (s *Server) machineRights(w http.ResponseWriter, info *authInfo) bool {
+	for _, path := range []string{"machines", "agents"} {
+		if s.authorize(info, path, acl.ActionAdmin) != nil {
+			jsonError(w, "access denied: admin on machines and on agents required", http.StatusForbidden)
+			return false
+		}
+	}
+	return true
 }
 
 // auditMachine writes the line of one successful machine change.
@@ -164,13 +203,13 @@ func machineOK(w http.ResponseWriter, status int, resp map[string]any, warned bo
 }
 
 // machineBody decodes an admin route's JSON body strictly, then checks that
-// the login still stands: a slow body can outlast it.
+// the login and its rights still stand: a slow body can outlast both.
 func (s *Server) machineBody(w http.ResponseWriter, r *http.Request, info *authInfo, v any) bool {
 	if err := decodeStrict(http.MaxBytesReader(w, r.Body, 64<<10), v); err != nil {
-		writeAccessError(w, machine.CodeInvalid, "invalid request body", http.StatusBadRequest)
+		writeMachineCode(w, machine.CodeInvalid, "invalid request body", http.StatusBadRequest)
 		return false
 	}
-	return !s.writeLoginEnded(w, r, info)
+	return !s.writeLoginEnded(w, r, info) && s.machineRights(w, info)
 }
 
 // handleMachineAdd: POST /v1/machines. The code is in this answer and nowhere
@@ -268,7 +307,7 @@ func (s *Server) handleMachineConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	warned, err := s.machines.Confirm(name, body.EnrolmentID, body.Fingerprint, body.AcceptAddress, actor)
+	changed, warned, err := s.machines.Confirm(name, body.EnrolmentID, body.Fingerprint, body.AcceptAddress, actor)
 	if err != nil {
 		writeMachineError(w, err)
 		return
@@ -277,7 +316,9 @@ func (s *Server) handleMachineConfirm(w http.ResponseWriter, r *http.Request) {
 	if body.AcceptAddress {
 		md["accept_address"] = "true"
 	}
-	s.auditMachine(r, actor, "machine.confirm", name, md)
+	if changed {
+		s.auditMachine(r, actor, "machine.confirm", name, md)
+	}
 	machineOK(w, http.StatusOK, map[string]any{"name": name, "status": "active"}, warned)
 }
 
@@ -291,7 +332,7 @@ func (s *Server) handleMachineRemove(w http.ResponseWriter, r *http.Request) {
 	actor := info.Agent
 	name, id := r.PathValue("name"), r.URL.Query().Get("id")
 	if !machine.ValidID(id) {
-		writeAccessError(w, machine.CodeInvalid, "the machine's id is required: ?id=mch_...", http.StatusBadRequest)
+		writeMachineCode(w, machine.CodeInvalid, "the machine's id is required: ?id=mch_...", http.StatusBadRequest)
 		return
 	}
 	warned, err := s.machines.Remove(name, id)
@@ -327,7 +368,11 @@ func (s *Server) handleMachineAddresses(w http.ResponseWriter, r *http.Request) 
 		md["addresses"] = joinSorted(m.AllowedAddresses)
 	}
 	s.auditMachine(r, actor, "machine.addresses", m.Name, md)
-	machineOK(w, http.StatusOK, s.machineView(machine.Listed{Machine: m}), warned)
+	view := machine.Listed{Machine: m}
+	if now, ok := s.machines.Get(m.Name); ok && now.ID == m.ID {
+		view.LastSeen = now.LastSeen
+	}
+	machineOK(w, http.StatusOK, s.machineView(view), warned)
 }
 
 // handleMachineAllow: PUT /v1/machines/{name}/sockets/{socket}. The mapping is
@@ -346,24 +391,25 @@ func (s *Server) handleMachineAllow(w http.ResponseWriter, r *http.Request) {
 	}
 	name, socket := r.PathValue("name"), r.PathValue("socket")
 	if !machine.ValidSocket(socket) {
-		writeAccessError(w, machine.CodeInvalid, "a socket name is 1 to 48 of a-z, 0-9, dot, underscore and dash, starting with a letter or digit", http.StatusBadRequest)
+		writeMachineCode(w, machine.CodeInvalid, "a socket name is 1 to 48 of a-z, 0-9, dot, underscore and dash, starting with a letter or digit", http.StatusBadRequest)
 		return
 	}
-	if !s.machines.Exists(name) {
-		writeAccessError(w, machine.CodeMachineNotFound, "there is no such machine", http.StatusNotFound)
+	m, ok := s.machines.Get(name)
+	if !ok {
+		writeMachineCode(w, machine.CodeMachineNotFound, "there is no such machine", http.StatusNotFound)
 		return
 	}
 	serial, err := s.acl.EnsureSerial(body.Identity)
 	if errors.Is(err, acl.ErrAgentNotFound) {
-		writeAccessError(w, CodeIdentityNotFound, "there is no such identity", http.StatusNotFound)
+		writeMachineCode(w, CodeIdentityNotFound, "there is no such identity", http.StatusNotFound)
 		return
 	}
 	if err != nil {
 		log.Printf("machines: saving the serial of %q: %v", body.Identity, err)
-		writeAccessError(w, machine.CodeSaveFailed, "the identity could not be saved; nothing was allowed", http.StatusInternalServerError)
+		writeMachineCode(w, machine.CodeSaveFailed, "the identity could not be saved; nothing was allowed", http.StatusInternalServerError)
 		return
 	}
-	warned, err := s.machines.Allow(name, socket, body.Identity, serial)
+	warned, err := s.machines.Allow(name, m.ID, socket, body.Identity, serial)
 	if err != nil {
 		writeMachineError(w, err)
 		return

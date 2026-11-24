@@ -118,10 +118,13 @@ Approval-side validation codes returned to approvers (for example
 ### Machines and their sockets
 
 Answers to a machine's key, to enrolment, and to the admin who manages
-machines. All of them say `ask_user`. Refusals of a machine key also carry the
+machines. All of them say `ask_user`, except `NOT_FOUND` (`none`) for a socket
+that is not there. Refusals of a machine key also carry the
 header `X-Phoenix-Denial-Origin: machine-gate`, and from the key check on a
 `ref` that leads to the audit line (action `machine.auth`). A caller on a
-socket never sees these: the local service answers it in its own words.
+socket never sees those: the local service answers it in its own words. It does
+see what the resolve and whoami handlers themselves answer, `IDENTITY_CHANGED`
+among it, when the identity was swapped after the gate let the request in.
 
 | Code | HTTP | When |
 |---|---|---|
