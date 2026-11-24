@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -67,6 +68,39 @@ func TestCmdExportFailsOnSecretGetNon200(t *testing.T) {
 			t.Fatalf("error = %v, want HTTP 403", err)
 		}
 	})
+}
+
+// A name that a .env line cannot hold would come back as another name, or as a
+// comment. Export says so before it reads a value; -f json still works.
+func TestCmdExportRefusesNamesEnvCannotHold(t *testing.T) {
+	t.Setenv("PHOENIX_SEAL_KEY", "")
+	for path, refused := range map[string]bool{
+		"app/a=b": true, "app/#old": true, "app/two words": true, "app/a\nb": true, "app/a\tb": true, "app/sub/a=b": true,
+		"app/key": false, "app/key#old": false, "app/server.crt": false, "app/2fa": false, "a=b/key": false,
+	} {
+		reads := 0
+		withMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/") {
+				json.NewEncoder(w).Encode(map[string]any{"paths": []string{"app/first", path}})
+				return
+			}
+			reads++
+			w.Write([]byte(`{"value":"fake"}`))
+		}, func() {
+			var err error
+			out := captureStdout(t, func() { err = cmdExport([]string{"app/"}) })
+			if (err != nil) != refused {
+				t.Errorf("%q: err = %v, want refused %v", path, err, refused)
+			}
+			if refused && (out != "" || reads > 0 || !strings.Contains(err.Error(), "-f json")) {
+				t.Errorf("%q: %d bytes printed, %d values read, err = %v", path, len(out), reads, err)
+			}
+			captureStdout(t, func() { err = cmdExport([]string{"app/", "-f", "json"}) })
+			if err != nil {
+				t.Errorf("%q as JSON: %v", path, err)
+			}
+		})
+	}
 }
 
 func TestCmdAuditUsesURLEncoding(t *testing.T) {

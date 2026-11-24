@@ -72,6 +72,9 @@ The same goes for every restart with the 1Password backend.
 - **Errors from the 1Password CLI no longer repeat what `op` printed,** which can
   hold a value and went into the server's log. They still say not found, no
   permission, timed out, or the exit code; run `op` yourself for the rest.
+- **`phoenix export` refuses names a `.env` file cannot hold** (`=`, a leading
+  `#`, spaces or line breaks), before it reads any value. They were read back as
+  another name, or as a comment. `-f json` takes them.
 - **The examples no longer need Go.** Without it they use the installed
   `phoenix` and `phoenix-server`.
 

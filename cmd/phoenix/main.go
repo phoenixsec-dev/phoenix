@@ -57,6 +57,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/crypto"
@@ -891,6 +892,13 @@ func cmdExport(args []string) error {
 		return fmt.Errorf("decoding list response: %w", err)
 	}
 
+	// Checked before any value is read, so a refusal costs nothing.
+	for _, path := range listResult.Paths {
+		if format == "env" && !fitsEnv(exportName(path)) {
+			return fmt.Errorf("a .env file cannot hold the name of %q: it would be read back as something else. Nothing was exported; use -f json, or export another folder", path)
+		}
+	}
+
 	for _, path := range listResult.Paths {
 		resp, err := apiRequestWithHeaders("GET", "/v1/secrets/"+escapeName(path), nil, sealHeaders(sealPrivKey))
 		if err != nil {
@@ -907,17 +915,7 @@ func cmdExport(args []string) error {
 			return fmt.Errorf("exporting %q: %w", path, err)
 		}
 
-		// Convert path to env var name: openclaw/api-key → API_KEY
-		parts := strings.SplitN(path, "/", 2)
-		var envName string
-		if len(parts) > 1 {
-			envName = parts[1]
-		} else {
-			envName = parts[0]
-		}
-		envName = strings.ToUpper(strings.ReplaceAll(envName, "-", "_"))
-		envName = strings.ToUpper(strings.ReplaceAll(envName, "/", "_"))
-
+		envName := exportName(path)
 		switch format {
 		case "env":
 			fmt.Printf("%s=%s\n", envName, value)
@@ -926,6 +924,23 @@ func cmdExport(args []string) error {
 		}
 	}
 	return nil
+}
+
+// exportName is the variable name a secret is exported under: openclaw/api-key
+// becomes API_KEY.
+func exportName(path string) string {
+	if _, rest, ok := strings.Cut(path, "/"); ok {
+		path = rest
+	}
+	return strings.ToUpper(strings.NewReplacer("-", "_", "/", "_").Replace(path))
+}
+
+// fitsEnv reports whether a .env line can start with name and be read back as
+// that name: "=" ends it, a leading "#" makes it a comment, and spaces or line
+// breaks break it up.
+func fitsEnv(name string) bool {
+	return name != "" && name[0] != '#' && !strings.Contains(name, "=") &&
+		!strings.ContainsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 
 // readSecretValue reads the value from a single-secret answer, opening it with

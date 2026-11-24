@@ -119,9 +119,10 @@ func TestCommandsActOnTheNameTyped(t *testing.T) {
 				if out, err := run(t, "", func() error { return cmdInfo([]string{name}) }); err != nil || !strings.Contains(out, "the odd one") {
 					t.Errorf("info: %q, %v", out, err)
 				}
-				out, err := run(t, "", func() error { return cmdExport([]string{"app/"}) })
+				// As JSON: .env cannot hold every one of these names.
+				out, err := run(t, "", func() error { return cmdExport([]string{"app/", "-f", "json"}) })
 				must("export", err)
-				if strings.Count(out, "=plain\n") != 1 || strings.Count(out, "=odd\n") != 1 {
+				if strings.Count(out, `: "plain"}`) != 1 || strings.Count(out, `: "odd"}`) != 1 {
 					t.Errorf("export read the wrong secret: %d lines", strings.Count(out, "\n"))
 				}
 				if out, err := run(t, "", func() error { return cmdResolve([]string{"phoenix://" + name}) }); err != nil || strings.TrimSpace(out) != "odd" {
