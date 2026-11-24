@@ -5,25 +5,31 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PHX_BIN="${PHX_BIN:-$ROOT_DIR/bin/phoenix}"
 PHX_SERVER_BIN="${PHX_SERVER_BIN:-$ROOT_DIR/bin/phoenix-server}"
 
-GO_BIN="${GO_BIN:-}"
-if [[ -z "$GO_BIN" ]]; then
-  if command -v go >/dev/null 2>&1; then
-    GO_BIN="$(command -v go)"
-  else
-    echo "error: go not found on PATH; add it, or set GO_BIN to the go executable" >&2
-    exit 1
-  fi
-fi
-
+# ensure_binaries uses the binaries in bin/ (or PHX_BIN and PHX_SERVER_BIN),
+# builds them if Go is there, and else uses an installed Phoenix.
 ensure_binaries() {
   if [[ -x "$PHX_BIN" && -x "$PHX_SERVER_BIN" ]]; then
     return
   fi
 
-  echo "Building phoenix binaries..."
-  mkdir -p "$ROOT_DIR/bin"
-  "$GO_BIN" build -o "$PHX_BIN" "$ROOT_DIR/cmd/phoenix"
-  "$GO_BIN" build -o "$PHX_SERVER_BIN" "$ROOT_DIR/cmd/phoenix-server"
+  local go_bin="${GO_BIN:-$(command -v go || true)}"
+  if [[ -n "$go_bin" ]]; then
+    echo "Building phoenix binaries..."
+    mkdir -p "$ROOT_DIR/bin"
+    "$go_bin" build -o "$PHX_BIN" "$ROOT_DIR/cmd/phoenix"
+    "$go_bin" build -o "$PHX_SERVER_BIN" "$ROOT_DIR/cmd/phoenix-server"
+    return
+  fi
+
+  if command -v phoenix >/dev/null && command -v phoenix-server >/dev/null; then
+    PHX_BIN="$(command -v phoenix)"
+    PHX_SERVER_BIN="$(command -v phoenix-server)"
+    echo "Using the installed $("$PHX_BIN" version)"
+    return
+  fi
+
+  echo "error: no Phoenix binaries. Install them (scripts/install.sh), or put Go on PATH to build them, or set PHX_BIN and PHX_SERVER_BIN" >&2
+  exit 1
 }
 
 pick_free_port() {

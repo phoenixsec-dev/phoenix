@@ -72,6 +72,8 @@ The same goes for every restart with the 1Password backend.
 - **Errors from the 1Password CLI no longer repeat what `op` printed,** which can
   hold a value and went into the server's log. They still say not found, no
   permission, timed out, or the exit code; run `op` yourself for the rest.
+- **The examples no longer need Go.** Without it they use the installed
+  `phoenix` and `phoenix-server`.
 
 ## v0.25.0 (2026-11-24)
 

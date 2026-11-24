@@ -4,14 +4,16 @@ These examples are end-to-end shell scripts you can run locally.
 
 ## Prerequisites
 
-- Go 1.25+
+- Either an installed Phoenix (`phoenix` and `phoenix-server` on `PATH`, see
+  `scripts/install.sh`) or Go 1.25+ to build it
 - `python3`
-- From repo root: `github.com/phoenixsec-dev/phoenix`
+- A checkout of `github.com/phoenixsec-dev/phoenix`
 
 Each script will:
-- build `bin/phoenix` + `bin/phoenix-server` if missing
+- build `bin/phoenix` + `bin/phoenix-server` if missing, or without Go use the
+  installed ones
 - initialize an isolated temp data dir
-- start a local TLS Phoenix server on a random localhost port
+- start a local Phoenix server on a random localhost port
 - clean up on exit
 
 ## Examples
