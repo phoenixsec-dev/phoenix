@@ -32,12 +32,20 @@ type AlwaysRule struct {
 	Unsaved bool
 }
 
-// StageAlways writes inactive rules for agent on exactly paths, marked with
-// origin, replacing any staged ones from the same request. check sees the
-// agent's record under the lock. On error nothing usable was left anywhere.
-func (a *ACL) StageAlways(agent string, origin AlwaysOrigin, paths []string, check func(Agent) error) error {
-	if origin.RequestID == "" || len(paths) == 0 {
-		return errors.New("always rule needs a request and at least one path")
+// StageAlways writes what an answer adds to agent, not yet usable: rules on
+// exactly paths and, when it has none, the seal key the request brought. Either
+// may be empty. They are marked with origin and replace whatever the same
+// request staged before. check sees the agent's record under the lock. On error
+// nothing usable was left anywhere; ErrSealKeyExists means the agent has another
+// key, which only an admin may replace.
+func (a *ACL) StageAlways(agent string, origin AlwaysOrigin, paths []string, sealKey string, check func(Agent) error) error {
+	if origin.RequestID == "" || (len(paths) == 0 && sealKey == "") {
+		return errors.New("staging needs a request and a path or a key")
+	}
+	if sealKey != "" {
+		if err := checkSealKey(sealKey); err != nil {
+			return err
+		}
 	}
 	for _, p := range paths {
 		// Rules are patterns. A path that could match anything else is refused
@@ -62,6 +70,9 @@ func (a *ACL) StageAlways(agent string, origin AlwaysOrigin, paths []string, che
 		o := origin
 		updated.Permissions = append(updated.Permissions, Permission{Path: p, Actions: []Action{}, Always: &o})
 	}
+	if err := updated.stageKey(origin, sealKey); err != nil {
+		return err
+	}
 	a.config.Agents[agent] = updated
 	if a.path == "" {
 		return nil
@@ -73,10 +84,12 @@ func (a *ACL) StageAlways(agent string, origin AlwaysOrigin, paths []string, che
 	return nil
 }
 
-// FinishAlways turns a request's staged rules into real ones. It counts in
-// memory at once. A failed save is returned only to be logged: the file still
-// has the staged rules, and the next start finishes them the same way.
-func (a *ACL) FinishAlways(agent, requestID string, check func(Agent) error) error {
+// FinishAlways switches on what a request staged: its rules when the answer was
+// "always" (rules), and the key when it is the one the request brought. It
+// counts in memory at once. Anything else the request staged is thrown away. A
+// failed save is returned only to be logged: the file still has what was
+// staged, and the next start finishes it the same way.
+func (a *ACL) FinishAlways(agent, requestID string, rules bool, sealKey string, check func(Agent) error) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	ag, ok := a.config.Agents[agent]
@@ -86,8 +99,13 @@ func (a *ACL) FinishAlways(agent, requestID string, check func(Agent) error) err
 	if err := check(ag); err != nil {
 		return err
 	}
-	staged, changed := stagedFor(requestID), false
+	staged, changed := stagedFor(requestID), ag.finishKey(requestID, sealKey)
 	ag.Permissions = slices.Clone(ag.Permissions)
+	if !rules {
+		var n int
+		ag.Permissions, n = dropRules(ag.Permissions, staged)
+		changed = changed || n > 0
+	}
 	for i, p := range ag.Permissions {
 		if staged(p) {
 			o := *p.Always
@@ -106,15 +124,18 @@ func (a *ACL) FinishAlways(agent, requestID string, check func(Agent) error) err
 	return a.saveLocked()
 }
 
-// DropStaged throws away a request's staged rules, whoever holds them.
+// DropStaged throws away a request's staged rules and key, whoever holds them.
 func (a *ACL) DropStaged(requestID string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	changed := false
 	for name, ag := range a.config.Agents {
 		kept, n := dropRules(ag.Permissions, stagedFor(requestID))
-		if n > 0 {
+		if key := ag.keyStagedBy(requestID); n > 0 || key {
 			ag.Permissions = kept
+			if key {
+				ag.StagedSealKey = nil
+			}
 			a.config.Agents[name] = ag
 			changed = true
 		}
@@ -125,12 +146,15 @@ func (a *ACL) DropStaged(requestID string) error {
 	return a.saveLocked()
 }
 
-// StagedRequests lists the requests that staged rules belong to.
+// StagedRequests lists the requests that staged rules and keys belong to.
 func (a *ACL) StagedRequests() []string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	var ids []string
 	for _, ag := range a.config.Agents {
+		if k := ag.StagedSealKey; k != nil && !slices.Contains(ids, k.RequestID) {
+			ids = append(ids, k.RequestID)
+		}
 		for _, p := range ag.Permissions {
 			if p.Always != nil && p.Always.Staged && !slices.Contains(ids, p.Always.RequestID) {
 				ids = append(ids, p.Always.RequestID)
