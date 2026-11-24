@@ -115,6 +115,36 @@ or grant, sealed requirement, attestation. A grant never waives attestation.
 Approval-side validation codes returned to approvers (for example
 `ROLE_CHANGED`) use `ask_user`.
 
+### Machines and their sockets
+
+Answers to a machine's key, to enrolment, and to the admin who manages
+machines. All of them say `ask_user`. Refusals of a machine key also carry the
+header `X-Phoenix-Denial-Origin: machine-gate`, and from the key check on a
+`ref` that leads to the audit line (action `machine.auth`). A caller on a
+socket never sees these: the local service answers it in its own words.
+
+| Code | HTTP | When |
+|---|---|---|
+| `MACHINE_TLS_REQUIRED` | 400 | A machine key or enrolment sent without HTTPS. Nothing was looked up |
+| `MACHINE_REQUEST_INVALID` | 400 | More than one credential, or a malformed body, name, address or code |
+| `CALLER_FACTS_INVALID` | 400 | What the local service said about the caller is malformed |
+| `MACHINE_UNKNOWN` | 401 | Wrong key, or the machine was removed or given a new key |
+| `MACHINE_NOT_CONFIRMED` | 403 | The key is enrolled but no admin confirmed it yet |
+| `MACHINE_ADDRESS` | 403 | The key is not accepted from this address (`phoenix machine addresses`) |
+| `NOT_RECOGNIZED` | 403 | The socket is not mapped to an identity on this machine |
+| `IDENTITY_CHANGED` | 403, or per ref in a resolve answer | The identity the socket was allowed as is gone or was re-made; run `phoenix machine allow` again |
+| `OPERATION_NOT_AVAILABLE` | 403 | Not one of the operations a machine may ask for |
+| `MACHINE_RATE_LIMITED` | 429 | Too many wrong machine keys or codes from this address. Separate from token logins |
+| `ENROL_CODE_INVALID` | 403 | Wrong or expired enrolment code |
+| `ENROL_CODE_USED` | 403 | The code was already redeemed with another key |
+| `ENROL_FINGERPRINT_MISMATCH` | 403 | The confirmation string is not the waiting enrolment's |
+| `ENROL_NOT_PENDING` | 409 | No enrolment with that confirmation string is waiting |
+| `ENROL_ADDRESS_NEW` | 409 | The machine enrolled from a new address; confirm with `--new-address` to accept it |
+| `MACHINE_EXISTS` | 409 | There is already a machine of that name |
+| `MACHINE_ID_MISMATCH` | 409 | The name now belongs to a different machine |
+| `MACHINE_NOT_FOUND`, `IDENTITY_NOT_FOUND` | 404 | No such machine, or no such identity |
+| `SAVE_FAILED` | 500 | The change could not be saved; nothing happened |
+
 ### Access requests and grants
 
 Returned by `/v1/access-requests*` and `/v1/grants*` (see

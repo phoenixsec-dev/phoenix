@@ -34,6 +34,9 @@ var neverGrantable = []string{"list", "delete", "admin", "write"}
 // answers 501 REQUESTS_DISABLED and no grant is ever consulted.
 func (s *Server) SetGrantStore(st *grant.Store) {
 	s.grants = st
+	if s.grantMatch == nil {
+		s.grantMatch = func(c grant.Caller, path, action string) grant.MatchResult { return s.grants.Match(c, path, action) }
+	}
 }
 
 // SetAccessRequests installs the current access_requests settings. Approval
@@ -120,7 +123,8 @@ type accessDecision struct {
 //  1. session caller: scope, action and the ACL; grants
 //     are never consulted, so a session with a caller-chosen seal key can
 //     never reach a grant.
-//  2. non-session caller the ACL allows: allowed.
+//  2. non-session caller the ACL allows: allowed. A machine caller stops
+//     here: grants are never consulted for it either.
 //  3. non-session, grants on, grantable action, store healthy, Match finds an
 //     active grant for this exact credential: allowed with Grant.
 //  4. otherwise denied; grant_expired / grant_used_up / grant_revoked when a
@@ -129,13 +133,13 @@ type accessDecision struct {
 // list, write and delete never reach step 3 (only read_value is grantable).
 func (s *Server) dataAccess(info *authInfo, path, sessionAction string, aclAction acl.Action, ip string) accessDecision {
 	reason := s.baseAccessReason(info, path, sessionAction, aclAction)
-	if reason == "" || info.UsedSession {
+	if reason == "" || info.UsedSession || info.UsedMachine {
 		return accessDecision{Reason: reason}
 	}
 	if !s.grantsOn() || !actionGrantable(s.accessSettings(), string(aclAction)) {
 		return accessDecision{Reason: reason}
 	}
-	m := s.grants.Match(s.grantCaller(info, ip), path, string(aclAction))
+	m := s.grantMatch(s.grantCaller(info, ip), path, string(aclAction))
 	if m.Grant != nil {
 		return accessDecision{Grant: m.Grant}
 	}
@@ -150,7 +154,7 @@ func (s *Server) dataAccess(info *authInfo, path, sessionAction string, aclActio
 // rest of the agent's access list does not count. phoenix exec uses it for
 // secrets its role may not read.
 func (s *Server) approvedAccess(info *authInfo, path, ip string) accessDecision {
-	if info.UsedSession {
+	if info.UsedSession || info.UsedMachine {
 		return accessDecision{Reason: "acl"}
 	}
 	if s.acl.HasAlways(info.Agent, path) {
@@ -1051,6 +1055,10 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 		handleAuthError(w, err)
 		return
 	}
+	if info.UsedMachine {
+		s.machineWhoami(w, r, info)
+		return
+	}
 	cfg := s.accessSettings()
 	enabled := s.grantsOn()
 	grantable := []string{}
@@ -1088,20 +1096,10 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp["auth_method"] = s.bootstrapMethod(info)
-	rules := []map[string]any{}
+	resp["acl"] = []map[string]any{}
 	if a, err := s.acl.GetAgent(info.Agent); err == nil {
-		for _, p := range a.Permissions {
-			if p.Always != nil && p.Always.Staged {
-				continue // not a permission yet
-			}
-			rule := map[string]any{"path": p.Path, "actions": p.Actions}
-			if p.Always != nil {
-				rule["always"] = true
-			}
-			rules = append(rules, rule)
-		}
+		resp["acl"] = aclRules(a)
 	}
-	resp["acl"] = rules
 	grants := []map[string]any{}
 	pending := []map[string]any{}
 	if s.grants != nil {
@@ -1120,6 +1118,22 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 	resp["grants"] = grants
 	resp["pending_requests"] = pending
 	jsonOK(w, resp)
+}
+
+// aclRules lists an agent's own rules for whoami.
+func aclRules(a *acl.Agent) []map[string]any {
+	rules := []map[string]any{}
+	for _, p := range a.Permissions {
+		if p.Always != nil && p.Always.Staged {
+			continue // not a permission yet
+		}
+		rule := map[string]any{"path": p.Path, "actions": p.Actions}
+		if p.Always != nil {
+			rule["always"] = true
+		}
+		rules = append(rules, rule)
+	}
+	return rules
 }
 
 // --- agent delete and status -------------------------------------------------

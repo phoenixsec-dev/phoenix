@@ -1,0 +1,159 @@
+package api
+
+import (
+	"errors"
+	"log"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/phoenixsec/phoenix/internal/acl"
+	"github.com/phoenixsec/phoenix/internal/audit"
+	"github.com/phoenixsec/phoenix/internal/fsutil"
+	"github.com/phoenixsec/phoenix/internal/grant"
+)
+
+// Taking an identity's token away and giving it one. The name is in the body,
+// not the address: identity names may contain a slash, and DELETE
+// /v1/agents/<name> takes the rest of the address as the name.
+
+// agentTokenRoutes registers them.
+func (s *Server) agentTokenRoutes() {
+	s.mux.HandleFunc("POST /v1/agent-tokens/remove", s.handleAgentTokenRemove)
+	s.mux.HandleFunc("POST /v1/agent-tokens/set", s.handleAgentTokenSet)
+}
+
+// agentTokenAuth authenticates both routes and decodes the body. It returns
+// who asked, or "" after answering.
+func (s *Server) agentTokenAuth(w http.ResponseWriter, r *http.Request, body any) string {
+	w.Header().Set("Cache-Control", "no-store")
+	actor, err := s.authenticate(r)
+	if err != nil {
+		handleAuthError(w, err)
+		return ""
+	}
+	if s.acl.Authorize(actor, "agents", acl.ActionAdmin) != nil {
+		jsonError(w, "access denied: admin required", http.StatusForbidden)
+		return ""
+	}
+	if err := decodeStrict(http.MaxBytesReader(w, r.Body, 64<<10), body); err != nil {
+		jsonError(w, "invalid request body", http.StatusBadRequest)
+		return ""
+	}
+	return actor
+}
+
+// alwaysStays is what taking a token away does not take away.
+const alwaysStays = "Access a human answered with Always stays on this identity, and a socket mapped to it can still use it"
+
+// handleAgentTokenRemove: POST /v1/agent-tokens/remove. The identity, its
+// permissions and its sockets stay. Its sessions and grants end.
+func (s *Server) handleAgentTokenRemove(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	actor := s.agentTokenAuth(w, r, &body)
+	if actor == "" {
+		return
+	}
+	target, ip := body.Name, clientIP(r)
+	if _, err := s.acl.GetAgent(target); err != nil {
+		jsonError(w, "agent not found", http.StatusNotFound)
+		return
+	}
+	if target == actor {
+		jsonError(w, "cannot remove your own token", http.StatusBadRequest)
+		return
+	}
+	had := false
+	remove := func() error {
+		return s.changeAgentCredential(r, actor, target, "token_removed", func() (err error) {
+			had, err = s.acl.RemoveToken(target)
+			return err
+		})
+	}
+	var err error
+	if s.grants != nil {
+		err = s.grants.EndTokenGrants(target, actor, ip, grantLabels(callerFor(r, actor)), remove)
+	} else {
+		err = remove()
+	}
+	var ge *grant.Error
+	switch {
+	case errors.Is(err, acl.ErrAgentNotFound):
+		jsonError(w, "agent not found", http.StatusNotFound)
+		return
+	case errors.As(err, &ge):
+		writeGrantError(w, err)
+		return
+	case err != nil:
+		s.tokenNotSaved(w, r, actor, "agent.token_removed", target, err)
+		return
+	}
+	if had {
+		s.auditLogAllowed(r, actor, "agent.token_removed", target, ip)
+	}
+	always := []string{}
+	for _, rule := range s.acl.ListAlways() {
+		if rule.Agent == target && !rule.Unsaved && !slices.Contains(always, rule.Path) {
+			always = append(always, rule.Path)
+		}
+	}
+	resp := map[string]any{"status": "ok", "agent": target, "removed": had, "always": always}
+	if len(always) > 0 {
+		resp["note"] = alwaysStays
+	}
+	jsonOK(w, resp)
+}
+
+// handleAgentTokenSet: POST /v1/agent-tokens/set gives an identity a token,
+// replacing any it has. Nothing else about it changes.
+func (s *Server) handleAgentTokenSet(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name  string `json:"name"`
+		Token string `json:"token"`
+	}
+	actor := s.agentTokenAuth(w, r, &body)
+	if actor == "" {
+		return
+	}
+	if body.Token == "" {
+		jsonError(w, "token is required", http.StatusBadRequest)
+		return
+	}
+	err := s.changeAgentCredential(r, actor, body.Name, "token_replaced", func() error {
+		return s.acl.SetToken(body.Name, body.Token)
+	})
+	switch {
+	case errors.Is(err, acl.ErrAgentNotFound):
+		jsonError(w, "agent not found", http.StatusNotFound)
+	case errors.Is(err, acl.ErrTokenInUse):
+		jsonError(w, "another identity already has that token", http.StatusConflict)
+	case err != nil:
+		s.tokenNotSaved(w, r, actor, "agent.token_set", body.Name, err)
+	default:
+		s.auditLogAllowed(r, actor, "agent.token_set", body.Name, clientIP(r))
+		jsonOK(w, map[string]any{"status": "ok", "agent": body.Name})
+	}
+}
+
+// tokenNotSaved answers and audits a token change that was not saved for
+// certain. The old token is dead all the same.
+func (s *Server) tokenNotSaved(w http.ResponseWriter, r *http.Request, actor, action, target string, err error) {
+	log.Printf("error saving %s of %q: %v", action, target, err)
+	reason, msg := "not_saved", "the old token no longer works, but that was not saved: after a restart the last saved token may work again. A new token was not set. Fix the disk and run this again"
+	if errors.Is(err, fsutil.ErrDirSyncFailed) {
+		reason, msg = "saved_not_synced", "the change is in use and in the file, but the disk could not confirm it: after a power cut the old token may work again. Fix the disk and run this again"
+	}
+	s.logAudit(s.writeAudit(r, audit.Entry{
+		Agent: actor, Action: action, Path: target, Status: "allowed", IP: clientIP(r), Reason: reason,
+	}))
+	jsonError(w, msg, http.StatusInternalServerError)
+}
+
+// joinSorted lists values for an audit line.
+func joinSorted(v []string) string {
+	v = slices.Clone(v)
+	slices.Sort(v)
+	return strings.Join(v, ",")
+}

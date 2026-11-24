@@ -278,6 +278,8 @@ func TestForceWithSameTokenKeepsSessions(t *testing.T) {
 var publicRoutes = []string{
 	"GET /v1/health", "GET /v1/ssh/ca", "GET /v1/ssh/window/{host}/{grant}",
 	"/dashboard/", "GET /dashboard", "GET /{$}",
+	// Its credential is the one-time code in the body; any other is refused.
+	"POST /v1/machine/enroll",
 }
 
 var routeCall = regexp.MustCompile(`mux\.Handle(?:Func)?\(([^,]+),`)
@@ -358,6 +360,15 @@ func TestEveryEndpointChecksSessionCredential(t *testing.T) {
 		{"POST", "/v1/resolve-approved", `{"refs":["phoenix://test/a"]}`},
 		{"PATCH", "/v1/agents/worker/identity", `{}`},
 		{"PATCH", "/v1/metadata/test/a", `{}`},
+		{"POST", "/v1/agent-tokens/remove", `{}`},
+		{"POST", "/v1/agent-tokens/set", `{}`},
+		{"POST", "/v1/machines", `{}`},
+		{"GET", "/v1/machines", ""},
+		{"DELETE", "/v1/machines/nas", ""},
+		{"POST", "/v1/machines/nas/confirm", `{}`},
+		{"PUT", "/v1/machines/nas/addresses", `{}`},
+		{"PUT", "/v1/machines/nas/sockets/app", `{}`},
+		{"DELETE", "/v1/machines/nas/sockets/app", ""},
 	}
 	wantRowPerRoute(t, endpoints)
 	changes := map[string]func(e *credEnv) error{

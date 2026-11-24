@@ -27,6 +27,9 @@ type callerKey struct{}
 type requestCaller struct {
 	agent  string
 	caller audit.Caller
+	// machine, socket and uid of a request a local service passed on, for the
+	// metadata of every audit line (callerAuditMetadata).
+	machine map[string]string
 }
 
 // withRequestCaller gives the request an empty requestCaller.

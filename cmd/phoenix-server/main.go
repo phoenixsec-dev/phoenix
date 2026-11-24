@@ -28,6 +28,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/dashboard"
 	"github.com/phoenixsec/phoenix/internal/grant"
+	"github.com/phoenixsec/phoenix/internal/machine"
 	"github.com/phoenixsec/phoenix/internal/op"
 	"github.com/phoenixsec/phoenix/internal/policy"
 	"github.com/phoenixsec/phoenix/internal/session"
@@ -300,6 +301,17 @@ func main() {
 	defer stopGrants()
 	go grantStore.Run(grantCtx, 30*time.Second)
 	logAccessRequests(cfg, a)
+	// Machines that run the local service. Always on: the file is only made
+	// when an admin adds the first machine.
+	if err := cfg.ValidateMachineStorePath(); err != nil {
+		log.Fatalf("opening machine store: %v", err)
+	}
+	machines, err := machine.Open(machine.Options{Path: cfg.MachineStorePath()})
+	if err != nil {
+		log.Fatalf("opening machine store: %v", err)
+	}
+	srv.SetMachineStore(machines)
+	go machines.Run(grantCtx, time.Minute)
 	if cfg.SSHCAEnabled() {
 		ca, created, err := sshca.LoadOrCreate(cfg.SSHCAKeyPath())
 		if err != nil {
@@ -396,6 +408,11 @@ func runCheckConfig(path string) error {
 		} else {
 			fmt.Printf("acl OK: %s (%d agents)\n", cfg.ACL.Path, len(a.ListAgents()))
 		}
+	}
+	if m, err := machine.Open(machine.Options{Path: cfg.MachineStorePath()}); err != nil {
+		errs = append(errs, err)
+	} else if list, _ := m.List(); len(list) > 0 {
+		fmt.Printf("machines OK: %s (%d machines)\n", cfg.MachineStorePath(), len(list))
 	}
 	if _, err := loadHTTPSListener(cfg.HTTPSListener); err != nil {
 		errs = append(errs, err)
