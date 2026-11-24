@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/phoenixsec/phoenix/internal/audit"
+	"github.com/phoenixsec/phoenix/internal/ca"
 	"github.com/phoenixsec/phoenix/internal/fsutil"
 )
 
@@ -85,12 +86,16 @@ func (c *Config) validateDataPaths() error {
 }
 
 // ValidateReissuePaths is the same check for --reissue-cert, which also writes
-// the server certificate, its key and the CA certificate.
+// the server certificate, its key (and the pair staged next to it) and the CA
+// certificate.
 func (c *Config) ValidateReissuePaths() error {
 	files := c.dataFiles()
 	for i, f := range files {
 		if strings.HasPrefix(f.field, "https_listener.") {
 			files[i].written = true
+		}
+		if f.field == "https_listener.key" {
+			files[i].besides = []string{ca.StagedSuffix}
 		}
 	}
 	return checkDataFiles(files)

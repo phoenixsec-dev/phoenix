@@ -4,10 +4,12 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"time"
 
+	"github.com/phoenixsec/phoenix/internal/ca"
 	"github.com/phoenixsec/phoenix/internal/config"
 )
 
@@ -39,9 +41,13 @@ func loadHTTPSListener(cfg config.HTTPSListenerConfig) (*httpsListener, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
-	cert, err := tls.LoadX509KeyPair(cfg.Cert, cfg.Key)
+	cert, recovered, err := ca.LoadServerPair(cfg.Cert, cfg.Key)
 	if err != nil {
 		return nil, fmt.Errorf("https_listener: loading certificate: %w", err)
+	}
+	if recovered {
+		log.Printf("WARNING: https_listener: a --reissue-cert was cut off, so %s and %s do not match; using the new pair it left in %s. Run --reissue-cert again",
+			cfg.Cert, cfg.Key, cfg.Key+ca.StagedSuffix)
 	}
 	return &httpsListener{addr: cfg.Listen, cert: cert}, nil
 }

@@ -274,7 +274,8 @@ Set `"enabled": true` and point clients at `https://<host>:9443` with
 `PHOENIX_CA_CERT` set to `ca.crt`. Keep `server.listen` on loopback for local
 tools and health checks. `ca_cert` and `ca_key` are only read by
 `phoenix-server --reissue-cert`, which signs a new server certificate with
-extra names (SANs).
+extra names (SANs). While it writes, `<key>.new` holds the new pair. If it is cut
+off, the server uses that one and logs a warning: run `--reissue-cert` again.
 
 If you bind `server.listen` to a non-loopback address, the server still
 starts but logs a prominent `INSECURE TRANSPORT` warning: bearer tokens and

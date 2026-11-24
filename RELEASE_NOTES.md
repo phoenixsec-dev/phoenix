@@ -51,6 +51,15 @@ another address got the first one back, so its yes was bound to the first
 address (`bind_source_ip`) and did not work where it was needed. Each address
 now has its own request, and the human sees both.
 
+### Fixed: an interrupted `--reissue-cert` stopped HTTPS
+
+The certificate and its key are two files, written one after the other, so that
+who may read them stays as it is. A crash or a full disk in between left a pair
+that did not match, and the server did not start with it. The new pair is now
+first saved in `<key>.new`, readable by the key's owner only, and removed at the
+end. After an interruption the server uses that and logs a warning; running
+`--reissue-cert` again repairs the files.
+
 ## v0.25.0 (2026-11-24)
 
 In short: find and use secrets from a phone, answer agents' requests on one live
