@@ -116,6 +116,9 @@ type ACL struct {
 	// replaced token must not come back after a power cut.
 	writeFile func(path string, data []byte, perm os.FileMode) error
 	unsaved   []AlwaysRule // taken back but not saved yet (always.go)
+
+	unsavedSerials bool            // a serial was given out since the last good save
+	unsavedTokens  map[string]bool // identities whose token change is not saved (machine.go)
 }
 
 // New creates a new ACL from a config file.
@@ -189,6 +192,7 @@ func (a *ACL) saveLocked() error {
 		return fmt.Errorf("writing ACL file: %w", err)
 	}
 	a.unsaved = nil
+	a.unsavedSerials, a.unsavedTokens = false, nil
 
 	return nil
 }
@@ -207,7 +211,7 @@ func (a *ACL) AuthenticateAgent(token string) (string, *Agent, error) {
 
 	hash := crypto.HashToken(token)
 	for name, agent := range a.config.Agents {
-		if agent.TokenHash == hash {
+		if agent.TokenHash != "" && agent.TokenHash == hash {
 			return name, &agent, nil
 		}
 	}
@@ -224,12 +228,16 @@ func (a *ACL) Authorize(agentName string, secretPath string, action Action) erro
 		return ErrAccessDenied
 	}
 
+	return agent.authorize(secretPath, action)
+}
+
+// authorize checks the agent's own rules.
+func (agent Agent) authorize(secretPath string, action Action) error {
 	for _, perm := range agent.Permissions {
 		if matchPath(perm.Path, secretPath) && hasAction(perm.Actions, action) {
 			return nil
 		}
 	}
-
 	return ErrAccessDenied
 }
 
@@ -260,6 +268,7 @@ func (a *ACL) AddAgentLabeled(name, token string, permissions []Permission, labe
 		Labels:       labels.applyTo(Labels{}),
 		Permissions:  permissions,
 	}
+	a.unsavedSerials = true
 
 	if a.path != "" {
 		return a.saveLocked()
