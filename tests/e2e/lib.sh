@@ -10,11 +10,13 @@ BIN_DIR="${E2E_BIN_DIR:-$HOME/.cache/phoenix-e2e/$(printf %s "$REPO_ROOT" | cksu
 GO_BIN="${GO_BIN:-$(command -v go 2>/dev/null || true)}"
 PHOENIX="$BIN_DIR/phoenix"
 PHOENIX_SERVER_BIN="$BIN_DIR/phoenix-server"
+PHOENIX_LOCAL="$BIN_DIR/phoenix-local"
 
 # Scenarios opt into auth inputs explicitly. Never inherit a developer's live
 # Phoenix role, token, certificate, seal key, or policy configuration.
 unset PHOENIX_TOKEN PHOENIX_ROLE PHOENIX_CLIENT_CERT PHOENIX_CLIENT_KEY
 unset PHOENIX_CA_CERT PHOENIX_SEAL_KEY PHOENIX_POLICY
+unset PHOENIX_AUTH PHOENIX_SOCKET PHOENIX_SOCKET_WAIT
 # Fixture servers are local; a developer's proxy must not see their traffic.
 # The proxy itself stays set: builds and scenario 12 may need it.
 # Each spelling keeps its own list (or the other's, if only that one is set).
@@ -54,7 +56,7 @@ build_current() {
   [[ -n "$GO_BIN" && -x "$GO_BIN" ]] || die "Go is not available; set GO_BIN to the Go executable"
   mkdir -p "$BIN_DIR"
   [[ -n "${E2E_BIN_DIR:-}" || -O "$BIN_DIR" ]] || die "$BIN_DIR belongs to another user; its binaries cannot be trusted"
-  if [[ -z "${E2E_BIN_DIR:-}" || ! -x "$PHOENIX" || ! -x "$PHOENIX_SERVER_BIN" || "${E2E_REBUILD:-0}" == 1 ]]; then
+  if [[ -z "${E2E_BIN_DIR:-}" || ! -x "$PHOENIX" || ! -x "$PHOENIX_SERVER_BIN" || ! -x "$PHOENIX_LOCAL" || "${E2E_REBUILD:-0}" == 1 ]]; then
     log "Building current Phoenix binaries into $BIN_DIR"
     (cd "$REPO_ROOT" && "$GO_BIN" build -o "$BIN_DIR/" ./cmd/...)
   fi
@@ -129,8 +131,92 @@ stop_server() {
   fi
 }
 
+# enable_https turns the HTTPS listener on. Call it before start_server; sets
+# HTTPS_URL and HTTPS_CA.
+enable_https() {
+  local port; port="$(free_port)"
+  config_patch "d['https_listener'].update(enabled=True, listen='127.0.0.1:$port')"
+  HTTPS_URL="https://127.0.0.1:$port"; HTTPS_CA="$RUN_DIR/ca.crt"
+  export HTTPS_URL HTTPS_CA
+}
+
+# A machine's local service, run as this login in the scenario's own folder.
+# Socket paths have little room: set TMPDIR=/tmp before init_scenario.
+local_flags() {
+  LOCAL_FLAGS=(--strict-paths=false --machine-file "$RUN_DIR/local/machine.json" --state-dir "$RUN_DIR/local/state")
+  mkdir -p "$RUN_DIR/local/state"
+  chmod 0700 "$RUN_DIR/local/state"
+}
+# start_keeper [flags]: an hour between polls, so a test says when it syncs.
+start_keeper() {
+  local_flags
+  "$PHOENIX_LOCAL" run "${LOCAL_FLAGS[@]}" --poll-interval 1h "$@" >>"$RUN_DIR/keeper.log" 2>&1 &
+  KEEPER_PID=$!
+  local i
+  for i in $(seq 1 50); do
+    [[ ! -d "$RUN_DIR/local/state/endpoints" ]] || return 0
+    kill -0 "$KEEPER_PID" 2>/dev/null || { tail -5 "$RUN_DIR/keeper.log" >&2; die "the local service exited"; }
+    sleep 0.1
+  done
+  die "the local service did not start"
+}
+stop_keeper() {
+  if [[ -n "${KEEPER_PID:-}" ]]; then
+    kill "$KEEPER_PID" >/dev/null 2>&1 || true
+    wait "$KEEPER_PID" >/dev/null 2>&1 || true
+    KEEPER_PID=""
+  fi
+}
+reload_keeper() { kill -HUP "$KEEPER_PID"; }
+# begin_enrol NAME CODE: starts the enrolment; sets ENROL_PID and ENROL_STRING.
+begin_enrol() {
+  local_flags
+  printf '%s' "$2" | "$PHOENIX_LOCAL" enroll --server "$HTTPS_URL" --ca "$HTTPS_CA" --code-stdin --no-reload "${LOCAL_FLAGS[@]}" >"$RUN_DIR/enroll.log" 2>&1 &
+  ENROL_PID=$!
+  local i
+  for i in $(seq 1 100); do
+    ENROL_STRING="$(sed -n 's/^Confirmation string: //p' "$RUN_DIR/enroll.log")"
+    [[ -z "$ENROL_STRING" ]] || return 0
+    kill -0 "$ENROL_PID" 2>/dev/null || { tail -5 "$RUN_DIR/enroll.log" >&2; die "enroll $1 ended early"; }
+    sleep 0.1
+  done
+  die "enroll $1 printed no confirmation string"
+}
+# machine_code NAME [--again]: prints a new one-time code.
+machine_code() { phoenix_admin machine add "$@" | sed -n 's/^code: *\([^ ]*\).*/\1/p'; }
+enrol_machine() {
+  local code; code="$(machine_code "$@")"
+  [[ -n "$code" ]] || die "no code for machine $1"
+  ENROL_CODES+=("$code")
+  begin_enrol "$1" "$code"
+  phoenix_admin machine confirm "$1" "$ENROL_STRING" >/dev/null
+  wait "$ENROL_PID" || { tail -5 "$RUN_DIR/enroll.log" >&2; die "enroll $1 failed"; }
+  reload_keeper
+}
+ENROL_CODES=()
+socket_path() { printf '%s' "$RUN_DIR/local/state/endpoints/$1/phoenix.sock"; }
+# sock_phoenix SOCKET ARGS: phoenix with that socket and nothing else.
+sock_phoenix() {
+  local socket="$1"; shift
+  (unset PHOENIX_TOKEN PHOENIX_ROLE PHOENIX_SERVER
+   PHOENIX_AUTH=socket PHOENIX_SOCKET="$(socket_path "$socket")" "$PHOENIX" "$@")
+}
+# wait_socket SOCKET: until the service itself answers on it, whatever it says.
+wait_socket() {
+  reload_keeper
+  local i rc
+  for i in $(seq 1 50); do
+    rc=0; PHOENIX_SOCKET_WAIT=0 sock_phoenix "$1" whoami >/dev/null 2>&1 || rc=$?
+    [[ $rc == 69 ]] || return 0
+    sleep 0.2
+  done
+  tail -5 "$RUN_DIR/keeper.log" >&2
+  die "nothing answers on socket $1"
+}
+
 cleanup_scenario() {
   local rc=$?
+  stop_keeper
   stop_server
   if [[ -n "${RUN_DIR:-}" && -d "$RUN_DIR" ]]; then
     find "$RUN_DIR" -depth -mindepth 1 -delete 2>/dev/null || true

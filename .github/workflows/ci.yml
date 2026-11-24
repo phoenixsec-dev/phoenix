@@ -87,7 +87,7 @@ jobs:
           go-version: "1.25"
 
       - name: End-to-end scenarios
-        run: ./tests/e2e/run-all.sh --skip 09,12 --no-skips
+        run: ./tests/e2e/run-all.sh --skip 09,12,26 --no-skips
 
   # Builds the release Docker image for both platforms without pushing, so
   # a broken Dockerfile shows up on the PR instead of at release time.

@@ -7,12 +7,12 @@ The canonical Phoenix e2e suite. It runs only throwaway state, localhost-bound s
 ```bash
 ./tests/e2e/run-all.sh --list
 ./tests/e2e/run-all.sh --scenarios 01,13,17
-./tests/e2e/run-all.sh --skip 09,12 --no-skips   # what CI runs on every pull request
+./tests/e2e/run-all.sh --skip 09,12,26 --no-skips   # what CI runs on every pull request
 ./tests/e2e/run-all.sh --format jsonl   # or: --format tap
 ```
 
 CI (`.github/workflows/ci.yml`, job `e2e`) runs every scenario except 09 and 12,
-which need an outside service. A new scenario file is picked up by itself.
+which need an outside service, and 26, which installs on the machine it runs on. A new scenario file is picked up by itself.
 `--no-skips` counts a skip as a failure.
 
 The core suite needs Bash, Go, curl, Python 3, and jq. Set `GO_BIN` for a non-PATH Go executable, or `E2E_BIN_DIR` to use prebuilt binaries.
@@ -58,5 +58,8 @@ Scenario 09 additionally needs Docker Compose and `psql`; it chooses a per-run p
 | 22 | Removed settings: config and policy with removed fields fail `phoenix-server --check-config` (exit 1, one line per field) and startup; clean files pass; removed API route answers 410; removed CLI command explains itself | implemented |
 | 23 | Previous release → current → previous → current on the same files: secrets, descriptions, policy, agents, deleted agent, seal key, active/revoked/pending grants, role session, dashboard login; the previous release on the new files must work with everything there, or refuse and change nothing | implemented |
 | 24 | Fresh install: `--init` (no config editing) ends with a dashboard login that approves an agent's request; the password is printed once and is not on disk; `--init --https` | implemented |
+| 25 | Local service with Docker: exec in a container, another socket out of reach, a child and a second container, `/proc` by user number, a restart of the service, a name used again, the Compose long and short forms, a folder made too early | implemented; needs Docker, exits 77 without; Compose part left out without it; `PHOENIX_E2E_IMAGE` (default `alpine:3.21`) |
+| 26 | Local service, the real install: root, systemd, real logins and folders | implemented; exits 77 unless root **and** `PHOENIX_E2E_ALLOW_ROOT=1`; only for a machine that can be thrown away, so not in CI |
+| 27 | Local service as one login in a temporary folder: enrol, allow, every client command, refused operations, sealing, audit, rights, moving off a token, a new key, service and server down, flooding, a swapped identity, a removed machine, nothing secret in a log | implemented |
 
 Scenario 18 verifies that a session signed by the old server's random key is rejected after the upgrade, that the preserved role configuration can mint a new session, that the new session survives a restart (no token in `role-sessions.json`), and that the CLI replaces a dead cached role session once on its own.

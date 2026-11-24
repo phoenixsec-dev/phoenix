@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# The per-machine local service, all as this login in a temporary folder: real
+# server with HTTPS, real phoenix-local, real phoenix. No root, no Docker.
+set -euo pipefail
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+scenario_start 27 local-service
+TMPDIR=/tmp
+init_scenario 27
+enable_https
+cat >"$RUN_DIR/policy.json" <<'JSON'
+{"attestation":{"sealed/*":{"require_sealed":true}}}
+JSON
+config_patch "d['access_requests']['approvers']=['e2e-approver']"
+start_server
+
+DUMMY=dummy-27a DUMMY2=dummy-27b
+for path in svc/app svc/wide svc/asked; do printf '%s' "$DUMMY" | phoenix_admin set "$path" -d synthetic --value-stdin >/dev/null; done
+for path in svc/other sealed/app; do printf '%s' "$DUMMY2" | phoenix_admin set "$path" -d synthetic --value-stdin >/dev/null; done
+stop_server
+config_patch "d['policy']={'path':'$RUN_DIR/policy.json'}"
+start_server
+
+# resolves SOCKET PATH [VALUE]: exec gets the right value, which is never shown.
+resolves() { sock_phoenix "$1" exec --env "X=phoenix://$2" -- env WANT="${3:-$DUMMY}" sh -c 'test "$X" = "$WANT"' 2>"$RUN_DIR/err"; }
+# refused SOCKET PATH TEXT: exec fails with that text.
+refused() {
+  if resolves "$1" "$2"; then die "$1 could read $2"; fi
+  assert_contains "$(cat "$RUN_DIR/err")" "$3"
+}
+# raw SOCKET METHOD TARGET [curl args]: sets HTTP_CODE; the answer is in resp.
+raw() {
+  local socket="$1" method="$2" target="$3"; shift 3
+  HTTP_CODE="$(curl -sS -o "$RUN_DIR/resp" -w '%{http_code}' --unix-socket "$(socket_path "$socket")" -X "$method" "$@" "http://phoenix-local$target")"
+}
+raw_code() { jq -r '.code // .error // ""' "$RUN_DIR/resp"; }
+REFS='{"refs":["phoenix://svc/app"]}'
+
+# --- Enrol, allow, use (T-E-1, T-E-2) ---
+start_keeper
+assert_contains "$("$PHOENIX_LOCAL" status "${LOCAL_FLAGS[@]}")" "enrolled:  no" "before enrolment"
+enrol_machine box
+phoenix_admin agent create app --no-token --acl 'svc/app:read_value' >/dev/null
+phoenix_admin agent create other --no-token --acl 'svc/other:read_value;sealed/*:read_value' >/dev/null
+phoenix_admin machine allow box --socket app --as app >/dev/null
+phoenix_admin machine allow box --socket other --as other >/dev/null
+wait_socket app; wait_socket other
+resolves app svc/app || die "exec over the socket"
+assert_secret "$(sock_phoenix app resolve phoenix://svc/app)" "$DUMMY" "resolve over the socket"
+printf 'a=phoenix://svc/app\n' >"$RUN_DIR/refs"
+sock_phoenix app verify "$RUN_DIR/refs" >/dev/null || die "verify over the socket"
+sock_phoenix app verify "$RUN_DIR/refs" --dry-run >/dev/null || die "verify --dry-run over the socket"
+assert_secret "$(printf '{"protocolVersion":1,"provider":"phoenix","ids":["svc/app"]}' | sock_phoenix app openclaw-exec-provider | jq -r '.values["svc/app"]')" "$DUMMY" "the OpenClaw exec provider"
+who="$(sock_phoenix app whoami)"
+assert_eq "$who" "$(printf 'auth:      local service\nmachine:   box\nsocket:    app\nidentity:  app\naccess:    svc/app  read_value')" "whoami"
+for cmd in "get svc/app" mcp-server; do
+  rc=0; out="$(sock_phoenix app $cmd 2>&1 </dev/null)" || rc=$?
+  assert_eq "$rc" 2 "phoenix $cmd over the socket"
+  assert_contains "$out" "is not available through the local Phoenix service yet"
+done
+ok "enrolled, allowed and used"
+
+# --- Nobody else's secrets, nothing keepable (A-ID-3, A-CR-1, A-SEAL-1) ---
+refused app svc/other ACL_DENIED
+audit_lines() { wc -l <"$RUN_DIR/audit.log"; }
+before="$(audit_lines)"
+while read -r method target; do
+  raw app "$method" "$target" -H 'Content-Type: application/json' --data '{}'
+  assert_eq "$HTTP_CODE $(raw_code)" "403 OPERATION_NOT_AVAILABLE" "$method $target"
+done <<'LIST'
+POST /v1/session/mint
+POST /v1/session/renew
+POST /v1/agents
+POST /v1/agent-tokens/remove
+POST /v1/agent-tokens/set
+PATCH /v1/agents/x/identity
+POST /v1/keypair
+POST /v1/ssh/sign
+POST /v1/access-requests
+GET /v1/secrets/a
+PUT /v1/secrets/a
+POST /v1/secrets/a
+DELETE /v1/secrets/a
+GET /v1/metadata/
+GET /v1/policy/check?path=a&check=allow_unseal
+POST /v1/machines
+POST /v1/machine/enroll
+GET /v1/machine/config
+LIST
+assert_eq "$(audit_lines)" "$before" "refused requests reached the server"
+madekey() { head -c 32 /dev/urandom | base64; }
+raw app POST /v1/resolve --data "$REFS" -H "X-Phoenix-Seal-Key: $(madekey)"
+assert_eq "$HTTP_CODE" 400 "a seal key without one registered"
+assert_contains "$(cat "$RUN_DIR/resp")" "agent has no registered seal key"
+refused other sealed/app SEALED_REQUIRED
+phoenix_admin keypair generate other -o "$RUN_DIR/other.key" >/dev/null 2>&1
+raw other POST /v1/resolve --data '{"refs":["phoenix://sealed/app"]}' -H "X-Phoenix-Seal-Key: $(madekey)"
+assert_eq "$HTTP_CODE" 400 "a seal key it just made"
+assert_contains "$(cat "$RUN_DIR/resp")" "seal key does not match registered key"
+PHOENIX_SEAL_KEY="$RUN_DIR/other.key" resolves other sealed/app "$DUMMY2" || die "sealed over the socket"
+ok "a socket reads its own identity's secrets and nothing else"
+
+# --- Whoever holds an open connection can use its one request (A-LIM-5) ---
+python3 - "$(socket_path app)" "$DUMMY" <<'PY' || die "a passed-on connection"
+import json, os, socket, sys
+mine, other = socket.socketpair()
+pid = os.fork()
+if pid == 0:
+    mine.close()
+    _, fds, _, _ = socket.recv_fds(other, 1, 1)
+    c = socket.socket(fileno=fds[0])
+    body = b'{"refs":["phoenix://svc/app"]}'
+    c.sendall(b'POST /v1/resolve HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n' % len(body) + body)
+    got = b''
+    while chunk := c.recv(65536):
+        got += chunk
+    ok = json.loads(got.split(b'\r\n\r\n', 1)[1])['values'] == {'phoenix://svc/app': sys.argv[2]}
+    os._exit(0 if ok else 1)
+c = socket.socket(socket.AF_UNIX)
+c.connect(sys.argv[1])
+socket.send_fds(mine, [b'x'], [c.fileno()])
+c.close()
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+PY
+
+# --- What the admin sees (T-E-5, T-E-6, T-E-9) ---
+phoenix_admin agent create reader -t synthetic-27-reader --acl 'svc/*:read_value' >/dev/null
+PHOENIX_TOKEN=synthetic-27-reader "$PHOENIX" get svc/app >/dev/null
+audit="$(api_admin GET '/v1/audit?limit=500')"
+line="$(jq -c '[.entries[] | select(.agent=="app" and .path=="svc/app" and .status=="allowed")][0] | [.host, .attested, .metadata.machine, .metadata.socket]' <<<"$audit")"
+assert_eq "$line" "[\"box\",true,\"$(jq -r .machine_id "$RUN_DIR/local/machine.json")\",\"app\"]" "audit line of a socket read"
+line="$(jq -c '[.entries[] | select(.agent=="reader" and .path=="svc/app")][0] | [.attested // false, .metadata.machine // null]' <<<"$audit")"
+assert_eq "$line" '[false,null]' "audit line of a token read"
+assert_contains "$(phoenix_admin audit -n 200)" box "phoenix audit"
+m="$(api_admin GET /v1/machines | jq -c '.machines[0] | [.name, .status, (.sockets[] | select(.name=="app") | .identity_ok), (.last_seen != null and .last_seen != "")]')"
+assert_eq "$m" '["box","active",true,true]' "machine list"
+phoenix_admin agent create half1 -t synthetic-27-half1 --acl 'machines:admin' >/dev/null
+phoenix_admin agent create half2 -t synthetic-27-half2 --acl 'agents:admin' >/dev/null
+for tok in synthetic-27-half1 synthetic-27-half2; do
+  for cmd in "add y" "add box --again" "list" "confirm box e7c1-90ab-4f2a-91c3-07be" "allow box --socket z --as app" "disallow box --socket app" "addresses box any" "remove box"; do
+    if PHOENIX_TOKEN=$tok "$PHOENIX" machine $cmd >"$RUN_DIR/out" 2>&1; then die "half an admin could: machine $cmd"; fi
+    assert_contains "$(cat "$RUN_DIR/out")" "HTTP 403" "machine $cmd: not refused for its rights"
+  done
+done
+ok "the audit log, the list and the rights"
+
+# --- Moving a consumer off its token (T-E-7, A-ST-6) ---
+phoenix_admin agent create svc -t synthetic-27-svc --acl 'svc/app:read_value' >/dev/null
+phoenix_admin agent create e2e-approver -t synthetic-27-approver --acl 'none/*:list' >/dev/null
+phoenix_admin machine allow box --socket svc --as svc >/dev/null
+wait_socket svc
+svc_token() { PHOENIX_TOKEN="$1" "$PHOENIX" get svc/app 2>&1; }
+assert_secret "$(svc_token synthetic-27-svc)" "$DUMMY" "token read before"
+phoenix_admin keypair generate svc -o "$RUN_DIR/svc.key" >/dev/null 2>&1
+request="$(api_token synthetic-27-svc POST /v1/access-requests '{"paths":["svc/asked"],"reason":"e2e","ttl":"30m"}' | jq -r .id)"
+grant="$(api_token synthetic-27-approver POST "/v1/access-requests/$request/approve" '{}' | jq -r .grant_id)"
+grants() { PHOENIX_TOKEN=synthetic-27-approver "$PHOENIX" grants "$@"; }
+assert_contains "$(grants)" "$grant"
+resolves svc svc/app || die "socket read before"
+phoenix_admin agent remove-token svc >/dev/null
+assert_contains "$(svc_token synthetic-27-svc || true)" "HTTP 401" "the removed token"
+resolves svc svc/app || die "socket read without a token"
+assert_contains "$(phoenix_admin agent list)" "svc  (no token)"
+assert_not_contains "$(grants)" "$grant" "the grant is still active"
+assert_contains "$(grants --all | grep "$grant")" revoked "the grant is not shown as revoked"
+printf '%s' synthetic-27-svc2 | phoenix_admin agent set-token svc --token-stdin >/dev/null
+assert_secret "$(svc_token synthetic-27-svc2)" "$DUMMY" "the new token"
+resolves svc svc/app || die "socket read with a token again"
+ok "a consumer moved off its token and back"
+
+# --- A new key (T-E-8) ---
+cp "$RUN_DIR/local/machine.json" "$RUN_DIR/old-machine.json"
+code="$(machine_code box --again)"; ENROL_CODES+=("$code")
+begin_enrol box "$code"
+resolves app svc/app || die "the old key before confirm"
+phoenix_admin machine confirm box "$ENROL_STRING" >/dev/null
+wait "$ENROL_PID" || die "enroll --again"
+wait_socket app
+resolves app svc/app || die "the new key"
+old="$RUN_DIR/old"; mkdir -p "$old/state"; chmod 0700 "$old/state"
+cp "$RUN_DIR/old-machine.json" "$old/machine.json"
+cp "$RUN_DIR/local/state/sockets.json" "$old/state/sockets.json"
+"$PHOENIX_LOCAL" run --strict-paths=false --machine-file "$old/machine.json" --state-dir "$old/state" >>"$RUN_DIR/keeper.log" 2>&1 &
+old_pid=$!
+for _ in $(seq 1 50); do [[ ! -S "$old/state/endpoints/app/phoenix.sock" ]] || break; sleep 0.1; done
+out="$(env -u PHOENIX_SERVER PHOENIX_AUTH=socket PHOENIX_SOCKET="$old/state/endpoints/app/phoenix.sock" "$PHOENIX" whoami 2>&1 || true)"
+kill "$old_pid"; wait "$old_pid" || true
+assert_contains "$out" "is not set up for this" "the old key"
+ok "a replaced key is dead"
+
+# --- Service and server down and up (T-E-3, T-E-4) ---
+stop_keeper
+rc=0; out="$(PHOENIX_SOCKET_WAIT=1 sock_phoenix app whoami 2>&1)" || rc=$?
+assert_eq "$rc" 69 "service stopped"
+assert_contains "$out" "Phoenix's local service isn't answering on this machine"
+(sleep 2; exec "$PHOENIX_LOCAL" run "${LOCAL_FLAGS[@]}" --poll-interval 1h >>"$RUN_DIR/keeper.log" 2>&1) &
+KEEPER_PID=$!
+PHOENIX_SOCKET_WAIT=20 sock_phoenix app whoami >/dev/null || die "waiting for the service"
+stop_server
+assert_contains "$(sock_phoenix app whoami 2>&1 || true)" "The Phoenix server can't be reached from this machine. Nothing was sent."
+start_server
+resolves app svc/app || die "after the server came back"
+ok "down and up again"
+
+# --- A refused socket cannot starve another (A-ST-4, A-DOS-1) ---
+phoenix_admin machine disallow box --socket svc >/dev/null # the service does not know yet
+refused svc svc/app "doesn't recognize this caller"
+python3 - "$(socket_path svc)" <<'PY' || die "200 refused requests"
+import socket, sys, time
+start = time.time()
+for i in range(200):
+    c = socket.socket(socket.AF_UNIX); c.connect(sys.argv[1])
+    c.sendall(b'GET /v1/whoami HTTP/1.1\r\nHost: x\r\n\r\n')
+    got = b''
+    while chunk := c.recv(65536): got += chunk
+    if b' 403 ' not in got.split(b'\r\n')[0] or b'NOT_RECOGNIZED' not in got: sys.exit(1)
+sys.exit(0 if time.time() - start < 5 else 1)
+PY
+start="$(date +%s%N)"
+resolves other svc/other "$DUMMY2" || die "the other socket"
+(( $(date +%s%N) - start < 2000000000 )) || die "the other socket was slow"
+if grep -q RATE_LIMITED "$RUN_DIR/keeper.log" "$RUN_DIR/audit.log"; then die "the machine was slowed down"; fi
+
+# --- Taken away (A-ST-1, A-ST-2) ---
+phoenix_admin agent delete app >/dev/null
+phoenix_admin agent create app --no-token --acl 'svc/*:read_value' >/dev/null
+refused app svc/wide "is not set up for this"
+api_admin GET '/v1/audit?limit=500' | jq -e '[.entries[] | select(.reason=="IDENTITY_CHANGED")] | length > 0' >/dev/null || die "IDENTITY_CHANGED is not in the audit log"
+phoenix_admin machine remove box >/dev/null
+refused other svc/other "is not set up for this"
+ok "a swapped identity and a removed machine are refused"
+
+# --- Nothing secret in any log (A-CR-5) ---
+key="$(jq -r .key "$RUN_DIR/local/machine.json")"; oldkey="$(jq -r .key "$RUN_DIR/old-machine.json")"
+for s in "$key" "$oldkey" "$DUMMY" "$DUMMY2" "${ENROL_CODES[@]}" "${ENROL_CODES[@]//-/}"; do
+  if grep -qF -- "$s" "$RUN_DIR/keeper.log" "$RUN_DIR/server.log" "$RUN_DIR/audit.log" "$RUN_DIR/enroll.log"; then die "a secret is in a log"; fi
+done
+ok "Scenario 27 PASS"

@@ -191,9 +191,11 @@ func TestGroupCheck(t *testing.T) {
 	}
 	// The system's own list, with an id that takes one login, as some do.
 	bin := t.TempDir()
-	os.WriteFile(filepath.Join(bin, "id"), []byte("#!/bin/sh\n[ \"$#\" = 3 ] && [ \"$1 $2\" = '-G --' ] || exit 1\n"+
-		"case \"$3\" in gone) exit 1 ;; phoenix-local) echo 990 ;; member) echo 1000 990 ;; *) echo 1000 ;; esac\n"), 0755)
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(bin, "id"), []byte("#!/bin/sh\n[ \"$#\" = 3 ] && [ \"$1 $2\" = '-G --' ] || exit 1\n"+
+		"case \"$3\" in gone) exit 1 ;; phoenix-local) echo 990 ;; member) echo 1000 990 ;; *) echo 1000 ;; esac\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
 	for passwd, says := range map[string]string{
 		goodPasswd: "",
 		goodPasswd + "member:x:1001:1001::/:/bin/sh\n": "the login member must not",
