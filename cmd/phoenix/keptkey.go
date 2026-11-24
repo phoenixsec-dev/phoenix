@@ -40,6 +40,11 @@ func keyDir() (string, error) {
 
 var plainKeyName = regexp.MustCompile(`^[a-z0-9_][a-z0-9._@-]{0,99}$`)
 
+// keptKeyEnd is how kept keys' file names end. keypair generate ends its own in
+// ".seal.key", so a kept key is never one of those, not even where file names
+// ignore case.
+const keptKeyEnd = "-seal.key"
+
 // keptKeyPath is the file agent's key is kept in. The name comes from the
 // server, so one that is not a plain lower-case file name is hashed: some file
 // systems take Agent and agent for the same file. "+" is in no plain name, so no
@@ -53,12 +58,12 @@ func keptKeyPath(agent string) (string, error) {
 		sum := sha256.Sum256([]byte(agent))
 		agent = "+" + hex.EncodeToString(sum[:])
 	}
-	return filepath.Join(dir, agent+".seal.key"), nil
+	return filepath.Join(dir, agent+keptKeyEnd), nil
 }
 
 // loadKeptKey reads a kept key. The file and its folder must be ours (or
 // root's), and the folder not writable by others: they could put their own key
-// there. The file itself is checked once it is open, so it cannot be swapped
+// there. The file's owner is checked on the open file, so it cannot be swapped
 // after the check.
 func loadKeptKey(path string) (*[32]byte, error) {
 	if err := checkKeyDir(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {
@@ -73,29 +78,8 @@ func loadKeptKey(path string) (*[32]byte, error) {
 		if !trustedOwner(fi) {
 			return fmt.Errorf("%s belongs to another account", path)
 		}
-		return checkSpelling(path, fi)
-	})
-}
-
-// checkSpelling refuses an open file that is not the one the folder lists under
-// exactly this name. Where file names ignore case, agent.seal.key also opens
-// Agent.seal.key, which an earlier keypair generate may have made for another
-// agent.
-func checkSpelling(path string, open os.FileInfo) error {
-	files, err := readDir(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	for _, f := range files {
-		if f.Name() != filepath.Base(path) {
-			continue
-		}
-		if fi, err := os.Stat(path); err != nil || !os.SameFile(fi, open) {
-			return fmt.Errorf("%s was replaced while it was read; try again", path)
-		}
 		return nil
-	}
-	return fmt.Errorf("%s is the key file of an agent spelled differently; move that file elsewhere and set PHOENIX_SEAL_KEY to it for its agent", path)
+	})
 }
 
 // checkKeyDir refuses a key folder that other accounts could put a key in.
@@ -136,7 +120,7 @@ func ensureKeptKey(path string) (*[32]byte, error) {
 
 // makeKeptKey writes a new key to path, or returns the one that got there first.
 func makeKeptKey(path string) (*[32]byte, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := makeKeyDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
 	// Before writing, so nothing is put in a folder that is refused anyway.
@@ -158,15 +142,36 @@ func makeKeptKey(path string) (*[32]byte, error) {
 var (
 	syncDir      = fsutil.SyncDir
 	trustedOwner = fsutil.TrustedOwner
-
-	cannotCreateIn = fsutil.CannotCreateIn
-	readDir        = os.ReadDir
 )
 
+// makeKeyDir makes dir and what is missing above it, but nothing in a folder
+// that cannot be opened: what is made there could not be synced (syncOwnDirs).
+func makeKeyDir(dir string) error {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	for up := dir; ; up = filepath.Dir(up) {
+		if _, err := os.Stat(up); errors.Is(err, os.ErrNotExist) && up != filepath.Dir(up) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if up == dir {
+			return nil
+		}
+		f, err := os.Open(up)
+		if err != nil {
+			return fmt.Errorf("make the folder %s yourself: %w", dir, err)
+		}
+		f.Close()
+		return os.MkdirAll(dir, 0o700)
+	}
+}
+
 // syncOwnDirs syncs dir and the folders above it up to the first that is not
-// this account's: a run like this one may have made any of them. That one is
-// left alone when it cannot be opened and this account may not make anything in
-// it, since then nothing in it was made here.
+// this account's: a run like this one may have made any of them. That one may be
+// impossible to open, and then nothing in it was made here (makeKeyDir).
 func syncOwnDirs(dir string) error {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -178,11 +183,7 @@ func syncOwnDirs(dir string) error {
 			return err
 		}
 		notOurs := !fsutil.Owned(fi)
-		err = syncDir(dir)
-		if notOurs && errors.Is(err, os.ErrPermission) && cannotCreateIn(dir) {
-			err = nil
-		}
-		if err != nil {
+		if err := syncDir(dir); err != nil && !(notOurs && errors.Is(err, os.ErrPermission)) {
 			return err
 		}
 		up := filepath.Dir(dir)
@@ -250,7 +251,7 @@ func keepsKeys() (bool, error) {
 		return false, nil
 	}
 	for _, f := range files {
-		if strings.HasSuffix(f.Name(), ".seal.key") {
+		if strings.HasSuffix(f.Name(), keptKeyEnd) {
 			return true, nil
 		}
 	}

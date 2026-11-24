@@ -1877,9 +1877,12 @@ func cmdKeypairGenerate(args []string) error {
 
 	// Determine output path
 	if output == "" {
-		if output, err = keptKeyPath(name); err != nil {
-			return err
+		home, _ := os.UserHomeDir()
+		dir := filepath.Join(home, ".config", "phoenix", "keys")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return fmt.Errorf("creating key directory: %w", err)
 		}
+		output = filepath.Join(dir, name+".seal.key")
 	}
 
 	// Ensure parent directory has correct permissions
@@ -1955,7 +1958,7 @@ func cmdKeypairGenerate(args []string) error {
 	fmt.Printf("  private key: %s\n", output)
 	fmt.Printf("  public key:  %s\n", pubEncoded)
 	fmt.Println()
-	fmt.Printf("Set PHOENIX_SEAL_KEY=%s where the agent runs\n", output)
+	fmt.Printf("Set PHOENIX_SEAL_KEY=%s to enable sealed mode\n", output)
 	return nil
 }
 

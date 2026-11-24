@@ -543,7 +543,6 @@ func TestCmdKeypairGenerateMissingName(t *testing.T) {
 }
 
 func TestCmdKeypairGenerateDefaultPath(t *testing.T) {
-	t.Setenv("PHOENIX_KEY_DIR", "")
 
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
