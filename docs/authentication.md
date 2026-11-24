@@ -91,7 +91,8 @@ change it saves.
 
 ## Sealed-response key pairs
 
-When `PHOENIX_SEAL_KEY` points to a local private key file, Phoenix clients can:
+When `PHOENIX_SEAL_KEY` points to a local private key file, or the agent's first
+request [brought a key](access-requests.md#the-agents-key), Phoenix clients can:
 - send the matching seal public key to the server
 - receive sealed secret payloads instead of plaintext
 - decrypt locally
@@ -137,6 +138,7 @@ configuration. For temporary human-approved access to more paths, see
 | `HTTPS_PROXY`, `NO_PROXY` | Standard proxy settings for an `https://` server; used with and without `PHOENIX_CA_CERT`. If the proxy's own address is `https://`, its CA must be in the `PHOENIX_CA_CERT` file too; whoever holds that CA can then also pose as the Phoenix server, so only add one you trust that far. Once the `PHOENIX_CA_CERT` file is loaded, a plain `http://` server is reached directly |
 | `PHOENIX_ALLOW_PLAINTEXT` | Hosts (comma-separated) to skip the plaintext `http://` warning for; see [LAN deployment](lan-deployment.md#plaintext-on-a-single-host-opt-out) |
 | `PHOENIX_SEAL_KEY` | Seal private key file path |
+| `PHOENIX_KEY_DIR` | Where the key made by the agent's first request is kept (default `~/.config/phoenix/keys`); see [The agent's key](access-requests.md#the-agents-key) |
 | `PHOENIX_ROLE` | Role name for auto-mint session identity |
 | `PHOENIX_POLICY` | Policy file path for local `phoenix policy` commands |
 | `PHOENIX_OP_TOKEN_ENV` | Import-only env var name holding 1Password token |

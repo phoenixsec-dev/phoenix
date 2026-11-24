@@ -293,7 +293,9 @@ The key pair is made on this machine. Only the public key is sent to the
 server (`POST /v1/keypair`); the private key is written with mode 0600 and
 never leaves the client. `--force` replaces a key already registered.
 
-Set `PHOENIX_SEAL_KEY` to the private key path to enable sealed mode.
+Set `PHOENIX_SEAL_KEY` to the private key path to enable sealed mode. An agent
+that uses `phoenix request` needs neither: its first request makes and brings
+the key ([The agent's key](access-requests.md#the-agents-key)).
 See [Sealed Responses](sealed-responses.md).
 
 ## Server status

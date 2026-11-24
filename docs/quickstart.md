@@ -122,18 +122,17 @@ host's LAN IP and publish without the `127.0.0.1:` prefix. See
 
 Make an agent that may read nothing, and let it ask. With Docker, run the
 `phoenix` commands through `docker exec -e PHOENIX_TOKEN phoenix phoenix ...`
-(add `-e PHOENIX_SEAL_KEY`), and use paths inside the container.
+(add `-e PHOENIX_KEY_DIR=/data/agent-keys`, so the agent's key is kept).
 
 ```bash
-# as admin: the agent, and a seal key so it only ever gets encrypted values
+# as admin: the agent. It needs nothing but its token
 AGENT_TOKEN="$(openssl rand -hex 32)"
 phoenix agent create demo-agent -t "$AGENT_TOKEN" --acl 'demo-none/*:list'
-phoenix keypair generate demo-agent -o /tmp/demo-agent.seal.key
 
-# as the agent
-export PHOENIX_TOKEN="$AGENT_TOKEN" PHOENIX_SEAL_KEY=/tmp/demo-agent.seal.key
+# as the agent. The request makes its seal key and brings the public half
+export PHOENIX_TOKEN="$AGENT_TOKEN"
 phoenix request demo/api-key --reason "trying it out" --ttl 15m
-# you: dashboard -> Approvals -> Approve
+# you: dashboard -> Requests -> Once. That also registers the key
 phoenix exec --env API_KEY=phoenix://demo/api-key -- sh -c 'echo "API_KEY has ${#API_KEY} chars"'
 ```
 

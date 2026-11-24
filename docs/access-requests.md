@@ -40,11 +40,10 @@ Upgraded installs have no `access_requests` block, which means **off**.
 2. Make sure someone can approve: enable the dashboard (`--init` already did on
    a new install), or list an agent in `approvers`. The server warns at startup
    if nobody can.
-3. Give each agent that will ask a registered seal key (an admin runs
-   `phoenix keypair generate <agent>`; the agent sets `PHOENIX_SEAL_KEY` to
-   the private key file). With `require_sealed` on, agents without one are
-   refused with `SEAL_KEY_NOT_REGISTERED`.
-4. Restart the server. Settings are read at startup.
+3. Restart the server. Settings are read at startup.
+
+An agent needs only its token. Its first request makes and brings its seal key;
+see [The agent's key](#the-agents-key).
 
 Check it with `phoenix whoami` as the agent: the `Requests:` line shows
 `enabled=true` and whether the seal key is registered.
@@ -76,7 +75,7 @@ Check it with `phoenix whoami` as the agent: the `Requests:` line shows
 | `request_ttl` | How long a request waits for a decision (min `1m`). |
 | `default_grant_ttl` / `max_grant_ttl` | Grant length when the agent does not ask / the ceiling. `1m <= default <= max <= 24h`. |
 | `grantable_actions` | Must be `["read_value"]`. `write` is a startup error ("write grants are not supported yet"); `list`, `delete`, `admin` are never grantable. |
-| `require_sealed` | Granted values are served only sealed to the agent's **registered** seal key. Agents without one get `SEAL_KEY_NOT_REGISTERED` when they ask. |
+| `require_sealed` | Granted values are served only sealed to the agent's **registered** seal key. An agent without one brings it with its first request; a request that brings none gets `SEAL_KEY_NOT_REGISTERED`. |
 | `bind_source_ip` | The grant only works from the IP that made the request. |
 | `approvers` | ACL agent names allowed to approve over the API. Empty = dashboard only. ACL `admin` alone is **not** enough, and nobody can approve their own request. The name must also still be in the ACL. Unknown names only warn at startup. |
 | `deny_paths` | Globs (`phoenix/**`, `infra/*`, exact paths) that can never be requested. |
@@ -139,6 +138,54 @@ MCP (`phoenix mcp-server`) has `phoenix_request_use`, `phoenix_request_status`
 and `phoenix_whoami`. None of them returns a secret value. The first two ask
 as the agent itself even when the MCP server runs with `PHOENIX_ROLE`.
 
+## The agent's key
+
+Approved values travel sealed to the agent's key (`require_sealed`). Nobody has
+to set that up:
+
+1. `phoenix request` (or the MCP tool `phoenix_request_use`) makes the key pair
+   on the agent's machine, keeps the private half in a file only that account
+   can read, and sends the public half with the request.
+2. The card says **Brings a new key**, with the key, on its own line. Once,
+   15 minutes, Always or any other yes approves and registers it in one step.
+   A No or an expiry registers nothing.
+3. From then on `phoenix exec` and the other CLI commands use the key by
+   themselves. Until it is registered they do not, so nothing else changes.
+
+### Where the private half is
+
+| The agent runs | Private half |
+|---|---|
+| CLI (`phoenix request`, `phoenix exec`) | `~/.config/phoenix/keys/<agent>.seal.key`, mode `0600`, in a folder made `0700` |
+| MCP server (`phoenix mcp-server`) | The same file, for the account the MCP server runs as. It asks; `phoenix exec` under the same account and token uses the answer. The MCP tools themselves do not use it |
+| A host whose home folder is read-only or not kept (plugin hosts, services, containers) | `PHOENIX_KEY_DIR=<folder>` moves it. Set it for the part that asks and for `phoenix exec`, to a folder that survives restarts and that only this agent can write. A folder others can write to is refused |
+| `PHOENIX_SEAL_KEY` is set | That file. Nothing is made; its public half is what a request brings |
+
+If the key cannot be kept, the request says why and goes out without one; the
+server then refuses it with `SEAL_KEY_NOT_REGISTERED` when it needs one.
+
+The file is never replaced. Its name is the agent's, so agents that share an
+account keep separate keys. Two machines that share one token must use the same
+file: copy it, or give each its own identity.
+
+### Rules
+
+- **It belongs to the token that asked.** Give the agent a new token and the key
+  is gone with the old one; its next request brings the same file again, one
+  tap. A key an admin registered stays.
+- **A request never replaces a key.** When the agent has another one, the request
+  is refused with `SEAL_KEY_EXISTS`. Replacing is an admin act:
+  `phoenix keypair generate <agent> --force`. That is also the way out when the
+  private half is lost.
+- **One new key at a time.** While a request waits, the same token asking with a
+  different key is refused (`SEAL_KEY_CONFLICT`) and the card says so, with the
+  address it came from. Two copies of the agent, or somebody else with its token.
+- **The answer names the key it saw.** An API approver sends back
+  `seal_public_key`; `phoenix approve` shows the key and does that. A CLI from
+  before this gets `SEAL_KEY_NOT_SHOWN` and registers nothing.
+- An agent whose access list allows a path that policy only hands out sealed
+  (`require_sealed`) may ask for it to get its key registered.
+
 ## Approving
 
 ### In the dashboard
@@ -162,7 +209,8 @@ was asked.
 
 A card also shows each path in full with badges (**does not exist**, **hidden
 from this agent**, **already allowed**), a red line for anything that would
-make a yes fail (no seal key, token replaced since it asked, agent deleted),
+make a yes fail (no seal key, token replaced since it asked, agent deleted), the
+new key the request brings, if any ([The agent's key](#the-agents-key)),
 and the path's attestation requirements. An answer never waives those. The
 reason is in a box labelled **Agent says (not verified)**: escaped,
 control/bidi/zero-width characters stripped, at most 300 characters, never a
@@ -239,7 +287,7 @@ path in `deny_paths`, TTL clamped to `max_grant_ttl`, `require_sealed` and
 ## Using a grant
 
 `phoenix exec --redact-output --env NAME=phoenix://<path> -- <command>` with
-the agent's own `PHOENIX_TOKEN` and `PHOENIX_SEAL_KEY`, from the
+the agent's own `PHOENIX_TOKEN` and [its key](#the-agents-key), from the
 same IP that asked. Exec resolves sealed, decrypts in its own process, and
 gives the child the value but no Phoenix credentials. A plain `GET` or
 `resolve` without the registered seal key gets `SEALED_REQUIRED` while
@@ -427,6 +475,15 @@ no actions, so no server of any version reads through it), and the real one only
 after the answer is saved. If the server dies in between, the next start
 finishes it when the answer was saved and throws it away when it was not.
 
+A key a request brings is written the same way: first in `staged_seal_key` on the
+agent's record, where nothing uses it, and in `seal_public_key` only after the
+answer is saved, with `seal_key_from` naming the request and the token it counts
+for. `grants.json` keeps the public key on the request (`seal_key`). An older
+server ignores all of these but `seal_public_key`: it never uses a key that is
+waiting, and drops it and the request's key when it saves, so the agent asks
+again. A registered key goes on working there, but if that server saves
+`acl.json` the key loses its tie to the token and stays like one an admin made.
+
 ## Troubleshooting
 
 Each denial has a `code` and a `next_step`. Full table:
@@ -438,13 +495,16 @@ Each denial has a `code` and a `next_step`. Full table:
 | `SESSION_CANNOT_REQUEST` | Sent with a `phxs_` session token | Unset `PHOENIX_ROLE`; use the agent's own token |
 | `REQUESTS_DISABLED` (501) | `enabled` is false or the block is missing | See [Turning it on](#turning-it-on) |
 | `REQUESTS_DEGRADED` (503) | The grants file could not be saved or was quarantined | Check disk space and permissions; see `GET /v1/status` |
-| `SEAL_KEY_NOT_REGISTERED` | `require_sealed` is on and the agent has no seal key | `phoenix keypair generate <agent>`, then set `PHOENIX_SEAL_KEY` |
+| `SEAL_KEY_NOT_REGISTERED` | `require_sealed` is on, the agent has no seal key and the request brought none | Update the phoenix CLI. If it says it could not keep a key, set `PHOENIX_KEY_DIR` |
+| `SEAL_KEY_EXISTS` | The agent has a different seal key | Use the file it has (`PHOENIX_SEAL_KEY`). Lost: an admin runs `phoenix keypair generate <agent> --force` |
+| `SEAL_KEY_CONFLICT` | A request with another key from the same token is waiting | Wait for its answer. Two machines sharing a token need the same key file |
+| `SEAL_KEY_NOT_SHOWN` | A yes would register a key the answer did not name | Reload the page, or update the phoenix CLI |
 | `NOT_REQUESTABLE` | A path matches `deny_paths` | Ask the user; this path is never granted |
 | `ALREADY_ALLOWED` | The ACL already allows every path | Just read it |
 | `TOO_MANY_PENDING` / `RATE_LIMITED` / `REQUEST_COOLDOWN` (429) | A limit was hit | Wait for `Retry-After`; ask the user instead of re-asking |
 | `APPROVER_REQUIRED` | Approve/deny from an identity not in `approvers` | Use the dashboard, or add the name to `approvers` |
 | `SELF_APPROVAL` | An agent tried to approve its own request | Another approver or the dashboard must decide |
-| `SEALED_REQUIRED` | A grant-backed read without the registered seal key | Use `phoenix exec --redact-output` with `PHOENIX_SEAL_KEY` set |
+| `SEALED_REQUIRED` | A grant-backed read without the registered seal key | Use `phoenix exec --redact-output`, as the account that asked; exec says what is missing |
 | `ATTESTATION_REQUIRED` | The path's policy (`source_ip`, ...) was not met | A grant never waives this; meet the policy |
 | `GRANT_EXPIRED` | The grant ran out of time or uses | Request again if still needed |
 | `CREDENTIAL_CHANGED` | The agent's token was replaced after it asked | The agent asks again with its new token |
@@ -457,7 +517,7 @@ Other things to check:
 
 - **Grant approved but reads still fail:** same IP as the request
   (`bind_source_ip`)? Same credential (a rotated token ends grants)?
-  `PHOENIX_SEAL_KEY` set? Any uses left (`phoenix whoami`)?
+  The same key file as the request? Any uses left (`phoenix whoami`)?
 - **No notification:** look for `access requests: notify for req_... failed`
   in the server log. Check `notify_url`, the token reference and that the
   request was new (a repeat of a pending one sends nothing).
@@ -472,19 +532,19 @@ except `GET /v1/whoami`, which answers for a session too, showing its scope and 
 
 | Method + path | Does |
 |---|---|
-| `POST /v1/access-requests` | `{"paths":[...],"action":"read_value","reason":"...","ttl":"30m"}` -> `201` new, `200` identical one already pending |
+| `POST /v1/access-requests` | `{"paths":[...],"action":"read_value","reason":"...","ttl":"30m"}` -> `201` new, `200` identical one already pending. Optional `seal_public_key`: the agent's key, registered by a yes when it has none. The answer has `new_seal_key` when a yes will do that |
 | `GET /v1/access-requests[?status=pending]` | Your own requests |
 | `GET /v1/access-requests/{id}` | One of yours (anything else is `404`), with `next_step` and `message` |
 | `GET /v1/grants[?include=inactive]` | Your own grants |
 | `POST /v1/grants/{id}/revoke` | Give up your own grant early |
-| `GET /v1/whoami` | Identity, your ACL rules, active grants, pending requests, feature summary |
+| `GET /v1/whoami` | Identity, your ACL rules, active grants, pending requests, feature summary with your registered `seal_public_key` |
 
 Approver side (an identity in `approvers`, not a session):
 
 | Method + path | Does |
 |---|---|
-| `GET /v1/access-requests[?status=&agent=]` | Every agent's requests, with source IP, auth method and `already_allowed_paths` |
-| `POST /v1/access-requests/{id}/approve` | Optional `{"paths":[subset],"ttl":"15m"}`: may narrow paths and shorten TTL, never widen |
+| `GET /v1/access-requests[?status=&agent=]` | Every agent's requests, with source IP, auth method, `already_allowed_paths`, `new_seal_key` and, when another key was refused, `other_key_refused_at` and `other_key_refused_from` |
+| `POST /v1/access-requests/{id}/approve` | Optional `{"paths":[subset],"ttl":"15m"}`: may narrow paths and shorten TTL, never widen. With `new_seal_key` on the request, `seal_public_key` must repeat it |
 | `POST /v1/access-requests/{id}/approve-limited` | The same plus `"uses":1` (1 to 1000, required). Its own address so a server too old to count uses answers `404` instead of allowing any number. `/approve` refuses `uses` |
 | `POST /v1/access-requests/{id}/deny` | Optional `{"note":"..."}`; starts a 10-minute cooldown on those paths |
 | `GET /v1/grants?agent=&include=inactive` | Every grant |
@@ -497,7 +557,8 @@ for example a quarantined or unwritable grants file) and `audit.state`
 (`degraded` while committed grant events wait to reach the audit log; they
 are retried every 30 seconds). Grant events are audit actions such as
 `access_request.created`, `access_request.approved`, `grant.revoked`, each
-preceded by an `....attempt` line. Reads through a grant are normal
+preceded by an `....attempt` line. The first two carry `seal_public_key` when the
+request brings one; `access_request.other_key_refused` is a second key. Reads through a grant are normal
 `read_value` / `resolve` entries with metadata `grant_id`.
 
 ## Logins as grants

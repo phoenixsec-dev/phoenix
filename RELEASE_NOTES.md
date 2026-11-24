@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### An agent's first request brings its key
+
+On a fresh install an agent could not ask for anything until an admin had made
+it a seal key. Now it needs only its token.
+
+- `phoenix request` and MCP `phoenix_request_use` make the agent's seal key on
+  its machine, keep the private half in `~/.config/phoenix/keys/` (mode 0600) and
+  send the public half. `PHOENIX_KEY_DIR` moves the folder for hosts whose home
+  folder is read-only. With `PHOENIX_SEAL_KEY` set, that key is used as before.
+- The card says **Brings a new key** on its own line. Once, 15 minutes or Always
+  approves and registers it in one tap, and `phoenix exec` uses it by itself.
+- The key belongs to the token that asked. A No, an expiry or a new token leaves
+  none behind. A request never replaces a key (`SEAL_KEY_EXISTS`): that stays
+  `phoenix keypair generate <agent> --force`. A second key while one waits is
+  refused and shown on the card (`SEAL_KEY_CONFLICT`).
+- `phoenix approve` shows the key and confirms it; an older CLI gets
+  `SEAL_KEY_NOT_SHOWN` for such a request. `phoenix whoami` prints the
+  registered key.
+
+**Upgrading:** nothing to change; it is on wherever access requests are. Agents
+with a key keep it and bring nothing. Update the CLI where agents run. **Going
+back:** an older server opens the files, keeps registered keys and ignores one
+that is waiting. If it saves the access list, registered keys stay when a token
+is replaced, as keys an admin made do. Details in
+[docs/access-requests.md](docs/access-requests.md#the-agents-key).
+
 ### Security: a request already running could use a replacement token's permissions
 
 A request logs in with its bearer token, then looks up permissions by agent
