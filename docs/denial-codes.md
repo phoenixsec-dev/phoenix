@@ -130,7 +130,7 @@ Returned by `/v1/access-requests*` and `/v1/grants*` (see
 | `ALREADY_ALLOWED` | 409 | `none` | The ACL already allows every requested path |
 | `SEAL_KEY_NOT_REGISTERED` | 400 | `ask_user` | `require_sealed` is on, the agent has no registered seal key and the request brought none |
 | `SEAL_KEY_EXISTS` | 409 | `ask_user` | The request brings a key but the agent has a different one. A request never replaces a key; an admin can (`phoenix keypair generate <agent> --force`). Re-checked at approval |
-| `SEAL_KEY_CONFLICT` | 409 | `ask_user` | The same token has a request waiting that brings a different key. It is noted on the card; when that could not be saved the detail says so, it is tried again every 30 seconds, and a restart before that loses it (the audit log keeps it) |
+| `SEAL_KEY_CONFLICT` | 409 | `ask_user` | The same token has a request waiting that brings a different key. It is noted on the card; when that could not be saved the detail says so, it is tried again every 30 seconds, and a restart before that loses it (the audit log has the attempt, unless it could not be written either) |
 | `SEAL_KEY_NOT_SHOWN` | 409 | `none` | Approval refused: a yes would register a new key, and the answer did not say it was shown that key (`seal_public_key`) or, when another key was refused meanwhile, that (`other_key_seen`) |
 | `ACTION_NOT_GRANTABLE` | 400 | `ask_user` | Only `read_value` can be requested |
 | `INVALID_REQUEST` | 400 | `none` | Bad body, path (wildcards, control/bidi/zero-width characters, more than 10), reason or TTL |

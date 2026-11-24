@@ -16,7 +16,7 @@ it a seal key. Now it needs only its token.
 - The key belongs to the token that asked. A No, an expiry or a new token leaves
   none behind. A request never replaces a key (`SEAL_KEY_EXISTS`): that stays
   `phoenix keypair generate <agent> --force`. A second key while one waits is
-  refused and noted on the card (`SEAL_KEY_CONFLICT`).
+  refused (`SEAL_KEY_CONFLICT`) and noted on the card as soon as that can be saved.
 - `phoenix approve` shows the key and confirms it; an older CLI gets
   `SEAL_KEY_NOT_SHOWN` for such a request. `phoenix whoami` prints the
   fingerprint of the registered key.
