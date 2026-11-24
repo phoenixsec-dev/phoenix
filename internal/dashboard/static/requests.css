@@ -12,6 +12,7 @@
 .rq-reason { border: 1px dashed var(--border, #333338); border-radius: 6px; padding: 8px 12px; margin-bottom: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .rq-label { display: block; font-size: 0.75em; color: var(--orange, #d29922); margin-bottom: 2px; }
 .rq-problem { color: var(--red, #da3633); font-size: 0.9em; margin-bottom: 8px; }
+.rq-key { border-left: 3px solid var(--orange, #d29922); padding: 4px 10px; font-size: 0.9em; margin-bottom: 10px; overflow-wrap: anywhere; }
 .rq-paths { display: flex; flex-direction: column; gap: 2px; margin-bottom: 12px; }
 .rq-path { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; min-height: 32px; }
 .rq-path input[type=checkbox] { width: 20px; height: 20px; flex: none; }

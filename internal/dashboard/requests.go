@@ -80,6 +80,8 @@ type requestCard struct {
 	AlwaysOK   bool
 	TTLs       []string // choices under "Other limits"; the last is the default
 	Problems   []string // why a yes would fail right now
+	NewKey     string   // the public key a yes would register, else ""
+	OtherKey   string   // the same token also asked with a different key, else ""
 	Delivery   string
 	Attest     []attestFact
 	RecentAsks int // this agent's other requests in the last 24h
@@ -174,6 +176,16 @@ func (h *Handler) card(rq grant.Request, csrf string) requestCard {
 			c.Problems = append(c.Problems, "This agent's token was replaced after it asked. It has to ask again.")
 		}
 	}
+	newKey, blocked := h.deps.Access.NewSealKey(rq)
+	c.NewKey = newKey
+	if blocked {
+		c.Problems = append(c.Problems, "It brings a new key, but the agent has a different one now. A request never replaces a key.")
+	}
+	if !rq.OtherKeyAt.IsZero() {
+		c.OtherKey = fmt.Sprintf("Somebody with the same token also asked with a different key, from %s at %s UTC. That was refused. If you do not know why there are two, answer No and give the agent a new token.",
+			rq.OtherKeyIP, rq.OtherKeyAt.UTC().Format("15:04"))
+	}
+	sealKeyOK = sealKeyOK || newKey != ""
 	if cfg.RequireSealed && !sealKeyOK && !sshLogin {
 		c.Problems = append(c.Problems, "The agent has no registered seal key, and this server only hands out sealed values.")
 	}
@@ -303,6 +315,9 @@ func (h *Handler) outcome(rq grant.Request, now time.Time) (text, badge string, 
 		return "Waiting", "pending", rq.CreatedAt
 	}
 	by := " by " + rq.DecidedBy
+	if rq.SealKey != "" {
+		by += "; brought a new key"
+	}
 	if rq.Always {
 		listed, allowed := h.alwaysNow(rq)
 		switch {
@@ -493,8 +508,8 @@ func answerJSON(w http.ResponseWriter, status int, v any) {
 }
 
 // handleAnswer: POST /dashboard/requests/{id}/answer. Form: choice (no, once,
-// time, always, custom), path (repeated; the ticked boxes), note (for no), ttl
-// and uses (for custom). Every limit is worked out here from the request, never
+// time, always, custom), path (repeated; the ticked boxes), key (the new key the
+// card showed, if any), note (for no), ttl and uses (for custom). Every limit is worked out here from the request, never
 // taken from the button.
 func (h *Handler) handleAnswer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -518,7 +533,7 @@ func (h *Handler) handleAnswer(w http.ResponseWriter, r *http.Request) {
 	case "no":
 		_, err = h.deps.Grants.Deny(grant.DenyInput{RequestID: id, Denier: by, DenierIP: ip, Note: r.PostFormValue("note")})
 	case "once", "time", "always", "custom":
-		how := grant.Approval{Paths: r.PostForm["path"]}
+		how := grant.Approval{Paths: r.PostForm["path"], SealKey: r.PostFormValue("key")}
 		if len(how.Paths) == 0 {
 			h.finish(w, r, id, "", "EMPTY_GRANT")
 			return
@@ -643,7 +658,7 @@ func (h *Handler) handleRequestFeed(w http.ResponseWriter, r *http.Request) {
 	feed := requestFeed{Waiting: []feedCard{}, Ended: []feedEnd{}}
 	if h.accessEnabled() {
 		for _, rq := range h.deps.Grants.ListRequests("", grant.StatusPending) {
-			feed.Waiting = append(feed.Waiting, feedCard{rq.ID, h.cards.get(rq.ID+p.CSRF, now, func() template.HTML {
+			feed.Waiting = append(feed.Waiting, feedCard{rq.ID, h.cards.get(rq.ID+p.CSRF+rq.OtherKeyIP, now, func() template.HTML {
 				return h.fragment("request-card", h.card(rq, p.CSRF))
 			})})
 		}

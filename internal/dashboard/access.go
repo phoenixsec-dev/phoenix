@@ -29,6 +29,9 @@ type AccessApprover interface {
 	// RequestTokenCurrent reports whether the agent still has the token that
 	// made the request.
 	RequestTokenCurrent(rq grant.Request) bool
+	// NewSealKey is the key a yes would register, or blocked when the agent has
+	// a different one and a yes is refused.
+	NewSealKey(rq grant.Request) (key string, blocked bool)
 	// AccessRequestSettings is the access_requests config in force now.
 	AccessRequestSettings() config.AccessRequestsSettings
 }
@@ -198,6 +201,8 @@ var accessErrorText = map[string]string{
 	"NOT_REQUESTABLE":         "A path in this request now matches access_requests.deny_paths and cannot be granted.",
 	"ACTION_NOT_GRANTABLE":    "This action is no longer grantable under the current config.",
 	"SEAL_KEY_NOT_REGISTERED": "Sealed delivery is required and the agent has no registered seal key.",
+	"SEAL_KEY_EXISTS":         "The agent has a different seal key now, and a request never replaces one. Answer No; an admin can replace the key.",
+	"SEAL_KEY_NOT_SHOWN":      "This request brings a new key this page did not show. Reload the page and answer again.",
 	"CREDENTIAL_CHANGED":      "This agent's token was replaced after it asked, so the answer would go to the wrong token. The agent has to ask again.",
 	"ALWAYS_NOT_ALLOWED":      "This request cannot be allowed always.",
 	"ACL_WRITE_FAILED":        "The agent's access list could not be saved; nothing changed.",
