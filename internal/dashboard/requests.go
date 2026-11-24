@@ -20,6 +20,7 @@ import (
 
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/grant"
+	"github.com/phoenixsec/phoenix/internal/settings"
 )
 
 // The Requests page: what agents are asking for, what is open now, what is on
@@ -143,7 +144,7 @@ func (h *Handler) card(rq grant.Request, csrf string) requestCard {
 	c := requestCard{
 		ID: rq.ID, CSRF: csrf, Agent: rq.Agent, SourceIP: rq.SourceIP, AuthMethod: rq.AuthMethod,
 		Reason: cleanDisplayText(rq.Reason, maxReasonDisplay), ExpiresAt: rq.ExpiresAt,
-		AlwaysOK: rq.Action == grant.ActionReadValue,
+		AlwaysOK: rq.Action == grant.ActionReadValue && !h.deps.Settings.Off(settings.Always),
 	}
 	switch {
 	case sshLogin:
@@ -178,7 +179,7 @@ func (h *Handler) card(rq grant.Request, csrf string) requestCard {
 		c.Problems = append(c.Problems, "The agent has no registered seal key, and this server only hands out sealed values.")
 	}
 	if !cfg.Enabled {
-		c.Problems = append(c.Problems, "Access requests are turned off on this server.")
+		c.Problems = append(c.Problems, "Access requests are turned off on this server (see Settings).")
 	}
 	switch {
 	case sshLogin:
@@ -643,7 +644,7 @@ func (h *Handler) handleRequestFeed(w http.ResponseWriter, r *http.Request) {
 	feed := requestFeed{Waiting: []feedCard{}, Ended: []feedEnd{}}
 	if h.accessEnabled() {
 		for _, rq := range h.deps.Grants.ListRequests("", grant.StatusPending) {
-			feed.Waiting = append(feed.Waiting, feedCard{rq.ID, h.cards.get(rq.ID+p.CSRF, now, func() template.HTML {
+			feed.Waiting = append(feed.Waiting, feedCard{rq.ID, h.cards.get(rq.ID+p.CSRF+h.switchState(), now, func() template.HTML {
 				return h.fragment("request-card", h.card(rq, p.CSRF))
 			})})
 		}

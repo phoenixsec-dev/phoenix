@@ -15,6 +15,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/grant"
 	"github.com/phoenixsec/phoenix/internal/policy"
+	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/store"
 )
 
@@ -236,7 +237,7 @@ func (h *Handler) policyBlock(r *http.Request, path string) string {
 
 // revealOffText is the answer to a page that still offers Show or Copy after
 // they were switched off.
-const revealOffText = `Showing and copying is off on this server. Its owner can set "reveal": true inside "dashboard" in the config file and restart Phoenix.`
+const revealOffText = `Showing and copying is off on this server. The Settings page says how to turn it on.`
 
 // RevealNotifier pings the owner about a value that was shown or copied.
 // *api.Server implements it.
@@ -246,6 +247,9 @@ type RevealNotifier interface {
 	// NotifySecretUsed pings that path was "shown" or "copied" by the login
 	// with this ID, device and address. It must not wait for the ping.
 	NotifySecretUsed(path, verb, login, device, ip string)
+	// NotifySetting alerts about a change on the Settings page. It waits until
+	// the alert went out or failed.
+	NotifySetting(settings.Change) error
 }
 
 // configName is how pages name the config file.
@@ -257,10 +261,11 @@ func (h *Handler) configName() string {
 }
 
 // pingState says whether showing or copying a value pings the owner: "on",
-// "off" (dashboard.notify_on_reveal) or "unset" (no notify_url).
+// "off" (dashboard.notify_on_reveal, or the Settings page) or "unset" (no
+// notify_url).
 func (h *Handler) pingState() string {
 	switch {
-	case !h.pingReveal:
+	case !h.pinging():
 		return "off"
 	case h.deps.Notify == nil || !h.deps.Notify.NotifyConfigured():
 		return "unset"
@@ -318,7 +323,8 @@ func (h *Handler) handleSecretOpen(w http.ResponseWriter, r *http.Request) {
 		"Readers":   h.secretReaders(path),
 		"Rules":     h.secretRules(path),
 		"Blocked":   h.policyBlock(r, path),
-		"RevealOff": !h.reveal,
+		"RevealOff": !h.showing(),
+		"Switched":  h.reveal,
 		"Ping":      h.pingState(),
 		"Config":    h.configName(),
 		"ReadOnly":  h.readOnly(),
@@ -411,7 +417,7 @@ func (h *Handler) handleSecretValue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Secrets are not available on this server.")
 		return
 	}
-	if !h.reveal {
+	if !h.showing() {
 		h.denySecret(w, r, "read_value", path, "reveal_off", revealOffText, "dashboard.use", use)
 		return
 	}
@@ -454,7 +460,12 @@ func (h *Handler) handleSecretValue(w http.ResponseWriter, r *http.Request) {
 		h.denySecret(w, r, "read_value", path, "signed_out", "Your sign-in changed. Reload the page.", "dashboard.use", use)
 		return
 	}
-	if l, ok := requestLogin(r); ok && h.pingReveal && h.deps.Notify != nil {
+	// Reading and writing the audit line take time; it may be off by now.
+	if !h.showing() {
+		h.denySecret(w, r, "read_value", path, "reveal_off", revealOffText, "dashboard.use", use)
+		return
+	}
+	if l, ok := requestLogin(r); ok && h.pinging() && h.deps.Notify != nil {
 		verb := map[string]string{"show": "shown", "copy": "copied"}[use]
 		h.deps.Notify.NotifySecretUsed(path, verb, l.ID, l.Device, ip)
 	}

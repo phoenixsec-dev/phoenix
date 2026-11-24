@@ -35,6 +35,7 @@ func cmdStatus(args []string) error {
 		PolicyRules int                          `json:"policy_rules"`
 		Policy      map[string]string            `json:"policy"`
 		RecentAudit []map[string]json.RawMessage `json:"recent_audit"`
+		Settings    *statusSettings              `json:"settings"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
 		return fmt.Errorf("decoding status: %w", err)
@@ -71,6 +72,8 @@ func cmdStatus(args []string) error {
 		fmt.Printf("  Policy: no attestation rules\n")
 	}
 
+	printSettings(status.Settings)
+
 	// Recent audit
 	if len(status.RecentAudit) > 0 {
 		fmt.Printf("  Audit: recent activity\n")
@@ -86,6 +89,63 @@ func cmdStatus(args []string) error {
 	}
 
 	return nil
+}
+
+// statusSettings is the feature list the dashboard's Settings page shows.
+// Servers before v0.26.0 do not send it.
+type statusSettings struct {
+	Config  string `json:"config"`
+	File    string `json:"file"`
+	Problem string `json:"problem"`
+	Groups  []struct {
+		Name     string `json:"name"`
+		Features []struct {
+			Name   string `json:"name"`
+			On     bool   `json:"on"`
+			Value  string `json:"value"`
+			Why    string `json:"why"`
+			From   string `json:"from"`
+			Key    string `json:"key"`
+			Switch string `json:"switch"`
+		} `json:"features"`
+	} `json:"groups"`
+}
+
+// printSettings prints every feature, on or off, and where that comes from.
+func printSettings(s *statusSettings) {
+	if s == nil {
+		return
+	}
+	fmt.Println("  Settings:")
+	if s.Problem != "" {
+		fmt.Printf("    WARNING: the settings file %s can't be used: %s. Showing secrets, access requests and Always are off to be safe.\n", s.File, s.Problem)
+	}
+	for _, g := range s.Groups {
+		fmt.Printf("    %s\n", g.Name)
+		for _, f := range g.Features {
+			state := "off"
+			if f.On {
+				state = "on"
+			}
+			line := fmt.Sprintf("      %-3s  %s", state, f.Name)
+			if f.On && f.Value != "" {
+				line += ": " + f.Value
+			}
+			from := f.From
+			if f.Key != "" {
+				from += ": " + f.Key
+			}
+			if f.Switch != "" {
+				from += ", has a switch"
+			}
+			line += " (" + from + ")"
+			if f.Why != "" {
+				line += ". " + f.Why
+			}
+			fmt.Println(line)
+		}
+	}
+	fmt.Printf("    A person switches some of these on the dashboard's Settings page; the rest are lines in %s.\n", s.Config)
 }
 
 func rawString(raw json.RawMessage) string {

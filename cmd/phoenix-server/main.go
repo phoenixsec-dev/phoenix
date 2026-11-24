@@ -33,6 +33,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/op"
 	"github.com/phoenixsec/phoenix/internal/policy"
 	"github.com/phoenixsec/phoenix/internal/session"
+	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/sshca"
 	"github.com/phoenixsec/phoenix/internal/store"
 	"github.com/phoenixsec/phoenix/internal/transport"
@@ -297,6 +298,14 @@ func main() {
 		log.Printf("  Sessions: disabled")
 	}
 
+	// What the dashboard's Settings page switched off. It applies whether or not
+	// the dashboard is on now.
+	switches := settings.Open(cfg.SettingsStorePath())
+	logSwitches(switches)
+	shownConfig := realConfigPath(resolveConfigPath(*configPath))
+	features := func() settings.List { return settings.Features(cfg, switches, shownConfig) }
+	srv.SetSettings(switches, features)
+
 	// Request-use grants. The store is always opened (it only creates
 	// grants.json on the first change), so listing and revoking keep working
 	// while the feature is disabled. A missing access_requests block = off.
@@ -333,7 +342,9 @@ func main() {
 			Grants:       grantStore,
 			Access:       srv,
 			Notify:       srv,
-			ConfigPath:   realConfigPath(resolveConfigPath(*configPath)),
+			Settings:     switches,
+			Features:     features,
+			ConfigPath:   shownConfig,
 		}
 		dash, err := dashboard.New(cfg.Dashboard, deps)
 		if err != nil {
@@ -341,7 +352,7 @@ func main() {
 		}
 		srv.SetDashboard(dash)
 		log.Printf("  Dashboard: enabled at /dashboard/")
-		logReveal(cfg)
+		logReveal(cfg, switches)
 	}
 
 	log.Printf("Phoenix server starting on %s", cfg.Server.Listen)
@@ -836,16 +847,35 @@ func logAccessRequests(cfg *config.Config, a *acl.ACL) {
 	}
 }
 
+// logSwitches says at startup what the Settings page switched off, or that its
+// file cannot be used.
+func logSwitches(switches *settings.Store) {
+	off := switches.SwitchedOff()
+	if p := switches.Problem(); p != "" {
+		log.Printf("WARNING: the settings file %s can't be used: %s. Off to be safe: %v. Set the switches again on the Settings page", switches.Path(), p, off)
+		return
+	}
+	if len(off) > 0 {
+		log.Printf("  Settings: switched off on the Settings page: %v (%s)", off, switches.Path())
+	}
+}
+
 // logReveal says at startup whether the dashboard may show secrets, and
 // whether doing so pings the owner.
-func logReveal(cfg *config.Config) {
+func logReveal(cfg *config.Config, switches *settings.Store) {
 	if !cfg.Dashboard.Reveal {
 		log.Printf("  Dashboard: showing secrets is off (dashboard.reveal)")
+		return
+	}
+	if switches.Off(settings.Reveal) {
+		log.Printf("  Dashboard: showing secrets is off (Settings page)")
 		return
 	}
 	set := cfg.AccessRequestsSettings()
 	ping := "pings the owner"
 	switch {
+	case switches.Off(settings.RevealAlerts):
+		ping = "pings nobody (switched off on the Settings page)"
 	case !cfg.Dashboard.NotifyOnRevealEnabled():
 		ping = "pings nobody (dashboard.notify_on_reveal is off)"
 	case set.NotifyURL == "":
