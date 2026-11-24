@@ -777,7 +777,9 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 	in.TTL = ttl
 	rq, created, err := s.grants.Create(in)
 	if err != nil {
-		noteKey()
+		if grant.CodeOf(err) != grant.CodeSealKeyConflict { // Create noted that itself
+			noteKey()
+		}
 		s.auditRequestRejected(r, info, "access_request.create", paths, ip, string(grant.CodeOf(err)))
 		writeGrantError(w, err)
 		return

@@ -245,7 +245,7 @@ func TestSessionIsNotToldTheKey(t *testing.T) {
 // A different key is shown also when the request is refused for another reason.
 func TestOtherKeyOnAnEarlyRefusal(t *testing.T) {
 	plain := func(path string) string { return askBody(otherKey(), path) }
-	for name, body := range map[string]func(*grantEnv) string{
+	for code, body := range map[string]func(*grantEnv) string{
 		CodeAlreadyAllowed: func(e *grantEnv) string {
 			if err := e.srv.acl.UpdateAgent("fresh", freshTok, []acl.Permission{{Path: "dev/**", Actions: []acl.Action{acl.ActionReadValue}}}); err != nil {
 				t.Fatal(err)
@@ -256,17 +256,19 @@ func TestOtherKeyOnAnEarlyRefusal(t *testing.T) {
 			e.set(func(c *config.AccessRequestsSettings) { c.DenyPaths = []string{"phoenix/**"} })
 			return plain("phoenix/x")
 		},
-		"bad ttl":   func(*grantEnv) string { return strings.Replace(plain("infra/x"), `"30m"`, `"soon"`, 1) },
-		"no reason": func(*grantEnv) string { return strings.Replace(plain("infra/x"), `"first use"`, `""`, 1) },
+		// Both are INVALID_REQUEST, at different steps.
+		CodeInvalidRequest:        func(*grantEnv) string { return strings.Replace(plain("infra/x"), `"30m"`, `"soon"`, 1) },
+		CodeInvalidRequest + " 2": func(*grantEnv) string { return strings.Replace(plain("infra/x"), `"first use"`, `""`, 1) },
 	} {
+		name, _, _ := strings.Cut(code, " ")
 		e := newKeyEnv(t)
 		send := body(e)
 		id := e.ask(t, e.sealPub, "infra/other")
-		if m := jsonBody(t, e.do("POST", "/v1/access-requests", freshTok, send)); m["code"] != name && m["code"] != CodeInvalidRequest {
+		if m := jsonBody(t, e.do("POST", "/v1/access-requests", freshTok, send)); m["code"] != name {
 			t.Errorf("%s: got %v", name, m["code"])
 		}
 		if v := expect(t, e.do("GET", "/v1/access-requests/"+id, approverTok, ""), http.StatusOK, ""); v["other_key_refused_at"] == nil {
-			t.Errorf("%s: not shown", name)
+			t.Errorf("%s: not shown", code)
 		}
 	}
 }
