@@ -53,7 +53,8 @@ type accessRequestView struct {
 	MaxUses  int64            `json:"max_uses"`
 	UsesLeft map[string]int64 `json:"uses_left"`
 	// The key a yes would register, and what an approver should know about it.
-	NewSealKey          string `json:"new_seal_key"`
+	NewSealKey          string `json:"new_seal_key"` // approvers only
+	NewSealKeyPrint     string `json:"new_seal_key_fingerprint"`
 	OtherKeyRefusedAt   string `json:"other_key_refused_at"`
 	OtherKeyRefusedFrom string `json:"other_key_refused_from"`
 }
@@ -196,7 +197,7 @@ func readRequestBody(paths []string, reason, ttl string, key askKey) map[string]
 // newKeyLine tells the agent that its request brings a new key, and where the
 // private half is. "" when it brings none.
 func newKeyLine(rq accessRequestView, key askKey) string {
-	if key.public == "" || rq.NewSealKey != key.public {
+	if key.public == "" || rq.NewSealKeyPrint != fingerprintOf(key.public) {
 		return ""
 	}
 	return "new; a yes registers " + key.public + " (private half stays in " + key.path + ")"
@@ -418,7 +419,7 @@ func cmdWhoami(args []string) error {
 			SealedRequired    bool `json:"sealed_required"`
 			SealKeyRegistered bool `json:"seal_key_registered"`
 
-			SealPublicKey string `json:"seal_public_key"`
+			SealKeyFingerprint string `json:"seal_key_fingerprint"`
 		} `json:"access_requests"`
 	}
 	if _, err := apiJSON("GET", "/v1/whoami", nil, &w); err != nil {
@@ -458,8 +459,8 @@ func cmdWhoami(args []string) error {
 	}
 	fmt.Printf("Requests:  enabled=%v sealed_required=%v seal_key_registered=%v\n",
 		w.Access.Enabled, w.Access.SealedRequired, w.Access.SealKeyRegistered)
-	if w.Access.SealPublicKey != "" {
-		fmt.Printf("Seal key:  %s\n", cleanServerText(w.Access.SealPublicKey))
+	if w.Access.SealKeyFingerprint != "" {
+		fmt.Printf("Seal key:  %s\n", cleanServerText(w.Access.SealKeyFingerprint))
 	}
 	return nil
 }
@@ -577,6 +578,9 @@ func cmdApproveAccess(args []string) error {
 	body := map[string]any{}
 	if rq.NewSealKey != "" {
 		body["seal_public_key"] = rq.NewSealKey // the one just shown
+	}
+	if rq.OtherKeyRefusedAt != "" {
+		body["other_key_seen"] = true
 	}
 	if paths != nil {
 		body["paths"] = paths

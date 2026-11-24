@@ -67,6 +67,10 @@ func cmdVerify(args []string) error {
 		refList = append(refList, ref)
 	}
 
+	sealKey, err := loadSealKeyForRequest()
+	if err != nil {
+		return fmt.Errorf("loading seal key: %w", err)
+	}
 	var okCount, failCount int
 
 	if dryRun {
@@ -76,7 +80,7 @@ func cmdVerify(args []string) error {
 		fmt.Printf("Dry-run: verifying %d references in %s (no secret values returned)\n\n", len(refList), filePath)
 
 		body, _ := json.Marshal(map[string]interface{}{"refs": refList})
-		resp, err := apiRequest("POST", "/v1/resolve?dry_run=true", strings.NewReader(string(body)))
+		resp, err := apiRequestWithHeaders("POST", "/v1/resolve?dry_run=true", strings.NewReader(string(body)), sealHeaders(sealKey))
 		if err != nil {
 			return fmt.Errorf("dry-run resolve request failed: %w", err)
 		}
@@ -106,7 +110,7 @@ func cmdVerify(args []string) error {
 	} else {
 		// Full verify: resolves each ref, checking ACL + attestation.
 		body, _ := json.Marshal(map[string]interface{}{"refs": refList})
-		resp, err := apiRequest("POST", "/v1/resolve", strings.NewReader(string(body)))
+		resp, err := apiRequestWithHeaders("POST", "/v1/resolve", strings.NewReader(string(body)), sealHeaders(sealKey))
 		if err != nil {
 			return fmt.Errorf("resolve request failed: %w", err)
 		}

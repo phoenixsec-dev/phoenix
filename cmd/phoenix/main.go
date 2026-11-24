@@ -541,30 +541,34 @@ func cmdGet(args []string) error {
 		return handleErrorForPath(resp, args[0])
 	}
 
-	if sealPrivKey != nil {
-		var sealed struct {
-			SealedValue interface{} `json:"sealed_value"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&sealed); err != nil {
-			return fmt.Errorf("decoding response: %w", err)
-		}
-		if sealed.SealedValue == nil {
-			return fmt.Errorf("expected sealed_value in response but got none")
-		}
-		value, err := decryptSealedValue(sealed.SealedValue, sealPrivKey)
-		if err != nil {
-			return err
-		}
-		fmt.Print(value)
-		return nil
+	value, err := readSecretValue(resp.Body, sealPrivKey)
+	if err != nil {
+		return err
 	}
-
-	var secret struct {
-		Value string `json:"value"`
-	}
-	json.NewDecoder(resp.Body).Decode(&secret)
-	fmt.Print(secret.Value)
+	fmt.Print(value)
 	return nil
+}
+
+// readSecretValue takes the value out of a single-secret answer, opening it when
+// a seal key was sent. An answer without the value asked for is an error.
+func readSecretValue(body io.Reader, sealKey *[32]byte) (string, error) {
+	var secret struct {
+		Value       *string `json:"value"`
+		SealedValue any     `json:"sealed_value"`
+	}
+	if err := json.NewDecoder(body).Decode(&secret); err != nil {
+		return "", fmt.Errorf("decoding response: %w", err)
+	}
+	if sealKey != nil {
+		if secret.SealedValue == nil {
+			return "", errors.New("expected sealed_value in response but got none")
+		}
+		return decryptSealedValue(secret.SealedValue, sealKey)
+	}
+	if secret.Value == nil {
+		return "", errors.New("expected value in response but got none")
+	}
+	return *secret.Value, nil
 }
 
 // promptSecretValue asks for a secret on the terminal with echo off, so a
@@ -905,14 +909,11 @@ func cmdExport(args []string) error {
 			resp.Body.Close()
 			return fmt.Errorf("exporting %q: %w", path, err)
 		}
-		var secret struct {
-			Value string `json:"value"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&secret); err != nil {
-			resp.Body.Close()
+		value, err := readSecretValue(resp.Body, sealPrivKey)
+		resp.Body.Close()
+		if err != nil {
 			return fmt.Errorf("decoding secret %q: %w", path, err)
 		}
-		resp.Body.Close()
 
 		// Convert path to env var name: openclaw/api-key → API_KEY
 		parts := strings.SplitN(path, "/", 2)
@@ -927,9 +928,9 @@ func cmdExport(args []string) error {
 
 		switch format {
 		case "env":
-			fmt.Printf("%s=%s\n", envName, secret.Value)
+			fmt.Printf("%s=%s\n", envName, value)
 		case "json":
-			fmt.Printf("{%q: %q}\n", envName, secret.Value)
+			fmt.Printf("{%q: %q}\n", envName, value)
 		}
 	}
 	return nil
@@ -1666,12 +1667,14 @@ func cmdExec(args []string) error {
 
 	// Check for resolution errors
 	if len(resolveErrors) > 0 {
+		sealed := false
 		for ref, errMsg := range resolveErrors {
 			fmt.Fprintf(os.Stderr, "error resolving %s: %s\n", displayRef(ref), formatRefError(ref, errMsg, resolveErrorCodes))
-			if resolveErrorCodes[ref].Code == "SEALED_REQUIRED" {
-				if hint := missingKeyHint(); hint != "" {
-					fmt.Fprintln(os.Stderr, "  "+hint)
-				}
+			sealed = sealed || resolveErrorCodes[ref].Code == "SEALED_REQUIRED"
+		}
+		if sealed {
+			if hint := missingKeyHint(ctx); hint != "" {
+				fmt.Fprintln(os.Stderr, hint)
 			}
 		}
 		return fmt.Errorf("failed to resolve %d reference(s)", len(resolveErrors))
@@ -1860,14 +1863,9 @@ func cmdKeypairGenerate(args []string) error {
 
 	// Determine output path
 	if output == "" {
-		dir, err := keyDir()
-		if err != nil {
+		if output, err = keptKeyPath(name); err != nil {
 			return err
 		}
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			return fmt.Errorf("creating key directory: %w", err)
-		}
-		output = filepath.Join(dir, name+".seal.key")
 	}
 
 	// Ensure parent directory has correct permissions

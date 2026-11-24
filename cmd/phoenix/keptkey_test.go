@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/phoenixsec/phoenix/internal/crypto"
+	"github.com/phoenixsec/phoenix/internal/fsutil"
 )
 
 // TestMain keeps every test away from the keys of whoever runs them.
@@ -26,10 +28,12 @@ func TestMain(m *testing.M) {
 }
 
 // keyServer is a server that knows one agent. registered is its seal key; nil
-// is a server that takes no keys with requests.
+// is a server that takes no keys with requests. A status other than 0 is what
+// whoami answers with instead.
 type keyServer struct {
 	agent      string
 	registered *string
+	status     int
 	sent       []map[string]any // bodies of the requests it got
 }
 
@@ -44,17 +48,25 @@ func useKeyServer(t *testing.T) *keyServer {
 		if r.URL.Path == "/v1/whoami" {
 			access := map[string]any{"enabled": true}
 			if s.registered != nil {
-				access["seal_public_key"] = *s.registered
+				access["seal_key_fingerprint"] = fingerprintOf(*s.registered)
+			}
+			if s.status != 0 {
+				w.WriteHeader(s.status)
 			}
 			json.NewEncoder(w).Encode(map[string]any{"agent": s.agent, "access_requests": access})
 			return
 		}
+		if r.Method == "GET" { // a secret, plain
+			json.NewEncoder(w).Encode(map[string]any{"path": "a/b", "value": "plain"})
+			return
+		}
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
+		key, _ := body["seal_public_key"].(string)
 		s.sent = append(s.sent, body)
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(map[string]any{"id": testReqID, "status": "pending", "paths": []string{"infra/a"},
-			"next_step": "wait", "new_seal_key": body["seal_public_key"]})
+			"next_step": "wait", "new_seal_key_fingerprint": fingerprintOf(key)})
 	})
 	return s
 }
@@ -80,12 +92,15 @@ func TestFirstRequestMakesTheKey(t *testing.T) {
 		t.Fatalf("key folder is %v", di.Mode())
 	}
 	priv, err := crypto.LoadSealPrivateKey(file)
-	if err != nil || pub != publicOf(priv) {
-		t.Fatalf("sent %q, kept the private half of %q (%v)", pub, publicOf(priv), err)
+	if err != nil {
+		t.Fatal("cannot read the key that was kept")
 	}
 	raw, _ := json.Marshal(s.sent)
 	if strings.Contains(string(raw), crypto.EncodeSealKey(priv)) {
 		t.Fatal("the private half was sent")
+	}
+	if pub != publicOf(priv) {
+		t.Fatal("did not send the public half of the key that was kept")
 	}
 	// Asking again, and asking over MCP, bring the same key.
 	if again := s.ask(t); again != pub {
@@ -93,7 +108,7 @@ func TestFirstRequestMakesTheKey(t *testing.T) {
 	}
 	out, isErr := mcpDispatchTool("phoenix_request_use", json.RawMessage(`{"paths":["infra/a"],"reason":"x"}`), nil)
 	if isErr || s.sent[2]["seal_public_key"] != pub || !strings.Contains(out, "a yes registers "+pub) || !strings.Contains(out, file) {
-		t.Fatalf("mcp sent %v: %s", s.sent[2], out)
+		t.Fatal("mcp did not bring and name the same key")
 	}
 
 	// Not used until it is the registered one, then used by itself.
@@ -108,13 +123,13 @@ func TestFirstRequestMakesTheKey(t *testing.T) {
 	if k, _ := configuredSealKey(); k != nil {
 		t.Fatal("mcp would seal values")
 	}
-	other := publicOf(new([32]byte))
+	other := publicOf(&[32]byte{7})
 	s.registered = &other
 	if k, _ := loadSealKeyForRequest(); k != nil {
 		t.Fatal("used a key that is not the registered one")
 	}
 	if got := s.ask(t); got != pub {
-		t.Fatalf("sent %q; the server must see the mismatch and refuse", got)
+		t.Fatal("the server must see the mismatch and refuse")
 	}
 }
 
@@ -132,7 +147,7 @@ func TestRequestWithoutMakingAKey(t *testing.T) {
 	})
 	t.Run("registered, kept elsewhere", func(t *testing.T) {
 		s := useKeyServer(t)
-		other := publicOf(new([32]byte))
+		other := publicOf(&[32]byte{7})
 		s.registered = &other
 		if s.ask(t) != "" || made() {
 			t.Fatal("made a second key")
@@ -164,7 +179,9 @@ func TestRequestWithoutMakingAKey(t *testing.T) {
 		if s.ask(t) != "" || made() {
 			t.Fatal("kept a key where others can write")
 		}
-		os.Remove(dir)
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(dir, nil, 0o600); err != nil { // not a folder at all
 			t.Fatal(err)
 		}
@@ -215,7 +232,9 @@ func TestKeptKeyPathStaysInTheFolder(t *testing.T) {
 	}
 	a, _ := keptKeyPath("a/b")
 	b, _ := keptKeyPath("a/c")
-	if a == b {
+	// An agent may be called what another one's file is called.
+	c, _ := keptKeyPath(strings.TrimSuffix(filepath.Base(a), ".seal.key"))
+	if a == b || a == c || b == c {
 		t.Error("two agents share a file")
 	}
 }
@@ -233,7 +252,7 @@ func TestApproveShowsAndConfirmsTheKey(t *testing.T) {
 		json.NewDecoder(r.Body).Decode(&body)
 		json.NewEncoder(w).Encode(map[string]any{"grant_id": "gnt_1"})
 	})
-	if err := cmdApprove([]string{testReqID, "--yes"}); err != nil || body["seal_public_key"] != "PUBKEY" {
+	if err := cmdApprove([]string{testReqID, "--yes"}); err != nil || body["seal_public_key"] != "PUBKEY" || body["other_key_seen"] != true {
 		t.Fatalf("%v %v", body, err)
 	}
 	var view accessRequestView
@@ -241,5 +260,127 @@ func TestApproveShowsAndConfirmsTheKey(t *testing.T) {
 	json.Unmarshal(raw, &view)
 	if p := approvalPrompt(view, nil, "", 0); !strings.Contains(p, "New key: PUBKEY") || !strings.Contains(p, "10.0.0.66") {
 		t.Fatalf("prompt: %s", p)
+	}
+}
+
+// Not being able to ask which key is registered is an error. Reading plain
+// instead would be a silent downgrade.
+func TestFailedLookupIsNotPlain(t *testing.T) {
+	s := useKeyServer(t)
+	t.Setenv("PHOENIX_KEY_DIR", filepath.Join(t.TempDir(), "keys[agent]")) // not a pattern
+	pub := s.ask(t)
+	s.registered = &pub
+	if k, err := loadSealKeyForRequest(); k == nil || err != nil {
+		t.Fatalf("key not found in an oddly named folder: %v", err)
+	}
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusUnauthorized, http.StatusInternalServerError} {
+		s.status = status
+		if err := cmdGet([]string{"a/b"}); err == nil {
+			t.Fatalf("read plain after whoami answered %d", status)
+		}
+	}
+	s.status = http.StatusNotFound // a server from before whoami
+	if k, err := loadSealKeyForRequest(); k != nil || err != nil {
+		t.Fatalf("old server: %v", err)
+	}
+	// A folder somebody set that cannot be looked into is an error too.
+	s.status = 0
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PHOENIX_KEY_DIR", blocked)
+	if _, err := loadSealKeyForRequest(); err == nil {
+		t.Fatal("an unreadable folder counts as no key")
+	}
+}
+
+// A key file or folder of another account is refused.
+func TestKeptKeyMustBeOurs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys", "vector.seal.key")
+	if _, err := makeKeptKey(path); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { trustedOwner = fsutil.TrustedOwner }()
+	for _, foreign := range []string{path, filepath.Dir(path)} {
+		trustedOwner = func(fi os.FileInfo) bool { return fi.Name() != filepath.Base(foreign) }
+		if _, err := loadKeptKey(path); err == nil || !strings.Contains(err.Error(), "another account") {
+			t.Errorf("used a key from another account's %s", filepath.Base(foreign))
+		}
+	}
+	trustedOwner = func(os.FileInfo) bool { return false }
+	if _, err := makeKeptKey(filepath.Join(filepath.Dir(path), "kit.seal.key")); err == nil {
+		t.Error("kept a key in another account's folder")
+	}
+}
+
+// Every folder made for the key is synced into its parent before the key is
+// used. When that fails nothing is kept, and the next try syncs them all again.
+func TestKeyFolderIsDurable(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "a", "b", "vector.seal.key")
+	defer func() { syncDir = fsutil.SyncDir }()
+	fail := true
+	var synced []string
+	syncDir = func(d string) error {
+		if fail && d == root {
+			return os.ErrInvalid
+		}
+		synced = append(synced, d)
+		return nil
+	}
+	if _, err := makeKeptKey(path); err == nil {
+		t.Fatal("kept a key in a folder that may be lost")
+	}
+	if _, err := os.Stat(filepath.Join(root, "a")); err == nil {
+		t.Fatal("left a folder nobody would sync again")
+	}
+	fail, synced = false, nil
+	if _, err := makeKeptKey(path); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(synced, root) || !slices.Contains(synced, filepath.Join(root, "a")) {
+		t.Fatalf("synced %v", synced)
+	}
+}
+
+// export opens sealed values like get does, in both formats, and an answer
+// without one is an error, never an empty value.
+func TestExportOpensSealedValues(t *testing.T) {
+	kp, _ := crypto.GenerateSealKeyPair()
+	file := filepath.Join(t.TempDir(), "k")
+	if err := os.WriteFile(file, []byte(crypto.EncodeSealKey(&kp.PrivateKey)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PHOENIX_SEAL_KEY", file)
+	t.Setenv("PHOENIX_ROLE", "")
+	empty := false
+	useMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/"):
+			json.NewEncoder(w).Encode(map[string]any{"paths": []string{"app/api-key"}})
+		case empty:
+			json.NewEncoder(w).Encode(map[string]any{"path": "app/api-key"})
+		default:
+			env, _ := crypto.SealValue("app/api-key", "", "fake-export", &kp.PublicKey)
+			json.NewEncoder(w).Encode(map[string]any{"path": "app/api-key", "sealed_value": env})
+		}
+	})
+	for format, want := range map[string]string{"env": "API_KEY=fake-export\n", "json": `{"API_KEY": "fake-export"}` + "\n"} {
+		out := captureStdout(t, func() {
+			if err := cmdExport([]string{"app/", "--format", format}); err != nil {
+				t.Error(err)
+			}
+		})
+		if out != want {
+			t.Errorf("%s: wrong output", format)
+		}
+	}
+	empty = true
+	for _, key := range []string{file, ""} {
+		t.Setenv("PHOENIX_SEAL_KEY", key)
+		if err := cmdExport([]string{"app/"}); err == nil {
+			t.Error("exported a value that was not there")
+		}
 	}
 }
