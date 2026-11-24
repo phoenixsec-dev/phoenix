@@ -1,16 +1,6 @@
 # Release Notes
 
-## v0.25.0 (2026-11-24)
-
-In short: find and use secrets from a phone, answer agents' requests on one live
-page, see who, host and authority in the audit log, and a store that survives
-crashes, full disks and mistakes. Also five security fixes.
-
-**Before upgrading:** run the new `phoenix-server --check-config` on your config,
-since it now refuses settings that name one file twice. If the dashboard is behind
-a reverse proxy, set `dashboard.trusted_proxies`. The server needs to write small
-`.lock` files next to its data files and the master key. Update the server first,
-then every CLI. Showing secret values in the dashboard is off until you turn it on.
+## Unreleased
 
 ### An agent's first request brings its key
 
@@ -40,6 +30,18 @@ server opens the files and works, but knows no key that came with a request: it
 refuses those agents' sealed requests until it is updated again or an admin makes
 them a key. Details in
 [docs/access-requests.md](docs/access-requests.md#the-grants-file-and-older-servers).
+
+## v0.25.0 (2026-11-24)
+
+In short: find and use secrets from a phone, answer agents' requests on one live
+page, see who, host and authority in the audit log, and a store that survives
+crashes, full disks and mistakes. Also five security fixes.
+
+**Before upgrading:** run the new `phoenix-server --check-config` on your config,
+since it now refuses settings that name one file twice. If the dashboard is behind
+a reverse proxy, set `dashboard.trusted_proxies`. The server needs to write small
+`.lock` files next to its data files and the master key. Update the server first,
+then every CLI. Showing secret values in the dashboard is off until you turn it on.
 
 ### Security: a request already running could use a replacement token's permissions
 

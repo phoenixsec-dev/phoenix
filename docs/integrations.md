@@ -107,8 +107,8 @@ OpenClaw process:
 Passing `HOME` lets the CLI find per-role session seal keys under `~/.phoenix/`
 and the key the agent's own requests made under `~/.config/phoenix/keys/`. Only
 the second moves with `PHOENIX_KEY_DIR`, for a home folder that is read-only or
-not kept
-(optional — without it the CLI mints unsealed sessions — but recommended).
+not kept. `HOME` is optional but recommended: without a per-role key there (or
+`PHOENIX_SEAL_KEY`) the CLI mints unsealed sessions.
 
 The provider config key must be named exactly `phoenix` — the Phoenix CLI
 validates the `provider` field it receives and rejects any other name.
