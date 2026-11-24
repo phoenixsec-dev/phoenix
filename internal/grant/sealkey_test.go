@@ -2,6 +2,7 @@ package grant
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -182,9 +183,67 @@ func TestOtherKeyAfterOneWasAnswered(t *testing.T) {
 		t.Fatal("an admin's key on the same request was not noted")
 	}
 	other.Paths = []string{"infra/d"} // something else: not held up by it
+	before := e.sink.count(EventOtherKeyRefused)
 	got, created, err := e.s.Create(other)
 	if err != nil || !created || got.SealKey != "" {
 		t.Fatalf("%+v %v", got, err)
+	}
+	if e.sink.count(EventOtherKeyRefused) != before {
+		t.Fatal("an accepted request was recorded as refused")
+	}
+	// A request that sent its registered key, or none, shows a wrong one too.
+	for _, offered := range []string{"key-admin", ""} {
+		e, _ := alwaysEnv(t)
+		in := bearerIn("courier", "infra/a")
+		in.SealKey, in.KeyRegistered = offered, offered != ""
+		r, _, err := e.s.Create(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrong := bearerIn("courier", "infra/a")
+		wrong.SealKey, wrong.KeyRefused = "key-2", true
+		e.s.NoteOtherKey(wrong)
+		if got, _ := e.s.GetRequest(r.ID); got.OtherKeyAt.IsZero() {
+			t.Errorf("offered %q: not noted", offered)
+		}
+		_, _, err = e.s.Approve(approveIn(r.ID))
+		wantCode(t, err, CodeSealKeyNotShown)
+	}
+}
+
+// Replacing a keyless request adds none, so it works when the store is full.
+func TestKeyReplacesAtTheLimit(t *testing.T) {
+	e, _ := alwaysEnv(t)
+	old := e.create("courier", "infra/a")
+	for i := range MaxPendingTotal - 1 {
+		e.create(fmt.Sprintf("agent-%d", i), "infra/a")
+	}
+	if r := e.createWithKey(t, "key-1", "infra/a"); r.ID == old.ID {
+		t.Fatal("not replaced")
+	}
+	_, _, err := e.s.Create(bearerIn("one-more", "infra/a"))
+	wantCode(t, err, CodeTooManyPending)
+}
+
+// A note whose attempt line could not be written waits until it can be.
+func TestOtherKeyNoteKeepsTheAuditOrder(t *testing.T) {
+	e, _ := alwaysEnv(t)
+	r := e.createWithKey(t, "key-1", "infra/a")
+	other := bearerIn("courier", "infra/a")
+	other.SealKey = "key-2"
+	e.sink.setFail(func(ev Event) bool { return ev.Phase == PhaseAttempt })
+	_, _, err := e.s.Create(other)
+	wantCode(t, err, CodeSealKeyConflict)
+	e.s.Tick()
+	if e.sink.count(EventOtherKeyRefused) != 0 {
+		t.Fatal("recorded without its attempt line")
+	}
+	_, _, err = e.s.Approve(approveIn(r.ID))
+	wantCode(t, err, CodeSealKeyNotShown)
+	e.sink.setFail(nil)
+	e.s.Tick()
+	if got, _ := e.s.GetRequest(r.ID); got.OtherKeyAt.IsZero() || e.sink.count(EventOtherKeyRefused) != 1 || e.sink.count(opOtherKey+".attempt") != 1 {
+		t.Fatalf("after the audit log is back: %+v", got.OtherKeyAt)
 	}
 }
 

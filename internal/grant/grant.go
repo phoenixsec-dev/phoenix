@@ -114,6 +114,9 @@ type Request struct {
 	// SealKey is the public key this request brings, for an agent that had
 	// none. A yes registers it. It never changes once the request is made.
 	SealKey string `json:"seal_key,omitempty"`
+	// OfferedKey is the public key sent with the request, also when the agent
+	// had it already and a yes registers nothing. Only for noticing another one.
+	OfferedKey string `json:"offered_key,omitempty"`
 	// The first time the same token asked with a different key while this was
 	// waiting. That was refused, and the human is told.
 	OtherKeyAt time.Time `json:"other_key_at,omitzero"`

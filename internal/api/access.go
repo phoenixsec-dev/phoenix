@@ -722,8 +722,11 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 		SealKey: key, KeyRegistered: key != "" && key == registered,
 		Current: func() bool { return s.sessionCredentialCurrent(info.Agent, info.SessionFP) },
 	}
-	if key != "" && registered != "" && key != registered {
-		s.grants.NoteOtherKey(in)
+	in.KeyRefused = key != "" && registered != "" && key != registered
+	if key != "" {
+		s.grants.NoteOtherKey(in) // whatever else refuses it below
+	}
+	if in.KeyRefused {
 		reject(CodeSealKeyExists, sealKeyExistsDetail, http.StatusConflict)
 		return
 	}

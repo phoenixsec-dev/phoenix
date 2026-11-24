@@ -231,15 +231,64 @@ func TestAgentIsNotToldItsKey(t *testing.T) {
 	look("registered")
 }
 
-// The token is replaced while whoami runs: the old login is not told about the
-// new token's key.
-func TestWhoamiChecksTheLoginLast(t *testing.T) {
+// A session is not told its agent's key, not even by fingerprint.
+func TestSessionIsNotToldTheKey(t *testing.T) {
 	e := newKeyEnv(t)
 	e.addSessions(t)
 	tok := e.mintSession(t, "")
 	before := expect(t, e.do("GET", "/v1/whoami", tok, ""), http.StatusOK, "")
 	if _, told := before["access_requests"].(map[string]any)["seal_key_fingerprint"]; told {
 		t.Error("a session is told its agent's key")
+	}
+}
+
+// A different key is shown also when the request is refused for another reason.
+func TestOtherKeyOnAnEarlyRefusal(t *testing.T) {
+	for name, setup := range map[string]func(*grantEnv) string{
+		CodeAlreadyAllowed: func(e *grantEnv) string {
+			if err := e.srv.acl.UpdateAgent("fresh", freshTok, []acl.Permission{{Path: "dev/**", Actions: []acl.Action{acl.ActionReadValue}}}); err != nil {
+				t.Fatal(err)
+			}
+			return "dev/db"
+		},
+		CodeNotRequestable: func(e *grantEnv) string {
+			e.set(func(c *config.AccessRequestsSettings) { c.DenyPaths = []string{"phoenix/**"} })
+			return "phoenix/x"
+		},
+	} {
+		e := newKeyEnv(t)
+		path := setup(e)
+		id := e.ask(t, e.sealPub, "infra/other")
+		w := e.do("POST", "/v1/access-requests", freshTok, askBody(otherKey(), path))
+		if m := jsonBody(t, w); m["code"] != name {
+			t.Errorf("%s: got %v", name, m["code"])
+		}
+		if v := expect(t, e.do("GET", "/v1/access-requests/"+id, approverTok, ""), http.StatusOK, ""); v["other_key_refused_at"] == nil {
+			t.Errorf("%s: not shown", name)
+		}
+	}
+}
+
+// A weak key an older server stored, or one sent by a session, does not count as
+// sealed delivery where nothing is sealed to it.
+func TestWeakKeyInTheHeader(t *testing.T) {
+	e := newKeyEnv(t)
+	e.addSessions(t)
+	pe, err := policy.Load([]byte(`{"attestation": {"dev/**": {"require_sealed": true}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.SetPolicy(pe)
+	hdr := "X-Phoenix-Seal-Key: " + strings.Repeat("A", 43) + "="
+	for _, tok := range []string{courierTok, e.mintSession(t, "")} {
+		for _, path := range []string{"/v1/metadata/dev/", "/v1/metadata/dev/db", "/v1/secrets/dev/"} {
+			if w := e.do("GET", path, tok, "", hdr); w.Code != http.StatusBadRequest {
+				t.Errorf("GET %s: %d", path, w.Code)
+			}
+		}
+		if w := e.do("POST", "/v1/resolve?dry_run=true", tok, `{"refs":["phoenix://dev/db"]}`, hdr); w.Code != http.StatusBadRequest {
+			t.Errorf("dry run: %d", w.Code)
+		}
 	}
 }
 
