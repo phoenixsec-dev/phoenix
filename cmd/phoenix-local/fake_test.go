@@ -180,6 +180,7 @@ func (r *rig) write(path string, m *machineFile) {
 		r.Fatal(err)
 	}
 	os.Chmod(path, 0640)
+	os.Chown(path, -1, os.Getegid())
 }
 
 // cache writes sockets.json.

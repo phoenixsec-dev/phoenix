@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -543,12 +544,24 @@ func TestManyCallersAfterRemoval(t *testing.T) {
 
 // T-K-21: the log of a good request and of every kind of failure holds no
 // secret, and nothing the server said in its own words, whatever it looks like.
+// Run as a program, so that this is everything it writes anywhere.
 func TestLogHoldsNothing(t *testing.T) {
 	f := newFake(t, "a")
 	m := f.enrolment(testID)
 	r := newRig(t)
 	r.write(r.p.machine, m)
-	r.start(true)
+	c := program("run", "--poll-interval", "1h", "--machine-file", r.p.machine, "--state-dir", r.p.state, "--strict-paths=false")
+	c.Stdout, c.Stderr = r.logs, r.logs
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Process.Kill()
+	r.eventually("served", func() bool { return r.raw1("a") != "" })
+	reload := func() {
+		n := f.total()
+		c.Process.Signal(syscall.SIGHUP)
+		r.eventually("asked again", func() bool { return f.total() > n })
+	}
 	const value, seal, shout = "dummy-value-1", "c2VhbC1rZXk=", "DUMMYVALUE"
 	hijack := func(text string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
@@ -582,16 +595,22 @@ func TestLogHoldsNothing(t *testing.T) {
 		func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(strings.Repeat(value, 1<<20))) },
 	} {
 		f.set(func() { f.data = h })
-		r.ask("a", "POST", "/v1/resolve", oneRef, sealHeader+": "+seal)
+		if n := f.total(); r.ask("a", "POST", "/v1/resolve", oneRef, sealHeader+": "+seal).status == 0 || f.total() == n {
+			t.Error("a request was not passed on")
+		}
 		f.set(func() { f.config = h })
-		r.reload()
+		reload()
 		f.set(func() { f.config = nil })
-		r.reload()
+		reload()
 	}
 	r.raw("a", "POST /v1/resolve HTTP/1.1\r\nHost: x\r\n"+sealHeader+": "+seal+"\r\nBad Header\r\n\r\n")
 	f.ts.Close()
 	r.ask("a", "POST", "/v1/resolve", oneRef, sealHeader+": "+seal)
-	for _, s := range []string{value, seal, shout, m.Key, "phoenix://a/b"} {
+	c.Process.Signal(syscall.SIGTERM)
+	if err := c.Wait(); err != nil {
+		t.Error(err)
+	}
+	for _, s := range []string{value, seal, shout, m.Key, m.Key[len(m.Key)-43:], "phoenix://a/b", oneRef} {
 		if strings.Contains(r.logs.String(), s) {
 			t.Error("the log holds something it must not")
 		}

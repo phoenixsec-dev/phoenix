@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"io"
 	"os"
@@ -15,17 +16,21 @@ func me() owners {
 	return owners{root: os.Geteuid(), serviceUID: os.Geteuid(), serviceGID: os.Getegid()}
 }
 
+// strict makes a rig check who owns what, as the real service does.
+func (r *rig) strict() {
+	r.p.strict = true
+	r.opt.paths, r.opt.owners = r.p, me()
+	r.opt.binary = r.p.machine + ".bin"
+	os.WriteFile(r.opt.binary, nil, 0755)
+	os.Chmod(r.opt.binary, 0755)
+}
+
 // T-K-18, A-ID-8: each thing that is wrong stops the start with one line.
 func TestStartChecks(t *testing.T) {
 	setup := func(t *testing.T) *rig {
 		r := newRig(t)
-		r.p.strict = true
-		r.opt.paths, r.opt.owners = r.p, me()
-		r.opt.binary = r.p.machine + ".bin"
-		os.WriteFile(r.opt.binary, nil, 0755)
-		os.Chmod(r.opt.binary, 0755)
+		r.strict()
 		r.write(r.p.machine, deadServer(t))
-		os.Chown(r.p.machine, -1, os.Getegid())
 		return r
 	}
 	r := setup(t)
@@ -99,11 +104,21 @@ const (
 	goodGroup  = "root:x:0:\nphoenix-local:x:990:\nalex:x:1000:alex\n"
 )
 
+// goodGroups is what id -G says when nothing is wrong.
+func goodGroups(logins []string) string {
+	number := map[string]string{"root": "0", serviceName: "990"}
+	out := ""
+	for _, l := range logins {
+		out += cmp.Or(number[l], "1000") + "\n"
+	}
+	return out
+}
+
 // T-K-18b: being in the service's group is having the key, so nobody else is.
 func TestGroupCheck(t *testing.T) {
 	with := func(passwd, group string) accounts {
 		return accounts{passwd: func() (string, error) { return passwd, nil }, group: func() (string, error) { return group, nil },
-			groups: func() (string, error) { return "990\n", nil }}
+			groups: func(logins []string) (string, error) { return goodGroups(logins), nil }}
 	}
 	if err := checkGroup(with(goodPasswd, goodGroup)); err != nil {
 		t.Fatalf("good: %v", err)
@@ -145,23 +160,39 @@ func TestGroupCheck(t *testing.T) {
 		t.Error("an unreadable list is fine")
 	}
 	// Groups that no list shows, or that cannot be asked for.
-	for name, groups := range map[string]func() (string, error){
-		"hidden group": func() (string, error) { return "990 27\n", nil }, "other group": func() (string, error) { return "27", nil },
-		"no answer": func() (string, error) { return "", errors.New("x") },
+	for name, c := range map[string]struct {
+		answer string
+		err    error
+		says   string
+	}{
+		"hidden group":  {"0\n990 27\n1000\n", nil, "no other group"},
+		"other group":   {"0\n27\n1000\n", nil, "no other group"},
+		"hidden member": {"0\n990\n1000 990\n", nil, "the login alex must not"},
+		"too few":       {"0\n990\n", nil, "cannot be read"},
+		"no answer":     {"", errors.New("x"), "x"},
 	} {
 		a := with(goodPasswd, goodGroup)
-		a.groups = groups
+		a.groups = func([]string) (string, error) { return c.answer, c.err }
 		r := newRig(t)
 		r.p.strict = true
 		lookup := func() (owners, error) { return me(), nil }
 		var out strings.Builder
-		if cmdEnroll(r.p, a, lookup, "https://127.0.0.1:1", "system", true, false, true, strings.NewReader(codeA), &out) == nil {
-			t.Errorf("%s: enroll goes ahead", name)
+		if err := cmdEnroll(r.p, a, lookup, "https://127.0.0.1:1", "system", true, false, true, strings.NewReader(codeA), &out); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if entries, _ := os.ReadDir(r.p.settings()); len(entries) != 0 {
+			t.Errorf("%s: something was written", name)
 		}
 		out.Reset()
 		if cmdDoctor(r.p, a, lookup, r.p.settings(), &out); !strings.HasPrefix(out.String(), "FAIL: the group phoenix-local: ") {
 			t.Errorf("%s: doctor does not say so", name)
 		}
+	}
+	if out, err := systemAccounts.groups([]string{"root", "root"}); err != nil || strings.Count(out, "\n") != 2 {
+		t.Errorf("id: %q %v", out, err)
+	}
+	if _, err := systemAccounts.groups([]string{"root", "no-such-login"}); err == nil {
+		t.Error("a login that cannot be asked about is fine")
 	}
 	if _, err := getent("no-such-database"); err == nil {
 		t.Error("a list that cannot be read is fine")
@@ -170,7 +201,7 @@ func TestGroupCheck(t *testing.T) {
 
 // doctor also sees what would stop the start or a socket later.
 func TestDoctor(t *testing.T) {
-	good := accounts{passwd: func() (string, error) { return goodPasswd, nil }, group: func() (string, error) { return goodGroup, nil }, groups: func() (string, error) { return "990", nil }}
+	good := accounts{passwd: func() (string, error) { return goodPasswd, nil }, group: func() (string, error) { return goodGroup, nil }, groups: func(l []string) (string, error) { return goodGroups(l), nil }}
 	lookup := func() (owners, error) { return me(), nil }
 	run := func(strict bool, do func(r *rig)) (string, error) {
 		r := newRig(t)

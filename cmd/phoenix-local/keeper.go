@@ -80,7 +80,6 @@ type keeper struct {
 	// it has not since the question was asked.
 	gen        uint64
 	refused    bool // cur was just refused: look for another before asking again
-	redecide   bool // reloaded while on a staged one: ask about live first
 	served     map[string]*endpoint
 	servedFor  string            // the machine id they were named for
 	problems   map[string]string // sockets that cannot be served, and why
@@ -168,10 +167,11 @@ func (k *keeper) load() error {
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.live == nil && live == nil || k.live != nil && live != nil && k.live.file.sameEnrolment(live.file) {
-		k.redecide = true // nothing new; whether a staged one stays is asked again
-		return nil
+	if k.live != nil && live != nil && k.live.file.sameEnrolment(live.file) {
+		live = k.live
 	}
+	// Also when it is the same: a staged one in use is chosen again, or not, as at
+	// a start, and no answer to an earlier question counts.
 	k.live = live
 	k.useLocked(live)
 	return nil
@@ -183,7 +183,7 @@ func (k *keeper) useLocked(c *credential) {
 	old := k.cur
 	k.cur = c
 	k.gen++
-	k.refused, k.redecide = false, false
+	k.refused = false
 	if c == nil {
 		k.stopped = true
 		return
@@ -269,12 +269,9 @@ const again = time.Duration(0)
 func (k *keeper) poll(ctx context.Context, backoff *time.Duration) time.Duration {
 	k.mu.Lock()
 	cur, live, gen := k.cur, k.live, k.gen
-	refused, redecide := k.refused, k.redecide
-	k.refused, k.redecide = false, false
+	refused := k.refused
+	k.refused = false
 	k.mu.Unlock()
-	if redecide && cur != nil && cur != live {
-		return k.decide(ctx, gen, backoff)
-	}
 	if cur == nil || refused {
 		return k.recover(ctx, gen, backoff)
 	}
@@ -287,7 +284,6 @@ func (k *keeper) poll(ctx context.Context, backoff *time.Duration) time.Duration
 		}
 		return k.activeDelay()
 	case configUnknown, configNotConfirmed, configAwaiting:
-		*backoff = backoffMin
 		k.mu.Lock()
 		if k.gen != gen {
 			k.mu.Unlock()
@@ -317,51 +313,6 @@ func later(backoff *time.Duration) time.Duration {
 	return d
 }
 
-// decide chooses again between the live and the staged enrolment, by the rule
-// and the files a start would go by.
-func (k *keeper) decide(ctx context.Context, gen uint64, backoff *time.Duration) time.Duration {
-	k.mu.Lock()
-	live := k.live
-	k.mu.Unlock()
-	c := config{state: configUnknown}
-	if live != nil {
-		c = live.fetchConfig(ctx)
-	}
-	switch c.state {
-	case configActive:
-		if !k.take(gen, live, c) {
-			return again
-		}
-		return k.activeDelay()
-	case configRefused: // an answer, so the live one it is
-	default:
-		switch k.tryStaged(ctx, gen) {
-		case stagedUsed:
-			*backoff = backoffMin
-			return k.activeDelay()
-		case stagedSilent:
-			if live == nil { // nothing else there is; keep it and ask again
-				return later(backoff)
-			}
-		}
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if k.gen != gen {
-		return again
-	}
-	k.useLocked(live)
-	if live != nil && (c.state == configUnknown || c.state == configNotConfirmed || c.state == configAwaiting) {
-		k.stopLocked(c.why)
-		return pollStopped
-	}
-	if live == nil {
-		return pollStopped
-	}
-	k.log.Printf("config: %s", c.why)
-	return later(backoff)
-}
-
 // recover looks for another enrolment after the one in use was refused, or when
 // there is none.
 func (k *keeper) recover(ctx context.Context, gen uint64, backoff *time.Duration) time.Duration {
@@ -388,6 +339,7 @@ func (k *keeper) recover(ctx context.Context, gen uint64, backoff *time.Duration
 	if k.gen != gen {
 		return again
 	}
+	*backoff = backoffMin
 	return pollStopped
 }
 
@@ -466,16 +418,16 @@ func (k *keeper) tryStaged(ctx context.Context, gen uint64) stagedResult {
 		return stagedNone
 	}
 	k.mu.Lock()
-	cur, live, stopped := k.cur, k.live, k.stopped
+	cur, live := k.cur, k.live
 	k.mu.Unlock()
-	c := cur
-	switch {
-	case live != nil && live.file.sameEnrolment(m), stopped && cur != nil && cur.file.sameEnrolment(m):
-		return stagedNone // that one was just refused
-	case cur == nil || !cur.file.sameEnrolment(m):
-		if c, err = newCredential(m); err != nil {
-			return stagedNone
+	for _, c := range []*credential{cur, live} {
+		if c != nil && c.file.sameEnrolment(m) {
+			return stagedNone // that one was just asked
 		}
+	}
+	c, err := newCredential(m)
+	if err != nil {
+		return stagedNone
 	}
 	cfg := c.fetchConfig(ctx)
 	switch cfg.state {

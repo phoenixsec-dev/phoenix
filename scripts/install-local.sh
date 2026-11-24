@@ -54,6 +54,13 @@ others="$(getent passwd | awk -F: -v g="$gid" -v n="$NAME" '$4 == g && $1 != n {
 [[ -z "$others" ]] || die "these logins have $NAME as their primary group: ${others//$'\n'/ }; nothing else was changed"
 members="$(getent group | awk -F: -v g="$gid" '$3 == g && $4 != "" { print $1 ": " $4 }')"
 [[ -z "$members" ]] || die "the group must have no members, but has $members; nothing else was changed"
+# A directory can give a login groups that list no members.
+logins="$(getent passwd | cut -d: -f1)"
+while IFS= read -r login; do
+  [[ "$login" != "$NAME" ]] || continue
+  has="$(id -G -- "$login")" || die "the groups of the login $login cannot be read; nothing else was changed"
+  [[ " $has " != *" $gid "* ]] || die "the login $login must not be in the group $NAME; nothing else was changed"
+done <<<"$logins"
 shell="$(getent passwd "$NAME" | cut -d: -f7)"
 case "$shell" in
   /usr/sbin/nologin | /sbin/nologin | /usr/bin/nologin | /bin/nologin | /bin/false | /usr/bin/false) ;;
