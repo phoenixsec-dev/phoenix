@@ -42,6 +42,8 @@ jobs:
         run: |
           go build -o bin/phoenix ./cmd/phoenix/
           go build -o bin/phoenix-server ./cmd/phoenix-server/
+          go build -o bin/phoenix-local ./cmd/phoenix-local/
+          GOOS=darwin go build ./...
 
   lint:
     runs-on: ubuntu-latest

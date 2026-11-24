@@ -12,11 +12,16 @@ a reverse proxy, set `dashboard.trusted_proxies`. The server needs to write smal
 `.lock` files next to its data files and the master key. Update the server first,
 then every CLI. Showing secret values in the dashboard is off until you turn it on.
 
-### Machines and identities without a token (server side)
+### Machines and identities without a token
 
-The server's half of a small per-machine service that will hand secrets to
-containers and services without a token or a `.env` file. The service itself
-follows.
+A small per-machine service that hands secrets to containers and services
+without a token or a `.env` file.
+
+- **`phoenix-local`,** the service (Linux with systemd). It holds one key for the
+  machine, makes a socket per workload in a folder of its own, and passes two
+  read-only requests on, saying which socket they came in on. Installed by
+  `scripts/install-local.sh`; `phoenix-local enroll`, `status` and `doctor` are
+  for root, the service itself runs with no permissions at all.
 
 - **Machines.** `phoenix machine add`, `confirm`, `list`, `allow`, `disallow`,
   `addresses`, `remove`. A machine enrols with a one-time code and counts only
