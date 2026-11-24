@@ -404,6 +404,8 @@ func TestFailedFolderSyncKeepsTheKeyBack(t *testing.T) {
 	os.Chmod(root, 0o300) // ours, and only we can write to it
 	defer os.Chmod(root, 0o700)
 	path := filepath.Join(root, "a", "agent.seal.key")
+	defer func() { cannotCreateIn = fsutil.CannotCreateIn }()
+	cannotCreateIn = func(d string) bool { return d == root } // now; it may have been made before
 	for _, err := range []error{os.ErrPermission, syscall.EINVAL, errors.ErrUnsupported} {
 		syncDir = func(d string) error {
 			if d == root { // ours
@@ -415,6 +417,7 @@ func TestFailedFolderSyncKeepsTheKeyBack(t *testing.T) {
 			t.Errorf("%v: %v", err, got)
 		}
 	}
+	cannotCreateIn = fsutil.CannotCreateIn
 	// The first folder that is not ours (/tmp, or whatever holds it) is the last.
 	last := ""
 	syncDir = func(d string) error {
@@ -428,34 +431,55 @@ func TestFailedFolderSyncKeepsTheKeyBack(t *testing.T) {
 	if err != nil || (fsutil.Owned(fi) && last != "/") {
 		t.Fatalf("stopped at %s", last)
 	}
+	// It may be skipped only when nothing could be made in it.
 	syncDir = func(d string) error {
 		if d == last {
 			return os.ErrPermission
 		}
 		return nil
 	}
-	_, err = ensureKeptKey(path)
-	if closed := fi.Mode().Perm()&0o022 == 0 && !fsutil.Owned(fi); closed != (err == nil) {
-		t.Errorf("%s with mode %v: %v", last, fi.Mode(), err)
+	for _, cannot := range []bool{true, false} {
+		cannotCreateIn = func(d string) bool { return cannot && d == last }
+		if _, err := ensureKeptKey(path); (err == nil) != (cannot && !fsutil.Owned(fi)) {
+			t.Errorf("cannot create in %s: %v, got %v", last, cannot, err)
+		}
 	}
 }
 
-// Where file names ignore case, agent.seal.key opens Agent.seal.key. That is
-// another agent's key.
+// Where file names ignore case, opening agent.seal.key opens Agent.seal.key. That
+// is another agent's key, also when it turned up a moment ago.
 func TestKeyFileOfAnotherSpelling(t *testing.T) {
-	defer func() { statFile = os.Stat }()
+	defer func() { readDir = os.ReadDir }()
 	dir := t.TempDir()
 	os.Chmod(dir, 0o700)
-	if _, err := makeKeptKey(filepath.Join(dir, "Agent.seal.key")); err != nil {
+	path := filepath.Join(dir, "agent.seal.key")
+	if _, err := makeKeptKey(path); err != nil {
 		t.Fatal(err)
 	}
-	statFile = func(string) (os.FileInfo, error) { return os.Stat(filepath.Join(dir, "Agent.seal.key")) }
-	_, err := loadKeptKey(filepath.Join(dir, "agent.seal.key"))
-	if err == nil || !strings.Contains(err.Error(), "spelled differently") {
+	// As such a folder lists the file that was just opened.
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, "Agent.seal.key"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readDir = func(string) ([]os.DirEntry, error) { return os.ReadDir(other) }
+	if _, err := loadKeptKey(path); err == nil || !strings.Contains(err.Error(), "spelled differently") {
 		t.Fatalf("took another agent's key file: %v", err)
 	}
-	if _, err := loadKeptKey(filepath.Join(dir, "Agent.seal.key")); err != nil {
-		t.Fatalf("its own agent: %v", err)
+	// The right name turns up after another file was opened under it.
+	readDir = func(d string) ([]os.DirEntry, error) {
+		kp, _ := crypto.GenerateSealKeyPair()
+		os.Rename(path, path+".moved")
+		if err := os.WriteFile(path, []byte(crypto.EncodeSealKey(&kp.PrivateKey)), 0o600); err != nil {
+			t.Error(err)
+		}
+		return os.ReadDir(d)
+	}
+	if _, err := loadKeptKey(path); err == nil {
+		t.Fatal("read a file that is not the one listed")
+	}
+	readDir = os.ReadDir
+	if _, err := loadKeptKey(path); err != nil {
+		t.Fatal(err)
 	}
 }
 

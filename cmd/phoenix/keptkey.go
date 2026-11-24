@@ -58,7 +58,7 @@ func keptKeyPath(agent string) (string, error) {
 
 // loadKeptKey reads a kept key. The file and its folder must be ours (or
 // root's), and the folder not writable by others: they could put their own key
-// there. The file's owner is checked on the open file, so it cannot be swapped
+// there. The file itself is checked once it is open, so it cannot be swapped
 // after the check.
 func loadKeptKey(path string) (*[32]byte, error) {
 	if err := checkKeyDir(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {
@@ -69,32 +69,31 @@ func loadKeptKey(path string) (*[32]byte, error) {
 		}
 		return nil, err
 	}
-	if err := checkSpelling(path); err != nil {
-		return nil, err
-	}
 	return crypto.LoadSealPrivateKeyIf(path, func(fi os.FileInfo) error {
 		if !trustedOwner(fi) {
 			return fmt.Errorf("%s belongs to another account", path)
 		}
-		return nil
+		return checkSpelling(path, fi)
 	})
 }
 
-// checkSpelling refuses a file that is there under another spelling. Where file
-// names ignore case, agent.seal.key also opens Agent.seal.key, which an earlier
-// keypair generate may have made for another agent.
-func checkSpelling(path string) error {
-	if _, err := statFile(path); err != nil {
-		return nil // not there at all; loading says so
-	}
-	files, err := os.ReadDir(filepath.Dir(path))
+// checkSpelling refuses an open file that is not the one the folder lists under
+// exactly this name. Where file names ignore case, agent.seal.key also opens
+// Agent.seal.key, which an earlier keypair generate may have made for another
+// agent.
+func checkSpelling(path string, open os.FileInfo) error {
+	files, err := readDir(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
 	for _, f := range files {
-		if f.Name() == filepath.Base(path) {
-			return nil
+		if f.Name() != filepath.Base(path) {
+			continue
 		}
+		if fi, err := os.Stat(path); err != nil || !os.SameFile(fi, open) {
+			return fmt.Errorf("%s was replaced while it was read; try again", path)
+		}
+		return nil
 	}
 	return fmt.Errorf("%s is the key file of an agent spelled differently; move that file elsewhere and set PHOENIX_SEAL_KEY to it for its agent", path)
 }
@@ -159,13 +158,15 @@ func makeKeptKey(path string) (*[32]byte, error) {
 var (
 	syncDir      = fsutil.SyncDir
 	trustedOwner = fsutil.TrustedOwner
-	statFile     = os.Stat
+
+	cannotCreateIn = fsutil.CannotCreateIn
+	readDir        = os.ReadDir
 )
 
 // syncOwnDirs syncs dir and the folders above it up to the first that is not
 // this account's: a run like this one may have made any of them. That one is
-// left alone when it cannot be opened and only its owner can write to it, since
-// then nothing in it was made here.
+// left alone when it cannot be opened and this account may not make anything in
+// it, since then nothing in it was made here.
 func syncOwnDirs(dir string) error {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -178,7 +179,7 @@ func syncOwnDirs(dir string) error {
 		}
 		notOurs := !fsutil.Owned(fi)
 		err = syncDir(dir)
-		if notOurs && errors.Is(err, os.ErrPermission) && fi.Mode().Perm()&0o022 == 0 {
+		if notOurs && errors.Is(err, os.ErrPermission) && cannotCreateIn(dir) {
 			err = nil
 		}
 		if err != nil {
