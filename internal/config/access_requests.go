@@ -284,6 +284,16 @@ func (c *Config) ValidateSessionStorePath() error {
 		struct{ field, path string }{"access_requests grants file", c.GrantStorePath()})
 }
 
+// ValidateSettingsStorePath is ValidateGrantStorePath for the settings file,
+// which the Settings page writes whole.
+func (c *Config) ValidateSettingsStorePath() error {
+	return c.validateOwnFile(c.SettingsStorePath(), "dashboard", "the settings file",
+		"set dashboard.settings_path to a regular file path",
+		"set dashboard.settings_path to a separate file such as %q", "phoenix-dashboard-settings.json",
+		struct{ field, path string }{"access_requests grants file", c.GrantStorePath()},
+		struct{ field, path string }{"role sessions file", c.SessionStorePath()})
+}
+
 // validateOwnFile checks that file (a file the server writes by itself) is
 // not a symlink and not the same file as another Phoenix file or one of its
 // temp files. section and what name it in errors; symlinkHint and

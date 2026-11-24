@@ -36,6 +36,8 @@ type Config struct {
 
 	// file is the path Load was given, "" if this was not loaded.
 	file string
+	// raw is what Load read there, for IsSet.
+	raw []byte
 
 	// removed lists the removed settings Load found in the file (removed.go);
 	// Validate refuses to start while any are left.
@@ -197,6 +199,9 @@ type DashboardConfig struct {
 	// X-Forwarded-For the dashboard believes. Unset = nobody: the address
 	// shown is the one the connection comes from.
 	TrustedProxies []string `json:"trusted_proxies,omitempty"`
+	// SettingsPath is where the Settings page saves what it switched off.
+	// Empty = dashboard-settings.json next to the ACL file.
+	SettingsPath string `json:"settings_path,omitempty"`
 }
 
 // NotifyOnRevealEnabled reports whether showing or copying a value pings the
@@ -340,9 +345,28 @@ func Load(path string) (*Config, error) {
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
+	cfg.raw = data
 	cfg.removed = removed.Find(data, removedSettings)
 
 	return cfg, nil
+}
+
+// IsSet reports whether the config file has this setting ("dashboard.reveal").
+// "dashboard.*" asks whether the block holds anything.
+func (c *Config) IsSet(path string) bool {
+	return removed.Has(c.raw, path)
+}
+
+// settingsFileName is the settings file, kept next to the ACL file.
+const settingsFileName = "dashboard-settings.json"
+
+// SettingsStorePath is where the Settings page saves what it switched off:
+// dashboard.settings_path, or dashboard-settings.json next to the ACL file.
+func (c *Config) SettingsStorePath() string {
+	if c.Dashboard.SettingsPath != "" {
+		return parentResolved(c.Dashboard.SettingsPath)
+	}
+	return parentResolved(rawDir(c.ACL.Path) + "/" + settingsFileName)
 }
 
 // Backend returns the effective backend name, defaulting to "file".
@@ -470,6 +494,9 @@ func (c *Config) Validate() error {
 	}
 	// Always, even without an access_requests block: the store always opens.
 	if err := c.ValidateGrantStorePath(); err != nil {
+		return err
+	}
+	if err := c.ValidateSettingsStorePath(); err != nil {
 		return err
 	}
 	return c.validateDataPaths()

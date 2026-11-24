@@ -1,0 +1,151 @@
+package settings
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/phoenixsec/phoenix/internal/fsutil"
+)
+
+// Without a file nothing is switched off and none is made. A switch is saved,
+// survives a restart, and turning it on again leaves nothing behind.
+func TestSwitchesAreSaved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dashboard-settings.json")
+	s := Open(path)
+	for sw := range known {
+		if s.Off(sw) {
+			t.Errorf("%s is off without a file", sw)
+		}
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("opening made a file")
+	}
+	if err := errors.Join(s.Set(Reveal, false), s.Set(RequestAlerts, false), s.Set(RequestAlerts, true)); err != nil {
+		t.Fatal(err)
+	}
+	s = Open(path)
+	if !reflect.DeepEqual(s.SwitchedOff(), []Switch{Reveal}) || s.Problem() != "" {
+		t.Errorf("after a restart: %v, problem %q", s.SwitchedOff(), s.Problem())
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0600 {
+		t.Errorf("mode %v", fi.Mode())
+	}
+	if s.Set("no-such-switch", false) == nil {
+		t.Error("an unknown switch was saved")
+	}
+	var none *Store
+	if none.Off(Reveal) || none.Problem() != "" || none.Set(Reveal, false) == nil {
+		t.Error("a nil store must have nothing off and save nothing")
+	}
+	none.Hold()()
+}
+
+// A file that cannot be used puts every switch on its safe side; the next
+// change writes a good one.
+func TestUnusableFileIsSafeSide(t *testing.T) {
+	for name, content := range map[string]string{
+		"empty": "", "cut off": `{"version":1,"switched_off":["al`, "null": "null", "no list": `{"version":1}`,
+		"newer layout": `{"version":2,"switched_off":[]}`, "wrong type": `{"version":1,"switched_off":"show_secrets"}`,
+		"too big": `{"version":1,"switched_off":[]}` + string(make([]byte, maxFileSize)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "s.json")
+			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			s := Open(path)
+			if s.Problem() == "" || !s.Off(Reveal) || !s.Off(Always) || !s.Off(Requests) || s.Off(RevealAlerts) || s.Off(RequestAlerts) {
+				t.Fatalf("problem %q, off %v", s.Problem(), s.SwitchedOff())
+			}
+			if b, _ := os.ReadFile(path); string(b) != content {
+				t.Error("opening changed the file")
+			}
+			if err := s.Set(Requests, true); err != nil {
+				t.Fatal(err)
+			}
+			if s = Open(path); s.Problem() != "" || !reflect.DeepEqual(s.SwitchedOff(), []Switch{Always, Reveal}) {
+				t.Errorf("after a change: problem %q, off %v", s.Problem(), s.SwitchedOff())
+			}
+		})
+	}
+	if s := Open(t.TempDir()); s.Problem() == "" || !s.Off(Reveal) || s.Set(Reveal, true) == nil {
+		t.Error("a directory in its place is not a settings file")
+	}
+}
+
+// A newer server's switch survives a change made by this one.
+func TestUnknownSwitchIsKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.json")
+	os.WriteFile(path, []byte(`{"version":1,"switched_off":["later"]}`), 0600)
+	s := Open(path)
+	if err := s.Set(Always, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := Open(path).SwitchedOff(); !reflect.DeepEqual(got, []Switch{Always, "later"}) {
+		t.Errorf("got %v", got)
+	}
+}
+
+// A failed write changes neither the file nor what is in force. When only the
+// last sync failed the file is already new, so the new state is in force.
+func TestFailedSave(t *testing.T) {
+	boom := errors.New("injected")
+	for name, ops := range map[string]fsutil.AtomicOps{
+		"write":  {Write: func(f *os.File, b []byte) error { f.Write(b[:1]); return boom }},
+		"fsync":  {SyncFile: func(*os.File) error { return boom }},
+		"rename": {Rename: func(string, string) error { return boom }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "s.json")
+			s := Open(path)
+			if err := s.Set(Always, false); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := os.ReadFile(path)
+			s.ops = ops
+			if err := s.Set(Always, true); err == nil || errors.Is(err, fsutil.ErrDirSyncFailed) {
+				t.Fatalf("err = %v", err)
+			}
+			if err := s.Set(Reveal, false); err == nil {
+				t.Fatal("saved")
+			}
+			if after, _ := os.ReadFile(path); string(after) != string(before) || !s.Off(Always) || s.Off(Reveal) {
+				t.Errorf("off %v, file changed: %v", s.SwitchedOff(), string(after) != string(before))
+			}
+			if left, _ := os.ReadDir(dir); len(left) != 1 {
+				t.Errorf("%d files left behind", len(left)-1)
+			}
+		})
+	}
+	path := filepath.Join(t.TempDir(), "s.json")
+	s := Open(path)
+	s.ops = fsutil.AtomicOps{SyncDir: func(string) error { return boom }}
+	if err := s.Set(Reveal, false); !errors.Is(err, fsutil.ErrDirSyncFailed) || !s.Off(Reveal) || !Open(path).Off(Reveal) {
+		t.Errorf("err %v, in force %v", err, s.SwitchedOff())
+	}
+}
+
+// A change waits for whoever is acting on the old state.
+func TestHold(t *testing.T) {
+	s := Open(filepath.Join(t.TempDir(), "s.json"))
+	release := s.Hold()
+	done := make(chan error)
+	go func() { done <- s.Set(Always, false) }()
+	select {
+	case <-done:
+		t.Fatal("changed while held")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if s.Off(Always) {
+		t.Error("in force while held")
+	}
+	release()
+	if err := <-done; err != nil || !s.Off(Always) {
+		t.Errorf("err %v, off %v", err, s.Off(Always))
+	}
+}
