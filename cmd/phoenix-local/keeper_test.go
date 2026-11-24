@@ -1295,12 +1295,21 @@ func TestReloadDuringPoll(t *testing.T) {
 					io.WriteString(w, `{"status":"active","name":"nas","sockets":["a"]}`)
 				}
 			})
+			free := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(free)
 			r.k.pollNow()
-			<-asked
+			select {
+			case <-asked:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the staged one was not asked about")
+			}
 			os.Remove(r.p.staged())
 			r.k.reload()
-			close(release)
-			for d := r.delay(); d != pollStopped; d = r.delay() {
+			free()
+			for end := time.Now().Add(5 * time.Second); r.delay() != pollStopped; {
+				if time.Now().After(end) {
+					t.Fatal("it did not settle")
+				}
 			}
 			if r.k.admitting() {
 				t.Errorf("live %v, in use %v: the removed staged one is used", withLive, inUse)

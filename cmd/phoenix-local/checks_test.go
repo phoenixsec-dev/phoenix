@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -105,20 +106,15 @@ const (
 )
 
 // goodGroups is what id -G says when nothing is wrong.
-func goodGroups(logins []string) string {
-	number := map[string]string{"root": "0", serviceName: "990"}
-	out := ""
-	for _, l := range logins {
-		out += cmp.Or(number[l], "1000") + "\n"
-	}
-	return out
+func goodGroups(login string) (string, error) {
+	return cmp.Or(map[string]string{"root": "0\n", serviceName: "990\n"}[login], "1000\n"), nil
 }
 
 // T-K-18b: being in the service's group is having the key, so nobody else is.
 func TestGroupCheck(t *testing.T) {
 	with := func(passwd, group string) accounts {
 		return accounts{passwd: func() (string, error) { return passwd, nil }, group: func() (string, error) { return group, nil },
-			groups: func(logins []string) (string, error) { return goodGroups(logins), nil }}
+			groups: goodGroups}
 	}
 	if err := checkGroup(with(goodPasswd, goodGroup)); err != nil {
 		t.Fatalf("good: %v", err)
@@ -161,18 +157,23 @@ func TestGroupCheck(t *testing.T) {
 	}
 	// Groups that no list shows, or that cannot be asked for.
 	for name, c := range map[string]struct {
-		answer string
-		err    error
-		says   string
+		login, answer string
+		err           error
+		says          string
 	}{
-		"hidden group":  {"0\n990 27\n1000\n", nil, "no other group"},
-		"other group":   {"0\n27\n1000\n", nil, "no other group"},
-		"hidden member": {"0\n990\n1000 990\n", nil, "the login alex must not"},
-		"too few":       {"0\n990\n", nil, "cannot be read"},
-		"no answer":     {"", errors.New("x"), "x"},
+		"hidden group":  {serviceName, "990 27\n", nil, "no other group"},
+		"other group":   {serviceName, "27\n", nil, "no other group"},
+		"hidden member": {"alex", "1000 990\n", nil, "the login alex must not"},
+		"nothing said":  {"alex", "\n", nil, "cannot be read"},
+		"no answer":     {"alex", "", errors.New("no such login"), "no such login"},
 	} {
 		a := with(goodPasswd, goodGroup)
-		a.groups = func([]string) (string, error) { return c.answer, c.err }
+		a.groups = func(login string) (string, error) {
+			if login == c.login {
+				return c.answer, c.err
+			}
+			return goodGroups(login)
+		}
 		r := newRig(t)
 		r.p.strict = true
 		lookup := func() (owners, error) { return me(), nil }
@@ -188,11 +189,21 @@ func TestGroupCheck(t *testing.T) {
 			t.Errorf("%s: doctor does not say so", name)
 		}
 	}
-	if out, err := systemAccounts.groups([]string{"root", "root"}); err != nil || strings.Count(out, "\n") != 2 {
-		t.Errorf("id: %q %v", out, err)
-	}
-	if _, err := systemAccounts.groups([]string{"root", "no-such-login"}); err == nil {
-		t.Error("a login that cannot be asked about is fine")
+	// The system's own list, with an id that takes one login, as some do.
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "id"), []byte("#!/bin/sh\n[ \"$#\" = 3 ] && [ \"$1 $2\" = '-G --' ] || exit 1\n"+
+		"case \"$3\" in gone) exit 1 ;; phoenix-local) echo 990 ;; member) echo 1000 990 ;; *) echo 1000 ;; esac\n"), 0755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	for passwd, says := range map[string]string{
+		goodPasswd: "",
+		goodPasswd + "member:x:1001:1001::/:/bin/sh\n": "the login member must not",
+		goodPasswd + "gone:x:1002:1002::/:/bin/sh\n":   "the login gone cannot be read",
+	} {
+		a := with(passwd, goodGroup)
+		a.groups = systemAccounts.groups
+		if err := checkGroup(a); (err == nil) != (says == "") || err != nil && !strings.Contains(err.Error(), says) {
+			t.Errorf("%q: %v", says, err)
+		}
 	}
 	if _, err := getent("no-such-database"); err == nil {
 		t.Error("a list that cannot be read is fine")
@@ -201,7 +212,7 @@ func TestGroupCheck(t *testing.T) {
 
 // doctor also sees what would stop the start or a socket later.
 func TestDoctor(t *testing.T) {
-	good := accounts{passwd: func() (string, error) { return goodPasswd, nil }, group: func() (string, error) { return goodGroup, nil }, groups: func(l []string) (string, error) { return goodGroups(l), nil }}
+	good := accounts{passwd: func() (string, error) { return goodPasswd, nil }, group: func() (string, error) { return goodGroup, nil }, groups: goodGroups}
 	lookup := func() (owners, error) { return me(), nil }
 	run := func(strict bool, do func(r *rig)) (string, error) {
 		r := newRig(t)

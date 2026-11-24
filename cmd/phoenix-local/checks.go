@@ -154,23 +154,19 @@ func startChecks(p paths, o owners, binary string) []check {
 // accounts is the machine's logins and groups; tests inject text.
 type accounts struct {
 	passwd, group func() (string, error)
-	// groups is which groups each login really has, by number, one line each.
-	groups func(logins []string) (string, error)
+	// groups is which groups a login really has, by number.
+	groups func(login string) (string, error)
 }
 
 var systemAccounts = accounts{
 	passwd: func() (string, error) { return getent("passwd") },
 	group:  func() (string, error) { return getent("group") },
-	groups: func(logins []string) (string, error) {
-		var all strings.Builder
-		for some := range slices.Chunk(logins, 500) {
-			out, err := exec.Command("id", append([]string{"-G", "--"}, some...)...).Output()
-			if err != nil {
-				return "", errors.New("the groups of the logins cannot be read (id -G failed)")
-			}
-			all.Write(out)
+	groups: func(login string) (string, error) {
+		out, err := exec.Command("id", "-G", "--", login).Output() // not every id takes two logins
+		if err != nil {
+			return "", fmt.Errorf("the groups of the login %s cannot be read (id -G failed)", login)
 		}
-		return all.String(), nil
+		return string(out), nil
 	},
 }
 
@@ -244,20 +240,15 @@ func checkGroup(a accounts) error {
 		return fmt.Errorf("there is no login %s", serviceName)
 	}
 	// A directory can give a login groups that list no members.
-	var logins []string
 	for _, f := range colonLines(passwd, 7) {
-		logins = append(logins, f[0])
-	}
-	text, err := a.groups(logins)
-	if err != nil {
-		return err
-	}
-	lines := strings.Split(strings.TrimSpace(text), "\n")
-	if len(lines) != len(logins) {
-		return errors.New("the groups of the logins cannot be read")
-	}
-	for i, l := range logins {
-		switch has := strings.Fields(lines[i]); {
+		l := f[0]
+		text, err := a.groups(l)
+		if err != nil {
+			return err
+		}
+		switch has := strings.Fields(text); {
+		case len(has) == 0:
+			return fmt.Errorf("the groups of the login %s cannot be read", l)
 		case l == serviceName && !slices.Equal(has, []string{gid}):
 			return fmt.Errorf("the login %s must be in no other group; it has the groups %s", l, strings.Join(has, " "))
 		case l != serviceName && slices.Contains(has, gid):
