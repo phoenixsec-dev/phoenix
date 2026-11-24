@@ -388,7 +388,8 @@ func TestCmdResolveSealedPartialErrors(t *testing.T) {
 			},
 		})
 	}, func() {
-		err := cmdResolve([]string{"phoenix://ns/good", "phoenix://ns/bad"})
+		var err error
+		captureStdout(t, func() { err = cmdResolve([]string{"phoenix://ns/good", "phoenix://ns/bad"}) })
 		if err == nil {
 			t.Fatal("expected error for partial failure")
 		}
