@@ -1,0 +1,462 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// TestMain lets a test run this program for real: the test binary, told to. The
+// name must not start with PHOENIX_, which exec takes from its child.
+func TestMain(m *testing.M) {
+	if os.Getenv("RUN_PHOENIX_CLI") == "1" {
+		os.Args[0] = "phoenix"
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// ran is how a run of the program ended.
+type ran struct {
+	exit        int
+	out, errOut string
+	took        time.Duration
+}
+
+// runCLI runs the program with this environment and no other PHOENIX_ setting.
+func runCLI(t *testing.T, env []string, args ...string) ran {
+	t.Helper()
+	c := exec.Command(os.Args[0], args...)
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "PHOENIX_") && !strings.HasPrefix(e, "HOME=") {
+			c.Env = append(c.Env, e)
+		}
+	}
+	c.Env = append(c.Env, "RUN_PHOENIX_CLI=1", "HOME="+t.TempDir())
+	c.Env = append(c.Env, env...)
+	var out, errOut bytes.Buffer
+	c.Stdout, c.Stderr = &out, &errOut
+	start := time.Now()
+	err := c.Run()
+	if c.ProcessState == nil {
+		t.Fatal(err)
+	}
+	return ran{c.ProcessState.ExitCode(), out.String(), errOut.String(), time.Since(start)}
+}
+
+// fakeService is a local service: it records requests and answers with the next
+// handler, or the last one again.
+type fakeService struct {
+	path string
+	l    net.Listener
+	mu   sync.Mutex
+	reqs []*http.Request
+	next []http.HandlerFunc
+}
+
+// newService listens on a short path, since a socket path has little room.
+func newService(t *testing.T, answers ...http.HandlerFunc) *fakeService {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "phxc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	f := &fakeService{path: filepath.Join(dir, "s"), next: answers}
+	f.listen(t)
+	return f
+}
+
+func (f *fakeService) listen(t *testing.T) {
+	os.Remove(f.path)
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: f.path, Net: "unix"})
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	l.SetUnlinkOnClose(false)
+	f.l = l
+	srv := &http.Server{Handler: f, ErrorLog: log.New(io.Discard, "", 0)}
+	go srv.Serve(l)
+	t.Cleanup(func() { srv.Close() })
+}
+
+func (f *fakeService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	f.mu.Lock()
+	f.reqs = append(f.reqs, r)
+	h := f.next[0]
+	if len(f.next) > 1 {
+		f.next = f.next[1:]
+	}
+	f.mu.Unlock()
+	h(w, r)
+}
+
+// seen returns the requests so far.
+func (f *fakeService) seen() []*http.Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.reqs)
+}
+
+// says is a refusal as the local service writes it.
+func says(status int, code, text string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		json.NewEncoder(w).Encode(map[string]string{"error": "request_failed", "code": code, "detail": text, "next_step": "ask_user"})
+	}
+}
+
+// resolves answers a resolve with one harmless value.
+func resolves(w http.ResponseWriter, _ *http.Request) {
+	io.WriteString(w, `{"values":{"phoenix://app/x":"dummy"}}`)
+}
+
+// drops ends the connection half-way through an answer.
+func drops(w http.ResponseWriter, _ *http.Request) {
+	c, _, _ := w.(http.Hijacker).Hijack()
+	io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+	c.Close()
+}
+
+// execX runs one reference through exec, checking the value without showing it.
+var execX = []string{"exec", "--env", "X=phoenix://app/x", "--", "sh", "-c", `test "$X" = dummy`}
+
+const bare = "no auth configured: set PHOENIX_TOKEN (and optionally PHOENIX_ROLE)"
+
+// T-C-1: which mode a run is in.
+func TestAuthMode(t *testing.T) {
+	f := newService(t, resolves)
+	none := f.path + ".none"
+	file := f.path + ".file"
+	os.WriteFile(file, nil, 0600)
+	oldToken := token
+	t.Cleanup(func() { token, socketChoice.path = oldToken, "" })
+	for _, auth := range []string{"", "socket", "token", "junk"} {
+		for _, tok := range []string{"", "t"} {
+			for _, role := range []string{"", "r"} {
+				for _, sock := range []string{f.path, none, file} {
+					t.Setenv("PHOENIX_AUTH", auth)
+					t.Setenv("PHOENIX_TOKEN", tok)
+					t.Setenv("PHOENIX_ROLE", role)
+					t.Setenv("PHOENIX_SOCKET", sock)
+					token, socketChoice.path = tok, ""
+					want := ""
+					if auth == "socket" || auth == "" && tok == "" && role == "" && sock == f.path {
+						want = sock
+					}
+					got, err := authMode()
+					if got != want || (err != nil) != (auth == "junk") {
+						t.Errorf("auth %q token %v role %v socket %q: %q %v", auth, tok != "", role != "", filepath.Ext(sock), got, err)
+					}
+				}
+			}
+		}
+	}
+	// A run that began with a socket stays with it.
+	t.Setenv("PHOENIX_AUTH", "")
+	t.Setenv("PHOENIX_SOCKET", f.path)
+	token, socketChoice.path = "", ""
+	os.Unsetenv("PHOENIX_TOKEN")
+	os.Unsetenv("PHOENIX_ROLE")
+	if !usesSocket() {
+		t.Fatal("no socket")
+	}
+	t.Setenv("PHOENIX_SOCKET", none)
+	if !usesSocket() {
+		t.Error("it went looking for a token")
+	}
+
+	for _, args := range [][]string{execX, {"whoami"}, {"get", "app/x"}, {"pending"}} {
+		r := runCLI(t, []string{"PHOENIX_AUTH=junk", "PHOENIX_SOCKET=" + f.path}, args...)
+		if r.exit != 2 || !strings.Contains(r.errOut, "PHOENIX_AUTH must be socket or token") {
+			t.Errorf("junk, %s: exit %d %q", args[0], r.exit, r.errOut)
+		}
+	}
+	if n := len(f.seen()); n != 0 {
+		t.Errorf("%d requests", n)
+	}
+}
+
+// T-C-2: without a token, a role or a socket nothing is different.
+func TestNoAuth(t *testing.T) {
+	env := []string{"PHOENIX_SOCKET=/nonexistent/s"}
+	policy := filepath.Join(t.TempDir(), "p.json")
+	os.WriteFile(policy, []byte(`{"attestation":{}}`), 0600)
+	for _, args := range [][]string{{"version"}, {"help"}, {"policy", "show", "app/x"}, {"policy", "test", "-a", "app", "-i", "192.0.2.1", "app/x"}} {
+		for _, auth := range []string{"", "socket", "junk"} { // none of them asks
+			if r := runCLI(t, append(env, "PHOENIX_POLICY="+policy, "PHOENIX_AUTH="+auth), args...); r.exit != 0 {
+				t.Errorf("%v %q: exit %d %q", args, auth, r.exit, r.errOut)
+			}
+		}
+	}
+	for _, auth := range []string{"", "token"} {
+		if r := runCLI(t, append(env, "PHOENIX_AUTH="+auth), execX...); r.exit != 1 || r.errOut != "error: "+bare+"\n" {
+			t.Errorf("%q: exit %d %q", auth, r.exit, r.errOut)
+		}
+	}
+}
+
+// T-C-3, T-C-4, T-C-4b: a token, a role and their settings change nothing over a
+// socket, and none of it is sent or read.
+func TestSocketSendsNoCredential(t *testing.T) {
+	var tokenHits int
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { tokenHits++ }))
+	defer ts.Close()
+	denied := func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"values":{},"errors":{"phoenix://app/x":"denied"},"error_codes":{"phoenix://app/x":{"code":"ACL_DENIED"}}}`)
+	}
+	for name, c := range map[string]struct {
+		h    http.HandlerFunc
+		exit int
+	}{"good": {resolves, 0}, "denied": {denied, 1}} {
+		f := newService(t, c.h)
+		home := t.TempDir()
+		os.MkdirAll(filepath.Join(home, ".phoenix"), 0700)
+		os.WriteFile(filepath.Join(home, ".phoenix", "session-seal-worker.key"), []byte("not a key"), 0600)
+		r := runCLI(t, []string{"HOME=" + home, "PHOENIX_AUTH=socket", "PHOENIX_SOCKET=" + f.path, "PHOENIX_TOKEN=fake-token", "PHOENIX_ROLE=worker",
+			"PHOENIX_CA_CERT=/nonexistent/ca.pem", "PHOENIX_CLIENT_CERT=/nonexistent/c.pem", "PHOENIX_SERVER=" + strings.Replace(ts.URL, "127.0.0.1", "phoenix.invalid", 1)}, execX...)
+		if r.exit != c.exit || strings.Contains(r.errOut, "warning") || strings.Contains(r.errOut, "key") || c.exit == 0 && r.errOut != "" {
+			t.Errorf("%s: exit %d %q", name, r.exit, r.errOut)
+		}
+		reqs := f.seen()
+		if len(reqs) != 1 {
+			t.Fatalf("%s: %d requests", name, len(reqs))
+		}
+		want := []string{"Content-Length", "Content-Type", "User-Agent"}
+		var got []string
+		for h := range reqs[0].Header {
+			got = append(got, h)
+		}
+		slices.Sort(got)
+		if reqs[0].RequestURI != "/v1/resolve" || reqs[0].Method != "POST" || !slices.Equal(slices.DeleteFunc(got, func(h string) bool { return h == "Connection" || h == "Accept-Encoding" }), want) {
+			t.Errorf("%s: %s %s with %v", name, reqs[0].Method, reqs[0].RequestURI, got)
+		}
+		if entries, _ := os.ReadDir(filepath.Join(home, ".phoenix")); len(entries) != 1 {
+			t.Errorf("%s: something was written to the home folder", name)
+		}
+	}
+	if tokenHits != 0 {
+		t.Error("the server was asked directly")
+	}
+	// Only PHOENIX_SEAL_KEY is used for sealing.
+	f := newService(t, resolves)
+	if r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path, "PHOENIX_SEAL_KEY=/nonexistent/k"}, execX...); r.exit != 1 || !strings.Contains(r.errOut, "seal key") || len(f.seen()) != 0 {
+		t.Errorf("seal key: exit %d %q", r.exit, r.errOut)
+	}
+}
+
+// T-C-4: the plaintext warning belongs to the server's address, not to a socket.
+func TestNoPlaintextWarning(t *testing.T) {
+	f := newService(t, resolves)
+	env := []string{"PHOENIX_SERVER=http://phoenix.example:9090", "PHOENIX_SOCKET=" + f.path}
+	if r := runCLI(t, env, execX...); r.exit != 0 || r.errOut != "" {
+		t.Errorf("exit %d %q", r.exit, r.errOut)
+	}
+	if r := runCLI(t, append(env, "PHOENIX_AUTH=token"), execX...); !strings.Contains(r.errOut, "phoenix.example") {
+		t.Error("a token run is not warned")
+	}
+}
+
+// T-C-5: every command that needs a token says so and sends nothing. The list is
+// all commands there are, so a new one is refused too.
+func TestSocketRefusesCommands(t *testing.T) {
+	f := newService(t, resolves)
+	works := []string{"exec", "resolve", "verify", "openclaw-exec-provider", "whoami", "version", "help", "policy show", "policy test", "emergency get"}
+	parents := []string{"agent", "policy", "emergency", "sessions", "keypair", "machine"}
+	env := filepath.Join(t.TempDir(), "x.env")
+	os.WriteFile(env, []byte("A=b\n"), 0600)
+	rq := "req_" + strings.Repeat("a1", 16)
+	args := map[string]string{
+		"get": "app/x", "set": "app/x --value-stdin", "delete": "app/x", "info": "app/x", "describe": "app/x -d y", "export": "app/ -f env", "import": env + " -p app/",
+		"agent create": "x --no-token --acl app/*:list", "agent set": "x --who y", "agent show": "x", "agent delete": "x", "agent set-token": "x --token-stdin", "agent remove-token": "x",
+		"machine add": "nas", "machine confirm": "nas e-f", "machine remove": "nas", "machine addresses": "nas any", "machine allow": "nas --socket a --as b", "machine disallow": "nas --socket a",
+		"sessions info": "x", "sessions revoke": "x", "keypair generate": "x", "keypair show": "x", "request": "app/x --reason y", "request status": rq,
+		"approve": rq + " --yes", "deny": rq, "grants revoke": "gnt_" + rq[4:], "ssh": "nas",
+	}
+	n := 0
+	for _, name := range append(allCommands, "agent set", "agent show") {
+		if slices.Contains(works, name) || slices.Contains(parents, name) || strings.HasPrefix(name, "-") {
+			continue
+		}
+		n++
+		argv := append(strings.Fields(name), strings.Fields(args[name])...)
+		want := "error: `phoenix " + name + "` is not available through the local Phoenix service yet. Use `phoenix exec`, or a token (PHOENIX_TOKEN).\n"
+		for _, env := range [][]string{{"PHOENIX_AUTH=socket", "PHOENIX_TOKEN=phxs_fake"}, {}} {
+			if r := runCLI(t, append(env, "PHOENIX_SOCKET="+f.path), argv...); r.exit != 2 || r.errOut != want || r.out != "" {
+				t.Errorf("%s: exit %d %q %q", name, r.exit, r.errOut, r.out)
+			}
+		}
+	}
+	if r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "ssh", "--list"); r.exit != 2 {
+		t.Errorf("ssh --list: exit %d", r.exit)
+	}
+	if n < 30 || len(f.seen()) != 0 {
+		t.Errorf("%d commands, %d requests", n, len(f.seen()))
+	}
+	// And each command there is was in one list or the other.
+	for name := range cmdSpecs {
+		if !slices.Contains(allCommands, name) && !slices.Contains(parents, name) && name != "agent set" && name != "agent show" {
+			t.Errorf("%s is not covered", name)
+		}
+	}
+}
+
+const notThere = "error: Phoenix's local service isn't answering on this machine ("
+
+// T-C-6: waiting for the service.
+func TestSocketWait(t *testing.T) {
+	stopped := func() *fakeService {
+		f := newService(t, resolves)
+		f.l.Close()
+		return f
+	}
+	f := stopped()
+	go func() { time.Sleep(time.Second); f.listen(t) }()
+	if r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, execX...); r.exit != 0 || r.took < 900*time.Millisecond {
+		t.Errorf("started later: exit %d after %v %q", r.exit, r.took, r.errOut)
+	}
+	for name, c := range map[string]struct {
+		path, wait string
+		args       []string
+		min, max   time.Duration
+	}{
+		"no waiting":   {stopped().path, "0", execX, 0, 900 * time.Millisecond},
+		"whole budget": {stopped().path, "1", execX, 700 * time.Millisecond, 2 * time.Second},
+		"whoami":       {stopped().path, "0", []string{"whoami"}, 0, 900 * time.Millisecond},
+		"own timeout":  {stopped().path, "30", append([]string{"exec", "--timeout", "1s"}, execX[1:]...), 700 * time.Millisecond, 2 * time.Second},
+		"no socket":    {"/nonexistent/s", "30", execX, 0, 900 * time.Millisecond},
+		"not a socket": {"/dev/null", "1", execX, 0, 2 * time.Second},
+		"default wait": {"/nonexistent/s", "", []string{"resolve", "phoenix://app/x"}, 0, 900 * time.Millisecond},
+	} {
+		r := runCLI(t, []string{"PHOENIX_AUTH=socket", "PHOENIX_SOCKET=" + c.path, "PHOENIX_SOCKET_WAIT=" + c.wait}, c.args...)
+		if r.exit != 69 || !strings.HasPrefix(r.errOut, notThere+c.path+": ") || !strings.HasSuffix(r.errOut, "). Nothing was sent.\n") {
+			t.Errorf("%s: exit %d %q", name, r.exit, r.errOut)
+		}
+		if r.took < c.min || r.took > c.max+2*time.Second {
+			t.Errorf("%s: took %v", name, r.took)
+		}
+	}
+	for _, bad := range []string{"x", "-1", "1.5", "99999999"} {
+		if r := runCLI(t, []string{"PHOENIX_AUTH=socket", "PHOENIX_SOCKET=/nonexistent/s", "PHOENIX_SOCKET_WAIT=" + bad}, execX...); r.exit != 2 || !strings.Contains(r.errOut, "PHOENIX_SOCKET_WAIT") {
+			t.Errorf("wait %q: exit %d %q", bad, r.exit, r.errOut)
+		}
+	}
+}
+
+// T-C-7, T-C-8: which answers are asked for again, and how often.
+func TestSocketRetries(t *testing.T) {
+	noAnswer, busy := says(504, "NO_ANSWER", "No answer. Try again."), says(503, "BUSY", "Busy. Try again.")
+	for name, c := range map[string]struct {
+		answers  []http.HandlerFunc
+		wait     string
+		exit     int
+		requests int
+		says     string
+	}{
+		"no answer once": {[]http.HandlerFunc{noAnswer, resolves}, "", 0, 2, ""},
+		"busy once":      {[]http.HandlerFunc{busy, resolves}, "", 0, 2, ""},
+		"dropped twice":  {[]http.HandlerFunc{drops, drops, resolves}, "", 0, 3, ""},
+		"no answer":      {[]http.HandlerFunc{noAnswer}, "", 1, 3, "error: No answer. Try again.\n"},
+		"busy":           {[]http.HandlerFunc{busy}, "", 1, 3, "error: Busy. Try again.\n"},
+		"mixed":          {[]http.HandlerFunc{noAnswer, drops, busy, resolves}, "", 1, 3, "error: Busy. Try again.\n"},
+		"dropped":        {[]http.HandlerFunc{drops}, "", 69, 3, "gave no complete answer"},
+		"short budget":   {[]http.HandlerFunc{noAnswer}, "1", 1, 2, "error: No answer. Try again.\n"},
+		"no budget":      {[]http.HandlerFunc{noAnswer, resolves}, "0", 1, 1, "error: No answer. Try again.\n"},
+		"not recognized": {[]http.HandlerFunc{says(403, "NOT_RECOGNIZED", "Not recognized. (ref a1b2c3d4)")}, "", 1, 1, "error: Not recognized. (ref a1b2c3d4)\n"},
+		"not set up":     {[]http.HandlerFunc{says(503, "NOT_SET_UP", "Not set up. (ref a1b2c3d4)")}, "", 1, 1, "error: Not set up. (ref a1b2c3d4)\n"},
+		"not available":  {[]http.HandlerFunc{says(403, "OPERATION_NOT_AVAILABLE", "Not yet.")}, "", 1, 1, "error: Not yet.\n"},
+		"unreachable":    {[]http.HandlerFunc{says(502, "SERVER_UNREACHABLE", "Can't be reached.")}, "", 1, 1, "error: Can't be reached.\n"},
+		"server's own":   {[]http.HandlerFunc{says(403, "IDENTITY_CHANGED", "Changed.")}, "", 1, 1, "[IDENTITY_CHANGED] Changed."},
+	} {
+		f := newService(t, c.answers...)
+		r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path, "PHOENIX_SOCKET_WAIT=" + c.wait}, execX...)
+		if r.exit != c.exit || len(f.seen()) != c.requests || !strings.Contains(r.errOut, c.says) || strings.HasPrefix(c.says, "error: ") && r.errOut != c.says {
+			t.Errorf("%s: exit %d, %d requests, %q", name, r.exit, len(f.seen()), r.errOut)
+		}
+		if r.took > 4*time.Second {
+			t.Errorf("%s: took %v", name, r.took)
+		}
+	}
+}
+
+// T-C-9: a child of exec gets none of the settings, and so not the parent's own
+// socket.
+func TestExecChildHasNoSocket(t *testing.T) {
+	got := childEnv([]string{"PHOENIX_AUTH=socket", "PHOENIX_SOCKET=/x", "PHOENIX_SOCKET_WAIT=3", "A=b"}, false)
+	if !slices.Equal(got, []string{"A=b"}) {
+		t.Errorf("the child gets %v", got)
+	}
+	if _, err := os.Stat(defaultSocket); err == nil {
+		t.Skip("this machine has a socket at the default path")
+	}
+	f := newService(t, resolves)
+	r := runCLI(t, []string{"PHOENIX_AUTH=socket", "PHOENIX_SOCKET=" + f.path}, "exec", "--env", "X=phoenix://app/x", "--", os.Args[0], "whoami")
+	if r.exit != 1 || r.errOut != "error: "+bare+"\n" || len(f.seen()) != 1 {
+		t.Errorf("exit %d %q", r.exit, r.errOut)
+	}
+}
+
+// T-C-10: a token is used although there is a socket.
+func TestTokenBeatsSocket(t *testing.T) {
+	var auth string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		resolves(w, r)
+	}))
+	defer ts.Close()
+	f := newService(t, resolves)
+	if r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path, "PHOENIX_SERVER=" + ts.URL, "PHOENIX_TOKEN=fake-token"}, execX...); r.exit != 0 {
+		t.Errorf("exit %d %q", r.exit, r.errOut)
+	}
+	if auth != "Bearer fake-token" || len(f.seen()) != 0 {
+		t.Error("the token was not used")
+	}
+}
+
+// T-C-12 and the other commands that work over a socket.
+func TestSocketCommands(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "refs")
+	os.WriteFile(file, []byte("a: phoenix://app/x\nb: phoenix://app/sealed\n"), 0600)
+	f := newService(t, func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"values":{"phoenix://app/x":"dummy"},"errors":{"phoenix://app/sealed":"sealed required"}}`)
+	})
+	for target, args := range map[string][]string{"/v1/resolve": {"verify", file}, "/v1/resolve?dry_run=true": {"verify", file, "--dry-run"}} {
+		r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, args...)
+		ok, bad := strings.Contains(r.out, "phoenix://app/x "), strings.Contains(r.out, "FAIL (sealed required)")
+		if reqs := f.seen(); r.exit != 1 || !ok || !bad || !strings.Contains(r.out, "1 OK, 1 FAIL") || reqs[len(reqs)-1].RequestURI != target {
+			t.Errorf("%v: exit %d", args, r.exit)
+		}
+	}
+	f = newService(t, resolves)
+	if r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "resolve", "phoenix://app/x"); r.exit != 0 || r.out != "dummy" {
+		t.Errorf("resolve: exit %d", r.exit)
+	}
+	for authority, line := range map[string]string{"service-admin": "identity:  app   (authority service-admin)", "": "identity:  app"} {
+		f = newService(t, func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, `{"agent":"app","auth_method":"local-service","machine":"nas","socket":"a","who":"","authority":%q,"attested":true,`+
+				`"acl":[{"path":"app/*","actions":["list","read_value"]},{"path":"b/*","actions":["read_value"]}],"note":"x"}`, authority)
+		})
+		want := "auth:      local service\nmachine:   nas\nsocket:    a\n" + line + "\naccess:    app/*  list,read_value\naccess:    b/*  read_value\n"
+		r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "whoami")
+		if reqs := f.seen(); r.exit != 0 || r.out != want || len(reqs) != 1 || reqs[0].Method+reqs[0].RequestURI != "GET/v1/whoami" || reqs[0].ContentLength != 0 {
+			t.Errorf("whoami: exit %d %q", r.exit, r.out)
+		}
+	}
+}

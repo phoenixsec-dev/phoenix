@@ -13,7 +13,7 @@ import (
 var phoenixRefPattern = regexp.MustCompile(`phoenix://[a-zA-Z0-9._-]+/[a-zA-Z0-9._/-]+`)
 
 func cmdVerify(args []string) error {
-	if err := requireAuth(); err != nil {
+	if err := requireAnyAuth(); err != nil {
 		return err
 	}
 

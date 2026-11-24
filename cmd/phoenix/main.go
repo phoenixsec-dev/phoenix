@@ -71,7 +71,8 @@ var (
 	serverURL  string
 	token      string
 	tokenMu    sync.RWMutex // guards token in concurrent MCP mode
-	httpClient *http.Client
+	httpClient *http.Client // made by the first request; see apiClient
+	clientMu   sync.Mutex
 )
 
 func init() {
@@ -80,8 +81,17 @@ func init() {
 		serverURL = "http://127.0.0.1:9090"
 	}
 	token = os.Getenv("PHOENIX_TOKEN")
+}
 
-	httpClient = buildHTTPClient()
+// apiClient is the client for token requests. It is made by the first one, so
+// a run that uses a socket never reads PHOENIX_CA_CERT or warns about it.
+func apiClient() *http.Client {
+	clientMu.Lock()
+	defer clientMu.Unlock()
+	if httpClient == nil {
+		httpClient = buildHTTPClient()
+	}
+	return httpClient
 }
 
 // buildHTTPClient creates an HTTP client with optional TLS configuration.
@@ -165,6 +175,10 @@ func main() {
 	case "version", "--version", "-V", "help", "--help", "-h":
 		// No server contact.
 	default:
+		// Commands that need no server do not ask how to reach it.
+		if cmd != "policy" && cmd != "emergency" && usesSocket() {
+			break
+		}
 		if w := transport.ClientPlaintextWarning(serverURL, os.Getenv("PHOENIX_ALLOW_PLAINTEXT")); w != "" {
 			fmt.Fprintln(os.Stderr, w)
 		}
@@ -172,6 +186,7 @@ func main() {
 
 	checkRemovedCommand(cmd, args)
 	args = checkArgs(cmd, args)
+	currentCommand = commandName(cmd, args)
 
 	var err error
 	switch cmd {
@@ -318,6 +333,11 @@ func main() {
 		// phoenix exec --redact-output: pass the child's exit code through.
 		os.Exit(int(exitCode))
 	}
+	var own *cliError
+	if errors.As(err, &own) {
+		fmt.Fprintf(os.Stderr, "error: %v\n", own)
+		os.Exit(own.exit)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
@@ -402,6 +422,9 @@ Usage:
 Environment:
   PHOENIX_SERVER       Server URL (default: http://127.0.0.1:9090)
   PHOENIX_TOKEN        Bearer token for authentication
+  PHOENIX_AUTH         socket or token: which to use (default: a token or role if set, else the socket)
+  PHOENIX_SOCKET       The local service's socket (default: /run/phoenix/phoenix.sock)
+  PHOENIX_SOCKET_WAIT  Seconds to wait for it (default: 10)
   PHOENIX_CA_CERT      CA certificate for TLS verification
   PHOENIX_ALLOW_PLAINTEXT Hosts (comma list) to skip the plaintext http:// warning for
   PHOENIX_SEAL_KEY     Seal private key file (enables sealed mode)
@@ -409,9 +432,22 @@ Environment:
   PHOENIX_ROLE         Role name for auto-mint session identity`)
 }
 
+// requireAnyAuth is for the commands that also work over a local service's
+// socket, which needs nothing configured. All others use requireAuth.
+func requireAnyAuth() error {
+	if usesSocket() {
+		return nil
+	}
+	return requireAuth()
+}
+
 // requireAuth checks that an auth method is configured: PHOENIX_ROLE (a
-// session minted with PHOENIX_TOKEN) or PHOENIX_TOKEN itself.
+// session minted with PHOENIX_TOKEN) or PHOENIX_TOKEN itself. Over a socket it
+// refuses: nothing was sent.
 func requireAuth() error {
+	if err := refuseInSocketMode(); err != nil {
+		return err
+	}
 	// PHOENIX_ROLE takes precedence: always mint a scoped session token,
 	// even when PHOENIX_TOKEN is set (the broad token is used only for bootstrap).
 	if os.Getenv("PHOENIX_ROLE") != "" {
@@ -458,6 +494,9 @@ func apiRequestCtx(ctx context.Context, method, path string, body io.Reader, hea
 	}
 
 	tok := currentToken()
+	if usesSocket() {
+		tok = "" // and so no session either
+	}
 	resp, err := sendAPIRequest(ctx, tok, method, path, payload, body != nil, headers)
 	if err != nil || resp.StatusCode != http.StatusUnauthorized || !canRemintSession(tok) {
 		return resp, err
@@ -485,11 +524,17 @@ func apiRequestCtx(ctx context.Context, method, path string, body io.Reader, hea
 	return sendAPIRequest(ctx, newTok, method, path, payload, body != nil, headers)
 }
 
-// sendAPIRequest sends exactly one request authenticated with tok. No retry.
+// sendAPIRequest sends exactly one request authenticated with tok. No retry. Over
+// a local service's socket, tok is not sent and that service may be asked again.
 func sendAPIRequest(ctx context.Context, tok, method, path string, payload []byte, hasBody bool, headers map[string]string) (*http.Response, error) {
 	var body io.Reader
 	if hasBody {
 		body = bytes.NewReader(payload)
+	}
+	if sock, err := authMode(); err != nil {
+		return nil, err
+	} else if sock != "" {
+		return sendOverSocket(ctx, sock, method, path, payload, hasBody, headers)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, serverURL+path, body)
 	if err != nil {
@@ -504,7 +549,7 @@ func sendAPIRequest(ctx context.Context, tok, method, path string, payload []byt
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	return httpClient.Do(req)
+	return apiClient().Do(req)
 }
 
 // currentToken returns the token requests are sent with right now.
@@ -1461,7 +1506,7 @@ func cmdOpenClawExecProvider(args []string) error {
 	if len(args) != 0 {
 		return fmt.Errorf("usage: phoenix openclaw-exec-provider")
 	}
-	if err := requireAuth(); err != nil {
+	if err := requireAnyAuth(); err != nil {
 		return err
 	}
 
@@ -1572,7 +1617,7 @@ func cmdOpenClawExecProvider(args []string) error {
 }
 
 func cmdResolve(args []string) error {
-	if err := requireAuth(); err != nil {
+	if err := requireAnyAuth(); err != nil {
 		return err
 	}
 
@@ -1676,7 +1721,7 @@ func cmdResolve(args []string) error {
 }
 
 func cmdExec(args []string) error {
-	if err := requireAuth(); err != nil {
+	if err := requireAnyAuth(); err != nil {
 		return err
 	}
 
@@ -1868,7 +1913,7 @@ func loadSealKey() (*[32]byte, error) {
 // For role-bound sessions, this includes the per-role session key location
 // (~/.phoenix/session-seal-<role>.key) so request headers match session binding.
 func loadSealKeyForRequest() (*[32]byte, error) {
-	if role := os.Getenv("PHOENIX_ROLE"); role != "" {
+	if role := os.Getenv("PHOENIX_ROLE"); role != "" && !usesSocket() {
 		priv, _, err := ensureSealKey(role)
 		if err != nil {
 			return nil, err
