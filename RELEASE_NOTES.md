@@ -1,5 +1,16 @@
 # Release Notes
 
+## Unreleased
+
+### Fixed: `phoenix export` wrote empty values when a seal key was set
+
+With `PHOENIX_SEAL_KEY` (or `PHOENIX_ROLE`, which has its own seal key) the
+server answers sealed. `export` sent the key but looked for a plain value, so it
+printed `NAME=` for every secret and exited 0. It now opens sealed answers. If
+one can't be opened, or an answer holds no value, it stops with an error that
+names the secret and a non-zero exit. **A backup made with `export` while a seal
+key was set is empty: make it again.**
+
 ## v0.25.0 (2026-11-24)
 
 In short: find and use secrets from a phone, answer agents' requests on one live

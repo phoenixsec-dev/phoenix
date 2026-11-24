@@ -222,6 +222,90 @@ func TestCmdGetSealedMissingSealedValue(t *testing.T) {
 	})
 }
 
+// --- cmdExport sealed tests ---
+
+// useSealKey writes a seal key file, points PHOENIX_SEAL_KEY at it and returns
+// the key pair.
+func useSealKey(t *testing.T) *crypto.SealKeyPair {
+	t.Helper()
+	kp, err := crypto.GenerateSealKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "test.seal.key")
+	if err := os.WriteFile(keyPath, []byte(crypto.EncodeSealKey(&kp.PrivateKey)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PHOENIX_SEAL_KEY", keyPath)
+	return kp
+}
+
+// exportServer answers a folder listing with one secret, ns/secret, and reads
+// of that secret with read.
+func exportServer(read http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/") {
+			json.NewEncoder(w).Encode(map[string]any{"paths": []string{"ns/secret"}})
+			return
+		}
+		read(w, r)
+	}
+}
+
+// With a seal key the server answers sealed; export opens it, because its
+// output is used as a backup.
+func TestCmdExportSealed(t *testing.T) {
+	useSealKey(t)
+	withMockServer(t, exportServer(func(w http.ResponseWriter, r *http.Request) {
+		pub, _ := crypto.DecodeSealKey(r.Header.Get("X-Phoenix-Seal-Key"))
+		env, _ := crypto.SealValue("ns/secret", "", "fake-sealed", pub)
+		json.NewEncoder(w).Encode(map[string]any{"sealed_value": env})
+	}), func() {
+		var err error
+		out := captureStdout(t, func() { err = cmdExport([]string{"ns/", "-f", "env"}) })
+		if err != nil {
+			t.Fatalf("cmdExport: %v", err)
+		}
+		if out != "SECRET=fake-sealed\n" {
+			t.Fatal("export did not print the opened value")
+		}
+	})
+}
+
+// An answer export cannot open, or one with no value, stops it instead of
+// leaving an empty value in the backup.
+func TestCmdExportRefusesMissingValue(t *testing.T) {
+	other, _ := crypto.GenerateSealKeyPair()
+	wrongKey, _ := crypto.SealValue("ns/secret", "", "fake-sealed", &other.PublicKey)
+	for name, tc := range map[string]struct {
+		key    bool
+		answer map[string]any
+	}{
+		"plain answer to a seal key": {true, map[string]any{"value": "fake-plain"}},
+		"sealed to another key":      {true, map[string]any{"sealed_value": wrongKey}},
+		"no value, no key":           {false, map[string]any{"path": "ns/secret"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("PHOENIX_SEAL_KEY", "")
+			if tc.key {
+				useSealKey(t)
+			}
+			withMockServer(t, exportServer(func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(tc.answer)
+			}), func() {
+				var err error
+				out := captureStdout(t, func() { err = cmdExport([]string{"ns/"}) })
+				if err == nil || !strings.Contains(err.Error(), "ns/secret") {
+					t.Fatalf("err = %v, want one naming the secret", err)
+				}
+				if out != "" {
+					t.Fatal("export printed a line for a secret it could not read")
+				}
+			})
+		})
+	}
+}
+
 // --- cmdResolve sealed tests ---
 
 func TestCmdResolveSealedSingleRef(t *testing.T) {
