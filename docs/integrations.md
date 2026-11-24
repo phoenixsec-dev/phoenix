@@ -91,7 +91,8 @@ OpenClaw process:
           "PHOENIX_TOKEN",
           "PHOENIX_ROLE",
           "PHOENIX_CA_CERT",
-          "PHOENIX_SEAL_KEY"
+          "PHOENIX_SEAL_KEY",
+          "PHOENIX_KEY_DIR"
         ],
         timeoutMs: 10000
       }
@@ -104,8 +105,9 @@ OpenClaw process:
 ```
 
 Passing `HOME` lets the CLI find per-role session seal keys under `~/.phoenix/`
-and the key the agent's own requests made under `~/.config/phoenix/keys/`; pass
-`PHOENIX_KEY_DIR` instead when the home folder is read-only or not kept
+and the key the agent's own requests made under `~/.config/phoenix/keys/`. Only
+the second moves with `PHOENIX_KEY_DIR`, for a home folder that is read-only or
+not kept
 (optional — without it the CLI mints unsealed sessions — but recommended).
 
 The provider config key must be named exactly `phoenix` — the Phoenix CLI

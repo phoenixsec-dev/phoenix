@@ -166,7 +166,11 @@ server then refuses it with `SEAL_KEY_NOT_REGISTERED` when it needs one.
 
 The file is never replaced. Its name is the agent's, so agents that share an
 account keep separate keys. Two machines that share one token must use the same
-file: copy it, or give each its own identity.
+file: copy it, or give each its own identity. The file and folder must belong to
+the account (or root).
+
+Before a read the CLI asks the server which key is registered. If it cannot find
+out, the command fails; it does not fall back to reading plain.
 
 ### Rules
 
@@ -180,9 +184,15 @@ file: copy it, or give each its own identity.
 - **One new key at a time.** While a request waits, the same token asking with a
   different key is refused (`SEAL_KEY_CONFLICT`) and the card says so, with the
   address it came from. Two copies of the agent, or somebody else with its token.
-- **The answer names the key it saw.** An API approver sends back
-  `seal_public_key`; `phoenix approve` shows the key and does that. A CLI from
-  before this gets `SEAL_KEY_NOT_SHOWN` and registers nothing.
+- **The answer says what it saw.** An API approver sends back `seal_public_key`
+  and, when another key was refused, `other_key_seen`; `phoenix approve` shows
+  both and does that. An answer that saw less, or a CLI from before this, gets
+  `SEAL_KEY_NOT_SHOWN` and registers nothing.
+- **The agent is told a fingerprint, not the key.** Presenting the key is what
+  path policy `require_sealed` asks for, so a token alone must not be able to
+  look it up. Approvers and the dashboard see the key.
+- Asking again with a key replaces an identical waiting request that brought none
+  (made before sealing was required, or kept by an older server).
 - An agent whose access list allows a path that policy only hands out sealed
   (`require_sealed`) may ask for it to get its key registered.
 
@@ -475,14 +485,15 @@ no actions, so no server of any version reads through it), and the real one only
 after the answer is saved. If the server dies in between, the next start
 finishes it when the answer was saved and throws it away when it was not.
 
-A key a request brings is written the same way: first in `staged_seal_key` on the
-agent's record, where nothing uses it, and in `seal_public_key` only after the
-answer is saved, with `seal_key_from` naming the request and the token it counts
-for. `grants.json` keeps the public key on the request (`seal_key`). An older
-server ignores all of these but `seal_public_key`: it never uses a key that is
-waiting, and drops it and the request's key when it saves, so the agent asks
-again. A registered key goes on working there, but if that server saves
-`acl.json` the key loses its tie to the token and stays like one an admin made.
+A key a request brings is written the same way, in `asked_seal_key` on the agent's
+record: first marked `staged`, where nothing uses it, and without the mark only
+after the answer is saved. It names the request and the token it counts for.
+`grants.json` keeps the public key on the request (`seal_key`). An older server
+ignores both fields: to it these agents have no key, so with `require_sealed` on
+it refuses their requests (`SEAL_KEY_NOT_REGISTERED`) until you update it again or
+an admin makes them a key (`phoenix keypair generate <agent>`). It drops a field
+when it saves the file; the agent then brings its key again with its next
+request. A key never turns into one that outlives its token.
 
 ## Troubleshooting
 
@@ -498,7 +509,7 @@ Each denial has a `code` and a `next_step`. Full table:
 | `SEAL_KEY_NOT_REGISTERED` | `require_sealed` is on, the agent has no seal key and the request brought none | Update the phoenix CLI. If it says it could not keep a key, set `PHOENIX_KEY_DIR` |
 | `SEAL_KEY_EXISTS` | The agent has a different seal key | Use the file it has (`PHOENIX_SEAL_KEY`). Lost: an admin runs `phoenix keypair generate <agent> --force` |
 | `SEAL_KEY_CONFLICT` | A request with another key from the same token is waiting | Wait for its answer. Two machines sharing a token need the same key file |
-| `SEAL_KEY_NOT_SHOWN` | A yes would register a key the answer did not name | Reload the page, or update the phoenix CLI |
+| `SEAL_KEY_NOT_SHOWN` | The answer did not see the new key, or that another one was refused | Reload the page, or update the phoenix CLI |
 | `NOT_REQUESTABLE` | A path matches `deny_paths` | Ask the user; this path is never granted |
 | `ALREADY_ALLOWED` | The ACL already allows every path | Just read it |
 | `TOO_MANY_PENDING` / `RATE_LIMITED` / `REQUEST_COOLDOWN` (429) | A limit was hit | Wait for `Retry-After`; ask the user instead of re-asking |
@@ -532,19 +543,19 @@ except `GET /v1/whoami`, which answers for a session too, showing its scope and 
 
 | Method + path | Does |
 |---|---|
-| `POST /v1/access-requests` | `{"paths":[...],"action":"read_value","reason":"...","ttl":"30m"}` -> `201` new, `200` identical one already pending. Optional `seal_public_key`: the agent's key, registered by a yes when it has none. The answer has `new_seal_key` when a yes will do that |
+| `POST /v1/access-requests` | `{"paths":[...],"action":"read_value","reason":"...","ttl":"30m"}` -> `201` new, `200` identical one already pending. Optional `seal_public_key`: the agent's key, registered by a yes when it has none. The answer has `new_seal_key_fingerprint` when a yes will do that |
 | `GET /v1/access-requests[?status=pending]` | Your own requests |
 | `GET /v1/access-requests/{id}` | One of yours (anything else is `404`), with `next_step` and `message` |
 | `GET /v1/grants[?include=inactive]` | Your own grants |
 | `POST /v1/grants/{id}/revoke` | Give up your own grant early |
-| `GET /v1/whoami` | Identity, your ACL rules, active grants, pending requests, feature summary with your registered `seal_public_key` |
+| `GET /v1/whoami` | Identity, your ACL rules, active grants, pending requests, feature summary with the `seal_key_fingerprint` of your registered key |
 
 Approver side (an identity in `approvers`, not a session):
 
 | Method + path | Does |
 |---|---|
 | `GET /v1/access-requests[?status=&agent=]` | Every agent's requests, with source IP, auth method, `already_allowed_paths`, `new_seal_key` and, when another key was refused, `other_key_refused_at` and `other_key_refused_from` |
-| `POST /v1/access-requests/{id}/approve` | Optional `{"paths":[subset],"ttl":"15m"}`: may narrow paths and shorten TTL, never widen. With `new_seal_key` on the request, `seal_public_key` must repeat it |
+| `POST /v1/access-requests/{id}/approve` | Optional `{"paths":[subset],"ttl":"15m"}`: may narrow paths and shorten TTL, never widen. With `new_seal_key` on the request, `seal_public_key` must repeat it; with `other_key_refused_at`, `"other_key_seen": true` |
 | `POST /v1/access-requests/{id}/approve-limited` | The same plus `"uses":1` (1 to 1000, required). Its own address so a server too old to count uses answers `404` instead of allowing any number. `/approve` refuses `uses` |
 | `POST /v1/access-requests/{id}/deny` | Optional `{"note":"..."}`; starts a 10-minute cooldown on those paths |
 | `GET /v1/grants?agent=&include=inactive` | Every grant |

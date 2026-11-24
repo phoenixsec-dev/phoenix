@@ -70,11 +70,14 @@ assert_not_contains "$(cat "$RUN_DIR/ask")" "Key:" "second request"
 tap "$r2" always demo/second
 assert_eq "$(agent exec --env V=phoenix://demo/second -- sh -c 'printf %s "$V"')" synthetic-second "always"
 assert_eq "$(agent get demo/second)" synthetic-second "get opens sealed values by itself"
+printf 'x: phoenix://demo/second\n' >"$RUN_DIR/refs"
+agent verify "$RUN_DIR/refs" >/dev/null || die "verify does not use the key"
+if grep -qF "$key" <(curl -sS "$PHOENIX_SERVER/v1/whoami" -H 'Authorization: Bearer synthetic-fresh-agent'); then die "a token alone is told the key"; fi
 
 # 4. Another key never replaces it, and the refusal says whose job that is.
-if PHOENIX_KEY_DIR="$RUN_DIR/elsewhere" agent request demo/third --reason "e2e" >"$RUN_DIR/lost" 2>&1; then
-  assert_contains "$(cat "$RUN_DIR/lost")" "not at $RUN_DIR/elsewhere" "a machine without the key is told"
-fi
+rc=0; PHOENIX_KEY_DIR="$RUN_DIR/elsewhere" agent request demo/third --reason "e2e" >"$RUN_DIR/lost" 2>&1 || rc=$?
+assert_eq "$rc" 0 "a machine without the key can still ask"
+assert_contains "$(cat "$RUN_DIR/lost")" "not at $RUN_DIR/elsewhere" "and is told the key is not there"
 code="$(curl -sS -o "$RUN_DIR/resp" -w '%{http_code}' "$PHOENIX_SERVER/v1/access-requests" -H 'Authorization: Bearer synthetic-fresh-agent' \
   --data '{"paths":["demo/first"],"reason":"x","seal_public_key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}')"
 assert_eq "$code $(jq -r .code "$RUN_DIR/resp")" "409 SEAL_KEY_EXISTS" "another key"

@@ -19,14 +19,17 @@ it a seal key. Now it needs only its token.
   refused and shown on the card (`SEAL_KEY_CONFLICT`).
 - `phoenix approve` shows the key and confirms it; an older CLI gets
   `SEAL_KEY_NOT_SHOWN` for such a request. `phoenix whoami` prints the
-  registered key.
+  fingerprint of the registered key.
+- `phoenix export` opens sealed values (with a seal key set it printed empty
+  ones), `phoenix verify` sends the key, and an answer without the value asked for
+  is an error. Seal keys that protect nothing (low-order points) are refused.
 
 **Upgrading:** nothing to change; it is on wherever access requests are. Agents
-with a key keep it and bring nothing. Update the CLI where agents run. **Going
-back:** an older server opens the files, keeps registered keys and ignores one
-that is waiting. If it saves the access list, registered keys stay when a token
-is replaced, as keys an admin made do. Details in
-[docs/access-requests.md](docs/access-requests.md#the-agents-key).
+with a key keep it. Update the CLI where agents run. **Going back:** an older
+server opens the files and works, but knows no key that came with a request: it
+refuses those agents' sealed requests until it is updated again or an admin makes
+them a key. Details in
+[docs/access-requests.md](docs/access-requests.md#the-grants-file-and-older-servers).
 
 ### Security: a request already running could use a replacement token's permissions
 
