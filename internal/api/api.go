@@ -1865,14 +1865,15 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 	// use goes only with a value that is really handed over.
 	if !(req.AllOrNothing && len(errors) > 0) {
 		reasons := s.useGrants(info, ip, "read_value", deliveryPaths(deliveries), deliveryGrants(deliveries), req.AllOrNothing)
-		// Spend may have refused because the token was just taken away. Then
-		// nothing was spent, and the values that cost no use stay here too.
+		// Spend may have refused because the token was just taken away. If
+		// nothing was spent (in all_or_nothing one refusal means that), the
+		// values that cost no use stay here too.
 		refused, spent := false, false
 		for i, d := range deliveries {
 			refused = refused || reasons[i] != ""
 			spent = spent || reasons[i] == "" && d.grant != nil && d.grant.MaxUses > 0
 		}
-		if refused && !spent && tokenEnded() {
+		if refused && (req.AllOrNothing || !spent) && tokenEnded() {
 			return
 		}
 		for i, d := range deliveries {

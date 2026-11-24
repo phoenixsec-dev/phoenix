@@ -519,3 +519,46 @@ func TestTokenReplacedInsideSpend(t *testing.T) {
 		}
 	}
 }
+
+// Two uses in one all-or-nothing batch: one approval ends and the token is
+// replaced inside Spend, after it checked the credential. Nothing is spent, and
+// the whole request is refused.
+func TestTokenReplacedWhileAllOrNothingRefuses(t *testing.T) {
+	for _, target := range []string{"/v1/resolve", "/v1/resolve-approved"} {
+		var armed, ran bool
+		var e *grantEnv
+		e = newGrantEnv(t, func(o *grant.Options) {
+			now := o.Now
+			o.Now = func() time.Time {
+				if armed && !ran {
+					ran = true
+					e.clock.Advance(2 * time.Minute)
+					expect(t, e.do("POST", "/v1/agent-tokens/set", adminTok, `{"name":"courier","token":"another-token"}`), http.StatusOK, "")
+				}
+				return now()
+			}
+		})
+		e.set(func(s *config.AccessRequestsSettings) { s.RequireSealed = false })
+		var gids []string
+		for path, ttl := range map[string]string{"infra/other": "1m", "infra/b2/app-key": "15m"} {
+			id := e.request(t, courierTok, path)
+			m := expect(t, e.do("POST", "/v1/access-requests/"+id+"/approve-limited", approverTok, `{"uses":1,"ttl":"`+ttl+`"}`), http.StatusOK, "")
+			gids = append(gids, fmt.Sprint(m["grant_id"]))
+		}
+		reads := 0
+		e.srv.backend = &hookBackend{e.srv.backend, func() {
+			if reads++; reads == 2 {
+				armed = true // the next time the clock is asked is inside Spend
+			}
+		}}
+		w := e.do("POST", target, courierTok, `{"refs":["phoenix://infra/other","phoenix://infra/b2/app-key"],"all_or_nothing":true}`)
+		uses := int64(0)
+		for _, id := range gids {
+			g, _ := e.store.GetGrant(id)
+			uses += g.UseCount
+		}
+		if !ran || w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "error_codes") || uses != 0 {
+			t.Errorf("%s: ran %v, %d, %d uses", target, ran, w.Code, uses)
+		}
+	}
+}
