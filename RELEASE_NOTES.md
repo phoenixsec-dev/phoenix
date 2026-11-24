@@ -11,6 +11,14 @@ one can't be opened, or an answer holds no value, it stops with an error that
 names the secret and a non-zero exit. **A backup made with `export` while a seal
 key was set is empty: make it again.**
 
+### Fixed: `import --skip-existing` could overwrite
+
+The 1Password import read each secret to see if it was there. A caller who may
+write but not read got a denial, taken for "not there", and the secret was
+replaced. It now uses a create-only write, `POST /v1/secrets/{path}`, which
+answers 409 if the secret exists. That needs the new server; against an older
+one `--skip-existing` stops and says so.
+
 ## v0.25.0 (2026-11-24)
 
 In short: find and use secrets from a phone, answer agents' requests on one live

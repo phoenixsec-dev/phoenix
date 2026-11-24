@@ -333,6 +333,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/health", s.handleHealth)
 	s.mux.HandleFunc("GET /v1/secrets/", s.handleGetSecret)
 	s.mux.HandleFunc("PUT /v1/secrets/", s.handleSetSecret)
+	s.mux.HandleFunc("POST /v1/secrets/", s.handleCreateSecret)
 	s.mux.HandleFunc("DELETE /v1/secrets/", s.handleDeleteSecret)
 	s.mux.HandleFunc("GET /v1/audit", s.handleAuditQuery)
 	s.mux.HandleFunc("POST /v1/agents", s.handleCreateAgent)
@@ -1041,7 +1042,20 @@ func (req setSecretRequest) metadataChange() store.MetadataChange {
 	return ch
 }
 
+// handleSetSecret: PUT /v1/secrets/<path> creates or replaces a secret.
 func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request) {
+	s.writeSecret(w, r, store.WriteAny)
+}
+
+// handleCreateSecret: POST /v1/secrets/<path> only creates: 409 if the secret
+// is there. A separate method, not a flag on PUT, so a server too old to know
+// it refuses instead of overwriting.
+func (s *Server) handleCreateSecret(w http.ResponseWriter, r *http.Request) {
+	s.writeSecret(w, r, store.WriteNew)
+}
+
+// writeSecret stores the secret in the request body, as far as mode allows.
+func (s *Server) writeSecret(w http.ResponseWriter, r *http.Request, mode store.WriteMode) {
 	info, err := s.authenticateInfo(r)
 	if err != nil {
 		handleAuthError(w, err)
@@ -1095,7 +1109,12 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.backend.Write(path, req.Value, info.Agent, ch, store.WriteAny); err != nil {
+	if err := s.backend.Write(path, req.Value, info.Agent, ch, mode); err != nil {
+		if errors.Is(err, store.ErrSecretExists) {
+			s.auditDenied(r, info, "write", path, ip, "exists")
+			jsonError(w, "secret already exists", http.StatusConflict)
+			return
+		}
 		if err == store.ErrInvalidPath {
 			jsonError(w, "invalid secret path", http.StatusBadRequest)
 			return

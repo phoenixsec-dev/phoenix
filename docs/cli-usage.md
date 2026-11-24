@@ -211,7 +211,8 @@ phoenix import --from 1password --vault Engineering --prefix myapp/
 Options:
 - `--item <name>` import a single 1Password item
 - `--dry-run` preview mappings without writing
-- `--skip-existing` skip paths that already exist in Phoenix
+- `--skip-existing` skip paths that already exist in Phoenix, whether or not you
+  may read them (needs a server from v0.26.0 on; an older one is refused)
 
 ### Export as `.env`
 
