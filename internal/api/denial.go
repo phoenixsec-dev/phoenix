@@ -73,6 +73,9 @@ const (
 	CodeCredentialChanged    = "CREDENTIAL_CHANGED"
 	CodeAlwaysNotAllowed     = "ALWAYS_NOT_ALLOWED"
 	CodeACLWriteFailed       = "ACL_WRITE_FAILED"
+	CodeSealKeyExists        = "SEAL_KEY_EXISTS"
+	CodeSealKeyConflict      = "SEAL_KEY_CONFLICT"
+	CodeSealKeyNotShown      = "SEAL_KEY_NOT_SHOWN"
 )
 
 // denialNextStep maps every code the server emits to its next step.
@@ -120,6 +123,9 @@ var denialNextStep = map[string]string{
 	CodeCredentialChanged:    NextAskUser,
 	CodeAlwaysNotAllowed:     NextNone,
 	CodeACLWriteFailed:       NextAskUser,
+	CodeSealKeyExists:        NextAskUser,
+	CodeSealKeyConflict:      NextAskUser,
+	CodeSealKeyNotShown:      NextNone,
 
 	// Session codes.
 	"SESSION_EXPIRED":     NextRemintSession,

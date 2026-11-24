@@ -336,11 +336,11 @@ func TestResolveApprovedIgnoresOtherAccess(t *testing.T) {
 	// Always counts, until it is removed.
 	stage := acl.AlwaysOrigin{RequestID: "req_x"}
 	ok := func(acl.Agent) error { return nil }
-	e.srv.acl.StageAlways("vector", stage, []string{"infra/b2/app-key"}, ok)
+	e.srv.acl.StageAlways("vector", stage, []string{"infra/b2/app-key"}, "", ok)
 	if n, _ := approved(vectorTok, ip, true); n != 0 {
 		t.Fatal("a staged always was used")
 	}
-	e.srv.acl.FinishAlways("vector", "req_x", ok)
+	e.srv.acl.FinishAlways("vector", "req_x", true, "", ok)
 	if n, b := approved(vectorTok, ip, true); n != 1 {
 		t.Fatalf("always: %v", b)
 	}

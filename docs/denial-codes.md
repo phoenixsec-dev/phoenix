@@ -128,7 +128,10 @@ Returned by `/v1/access-requests*` and `/v1/grants*` (see
 | `REQUESTS_DEGRADED` | 503 | `ask_user` | The grants file could not be saved or was quarantined |
 | `NOT_REQUESTABLE` | 403 | `ask_user` | A path matches `deny_paths` (also re-checked at approval) |
 | `ALREADY_ALLOWED` | 409 | `none` | The ACL already allows every requested path |
-| `SEAL_KEY_NOT_REGISTERED` | 400 | `ask_user` | `require_sealed` is on and the agent has no registered seal key |
+| `SEAL_KEY_NOT_REGISTERED` | 400 | `ask_user` | `require_sealed` is on, the agent has no registered seal key and the request brought none |
+| `SEAL_KEY_EXISTS` | 409 | `ask_user` | The request brings a key but the agent has a different one. A request never replaces a key; an admin can (`phoenix keypair generate <agent> --force`). Re-checked at approval |
+| `SEAL_KEY_CONFLICT` | 409 | `ask_user` | The same token has a request waiting that brings a different key. The human sees that this happened |
+| `SEAL_KEY_NOT_SHOWN` | 409 | `none` | Approval refused: a yes would register a new key, and the answer did not say it was shown that key (`seal_public_key`) |
 | `ACTION_NOT_GRANTABLE` | 400 | `ask_user` | Only `read_value` can be requested |
 | `INVALID_REQUEST` | 400 | `none` | Bad body, path (wildcards, control/bidi/zero-width characters, more than 10), reason or TTL |
 | `TOO_MANY_PENDING` | 429 | `wait` | 3 pending per agent or 50 in total |
