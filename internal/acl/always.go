@@ -131,7 +131,7 @@ func (a *ACL) DropStaged(requestID string) error {
 		if key := ag.keyStagedBy(requestID); n > 0 || key {
 			ag.Permissions = kept
 			if key {
-				ag.StagedSealKey = nil
+				ag.AskedSealKey = nil
 			}
 			a.config.Agents[name] = ag
 			changed = true
@@ -149,7 +149,7 @@ func (a *ACL) StagedRequests() []string {
 	defer a.mu.RUnlock()
 	var ids []string
 	for _, ag := range a.config.Agents {
-		if k := ag.StagedSealKey; k != nil && !slices.Contains(ids, k.RequestID) {
+		if k := ag.AskedSealKey; k != nil && k.Staged && !slices.Contains(ids, k.RequestID) {
 			ids = append(ids, k.RequestID)
 		}
 		for _, p := range ag.Permissions {

@@ -516,7 +516,7 @@ func TestSetAgentSealKey(t *testing.T) {
 	a.AddAgent("test", "tok", []Permission{{Path: "ns/*", Actions: []Action{ActionList, ActionReadValue}}})
 
 	// Valid 32-byte key in base64
-	validKey := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	validKey := keyA
 
 	if err := a.SetAgentSealKey("test", validKey); err != nil {
 		t.Fatalf("SetAgentSealKey: %v", err)
@@ -534,7 +534,7 @@ func TestSetAgentSealKey(t *testing.T) {
 func TestSetAgentSealKeyNotFound(t *testing.T) {
 	a := NewFromConfig(&ACLConfig{Agents: make(map[string]Agent)})
 
-	if err := a.SetAgentSealKey("nonexistent", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="); err != ErrAgentNotFound {
+	if err := a.SetAgentSealKey("nonexistent", keyA); err != ErrAgentNotFound {
 		t.Errorf("expected ErrAgentNotFound, got %v", err)
 	}
 }
@@ -588,7 +588,7 @@ func TestSealKeyPersistence(t *testing.T) {
 	a1, _ := New(path)
 	a1.AddAgent("test", "tok", []Permission{{Path: "ns/*", Actions: []Action{ActionList, ActionReadValue}}})
 
-	validKey := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	validKey := keyA
 	if err := a1.SetAgentSealKey("test", validKey); err != nil {
 		t.Fatalf("SetAgentSealKey: %v", err)
 	}
@@ -636,7 +636,7 @@ func TestUpdateAgentPreservesSealKey(t *testing.T) {
 	a := NewFromConfig(&ACLConfig{Agents: make(map[string]Agent)})
 	a.AddAgent("test", "tok1", []Permission{{Path: "ns/*", Actions: []Action{ActionList, ActionReadValue}}})
 
-	validKey := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	validKey := keyA
 	a.SetAgentSealKey("test", validKey)
 
 	// UpdateAgent with new token and permissions
@@ -744,7 +744,7 @@ func TestTokenChangeNotDoneUntilDurable(t *testing.T) {
 // the next save that works. A kept seal key would not match the private key the
 // agent still uses. If the file was replaced and only the directory sync failed, both keep the new one.
 func TestFailedSaveOfNewAgentOrSealKeyIsUndone(t *testing.T) {
-	keys := []string{strings.Repeat("A", 43) + "=", strings.Repeat("B", 42) + "A="}
+	keys := []string{keyA, keyB}
 	for name, c := range map[string]struct {
 		err  error
 		keep bool

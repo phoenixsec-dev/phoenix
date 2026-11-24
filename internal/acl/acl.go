@@ -101,13 +101,10 @@ type Agent struct {
 	Serial string `json:"serial,omitempty"`
 	Labels
 	Permissions   []Permission `json:"permissions"`
-	SealPublicKey string       `json:"seal_public_key,omitempty"`
-	// SealKeyFrom is set when an access request brought that key (sealkey.go).
-	// Such a key counts only for the issue of the token that asked. Read the
-	// key through sealKey, which checks that.
-	SealKeyFrom *SealKeyOrigin `json:"seal_key_from,omitempty"`
-	// StagedSealKey waits for an answer to be saved. Nothing can use it.
-	StagedSealKey *StagedSealKey `json:"staged_seal_key,omitempty"`
+	SealPublicKey string       `json:"seal_public_key,omitempty"` // set by an admin
+	// AskedSealKey is a key that came with an access request (sealkey.go). Read
+	// either through sealKey, which knows which one counts.
+	AskedSealKey *AskedSealKey `json:"asked_seal_key,omitempty"`
 }
 
 // ACLConfig is the on-disk ACL configuration.
@@ -331,11 +328,10 @@ func (a *ACL) UpdateAgentLabeled(name, token string, permissions []Permission, l
 		Labels:        labels.applyTo(existing.Labels),
 		Permissions:   permissions,
 		SealPublicKey: existing.SealPublicKey,
-		SealKeyFrom:   existing.SealKeyFrom,
-		StagedSealKey: existing.StagedSealKey,
+		AskedSealKey:  existing.AskedSealKey,
 	}
 	if hash != existing.TokenHash {
-		updated.dropAskedKeys()
+		updated.AskedSealKey = nil
 	}
 	a.config.Agents[name] = updated
 
@@ -411,7 +407,7 @@ func (a *ACL) SetAgentSealKey(name string, publicKey string) error {
 	}
 
 	old := agent
-	agent.SealPublicKey, agent.SealKeyFrom, agent.StagedSealKey = publicKey, nil, nil
+	agent.SealPublicKey, agent.AskedSealKey = publicKey, nil
 	a.config.Agents[name] = agent
 
 	return a.saveOrUndo(func() {

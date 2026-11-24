@@ -6,12 +6,19 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/phoenixsec/phoenix/internal/crypto"
 )
 
-var (
-	keyA = strings.Repeat("A", 43) + "="
-	keyB = "B" + strings.Repeat("A", 42) + "="
-)
+var keyA, keyB = newKey(), newKey()
+
+func newKey() string {
+	kp, err := crypto.GenerateSealKeyPair()
+	if err != nil {
+		panic(err)
+	}
+	return crypto.EncodeSealKey(&kp.PublicKey)
+}
 
 // register stages and finishes a key, as an answered request does.
 func register(t *testing.T, a *ACL, id, key string) {
@@ -45,13 +52,8 @@ func TestStagedKeyIsInert(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(p)
-	var old struct {
-		Agents map[string]struct {
-			SealPublicKey string `json:"seal_public_key"`
-		} `json:"agents"`
-	}
-	if err := json.Unmarshal(raw, &old); err != nil || old.Agents["vector"].SealPublicKey != "" {
-		t.Fatalf("an older server sees the staged key: %v", err)
+	if strings.Contains(string(raw), `"seal_public_key"`) {
+		t.Fatal("an older server sees the staged key")
 	}
 	if keyOf(t, a) != "" || keyOf(t, again) != "" {
 		t.Fatal("a staged key counts")
@@ -103,9 +105,10 @@ func TestStagedKeyFinishes(t *testing.T) {
 	if err := a.FinishAlways("vector", "req_3", false, keyA, anyAgent); err != nil || reads(a, "infra/b") || len(a.StagedRequests()) != 0 {
 		t.Fatalf("rules from a once: %v", err)
 	}
-	for _, bad := range []string{"x", keyA[:20]} {
-		if a.StageAlways("vector", from("req_4"), nil, bad, anyAgent) == nil {
-			t.Errorf("staged %q", bad)
+	// Neither does a key that is none, or one that protects nothing (all zero).
+	for _, bad := range []string{"x", keyA[:20], strings.Repeat("A", 43) + "="} {
+		if a.StageAlways("vector", from("req_4"), nil, bad, anyAgent) == nil || a.SetAgentSealKey("vector", bad) == nil {
+			t.Errorf("took %q", bad)
 		}
 	}
 }
@@ -131,6 +134,9 @@ func TestAskedKeyGoesWithItsToken(t *testing.T) {
 	}
 	if keyOf(t, must(New(p))) != "" {
 		t.Fatal("the key came back after a restart")
+	}
+	if raw, _ := os.ReadFile(p); strings.Contains(string(raw), keyA) {
+		t.Fatal("the key is still in the file")
 	}
 	// The old token given out again is another issue.
 	if err := a.UpdateAgent("vector", "tok", nil); err != nil || keyOf(t, a) != "" {
@@ -170,6 +176,34 @@ func TestAskedKeyGoesWithItsToken(t *testing.T) {
 	}
 	if err := b.UpdateAgent("vector", "tok-2", nil); err != nil || len(b.StagedRequests()) != 0 {
 		t.Fatal("a waiting key outlived its token")
+	}
+}
+
+// An older server opens the file, knows no key, and drops it when it saves. The
+// key never turns into one that outlives its token.
+func TestAskedKeyAcrossADowngrade(t *testing.T) {
+	a, p := alwaysACL(t)
+	register(t, a, "req_1", keyA)
+	raw, _ := os.ReadFile(p)
+	if strings.Contains(string(raw), `"seal_public_key"`) {
+		t.Fatal("an older server would take it for an admin's key")
+	}
+	var f map[string]any
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	delete(f["agents"].(map[string]any)["vector"].(map[string]any), "asked_seal_key") // what its save drops
+	raw, _ = json.Marshal(f)
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a = must(New(p))
+	if keyOf(t, a) != "" {
+		t.Fatal("a key out of nowhere")
+	}
+	register(t, a, "req_2", keyB)
+	if err := a.UpdateAgent("vector", "tok-2", nil); err != nil || keyOf(t, a) != "" {
+		t.Fatal("the key outlived its token")
 	}
 }
 

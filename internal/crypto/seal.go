@@ -57,6 +57,20 @@ type SealedPayload struct {
 	IssuedAt string `json:"issued_at"`
 }
 
+// ErrSealKeyWeak means a public key that protects nothing: whatever is sealed to
+// it, anybody can open.
+var ErrSealKeyWeak = errors.New("seal public key is one of the few that protect nothing")
+
+// CheckSealPublicKey refuses the low-order points. A key exchange with one gives
+// the same, publicly known result whoever does it.
+func CheckSealPublicKey(pub *[32]byte) error {
+	scalar := [32]byte{1} // any will do: a low-order point gives zero with all of them
+	if _, err := curve25519.X25519(scalar[:], pub[:]); err != nil {
+		return ErrSealKeyWeak
+	}
+	return nil
+}
+
 // GenerateSealKeyPair creates a new X25519 key pair for sealed responses.
 func GenerateSealKeyPair() (*SealKeyPair, error) {
 	pub, priv, err := box.GenerateKey(rand.Reader)
@@ -73,6 +87,9 @@ func GenerateSealKeyPair() (*SealKeyPair, error) {
 // It creates an ephemeral X25519 key pair, encrypts the payload, and discards
 // the ephemeral private key.
 func SealValue(path, ref, value string, recipientPubKey *[32]byte) (*SealedEnvelope, error) {
+	if err := CheckSealPublicKey(recipientPubKey); err != nil {
+		return nil, err
+	}
 	payload := SealedPayload{
 		Path:     path,
 		Ref:      ref,

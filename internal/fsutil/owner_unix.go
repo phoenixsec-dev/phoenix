@@ -20,3 +20,12 @@ func owner(path string) (uid, gid int, ok bool) {
 	}
 	return int(st.Uid), int(st.Gid), true
 }
+
+var geteuid = os.Geteuid // test seam
+
+// TrustedOwner reports whether a file is this account's or root's, so that no
+// other account chose what is in it.
+func TrustedOwner(fi os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && (st.Uid == 0 || int(st.Uid) == geteuid())
+}
