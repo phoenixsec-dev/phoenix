@@ -237,6 +237,13 @@ func TestKeptKeyPathStaysInTheFolder(t *testing.T) {
 	if a == b || a == c || b == c {
 		t.Error("two agents share a file")
 	}
+	// Not on a file system that ignores case either.
+	d, _ := keptKeyPath("Agent")
+	e, _ := keptKeyPath("agent")
+	f, _ := keptKeyPath("AGENT")
+	if strings.EqualFold(d, e) || strings.EqualFold(d, f) || strings.EqualFold(e, f) {
+		t.Error("two agents share a file when case is ignored")
+	}
 }
 
 // The CLI approver sees the key and sends back the one it saw.
@@ -279,6 +286,12 @@ func TestFailedLookupIsNotPlain(t *testing.T) {
 			t.Fatalf("read plain after whoami answered %d", status)
 		}
 	}
+	s.status = 0
+	s.agent = "" // an answer that does not say who this is
+	if err := cmdGet([]string{"a/b"}); err == nil {
+		t.Fatal("read plain after an incomplete whoami")
+	}
+	s.agent = "courier"
 	s.status = http.StatusNotFound // a server from before whoami
 	if k, err := loadSealKeyForRequest(); k != nil || err != nil {
 		t.Fatalf("old server: %v", err)
@@ -314,33 +327,96 @@ func TestKeptKeyMustBeOurs(t *testing.T) {
 	}
 }
 
-// Every folder made for the key is synced into its parent before the key is
-// used. When that fails nothing is kept, and the next try syncs them all again.
-func TestKeyFolderIsDurable(t *testing.T) {
+// The key's folder and every one above it that may be new are synced before the
+// public half is sent: by the run that made them, by one that came second and by
+// a retry after a failed sync.
+func TestKeyIsDurableBeforeItIsSent(t *testing.T) {
+	s := useKeyServer(t)
 	root := t.TempDir()
-	path := filepath.Join(root, "a", "b", "courier.seal.key")
+	dir := filepath.Join(root, "a", "b")
+	t.Setenv("PHOENIX_KEY_DIR", dir)
 	defer func() { syncDir = fsutil.SyncDir }()
-	fail := true
+	var mu sync.Mutex
 	var synced []string
+	var fail bool
 	syncDir = func(d string) error {
+		mu.Lock()
+		defer mu.Unlock()
 		if fail && d == root {
 			return os.ErrInvalid
 		}
 		synced = append(synced, d)
 		return nil
 	}
-	if _, err := makeKeptKey(path); err == nil {
-		t.Fatal("kept a key in a folder that may be lost")
+	all := func() bool {
+		return slices.Contains(synced, dir) && slices.Contains(synced, filepath.Join(root, "a")) && slices.Contains(synced, root)
 	}
-	if _, err := os.Stat(filepath.Join(root, "a")); err == nil {
-		t.Fatal("left a folder nobody would sync again")
+	fail = true
+	if s.ask(t) != "" {
+		t.Fatal("sent a key that may be lost")
 	}
 	fail, synced = false, nil
+	if pub := s.ask(t); pub == "" || !all() { // the file is there already
+		t.Fatalf("retry: synced %v", synced)
+	}
+
+	// Another run made everything and waits for its last sync.
+	path := filepath.Join(dir, "other.seal.key")
+	entered, release := make(chan bool), make(chan bool)
+	var once sync.Once
+	syncDir = func(d string) error {
+		err := error(nil)
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(entered)
+			<-release
+			err = os.ErrInvalid
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		synced = append(synced, d)
+		return err
+	}
+	done := make(chan error)
+	go func() {
+		_, err := ensureKeptKey(path)
+		done <- err
+	}()
+	<-entered
+	synced = nil
+	if _, err := ensureKeptKey(path); err != nil || !all() {
+		t.Errorf("second run: %v, synced %v", err, synced)
+	}
+	close(release)
+	if <-done == nil {
+		t.Error("first run hid its failed sync")
+	}
+}
+
+// What is checked is what is read: a file put in its place after the folder was
+// checked is refused by its own owner.
+func TestKeptKeyCheckedOnTheOpenFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys", "courier.seal.key")
 	if _, err := makeKeptKey(path); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(synced, root) || !slices.Contains(synced, filepath.Join(root, "a")) {
-		t.Fatalf("synced %v", synced)
+	defer func() { trustedOwner = fsutil.TrustedOwner }()
+	var foreign os.FileInfo
+	trustedOwner = func(fi os.FileInfo) bool {
+		if fi.IsDir() { // the moment after the folder passed
+			kp, _ := crypto.GenerateSealKeyPair()
+			os.Remove(path)
+			if err := os.WriteFile(path, []byte(crypto.EncodeSealKey(&kp.PrivateKey)), 0o600); err != nil {
+				t.Error(err)
+			}
+			foreign, _ = os.Stat(path)
+			return true
+		}
+		return !os.SameFile(fi, foreign)
+	}
+	if _, err := loadKeptKey(path); err == nil {
+		t.Fatal("read a file other than the one checked")
 	}
 }
 

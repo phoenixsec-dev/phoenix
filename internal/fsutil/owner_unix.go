@@ -27,5 +27,11 @@ var geteuid = os.Geteuid // test seam
 // other account chose what is in it.
 func TrustedOwner(fi os.FileInfo) bool {
 	st, ok := fi.Sys().(*syscall.Stat_t)
-	return ok && (st.Uid == 0 || int(st.Uid) == geteuid())
+	return ok && (st.Uid == 0 || Owned(fi))
+}
+
+// Owned reports whether a file is this account's.
+func Owned(fi os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == geteuid()
 }

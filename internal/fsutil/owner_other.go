@@ -9,3 +9,6 @@ func owner(string) (uid, gid int, ok bool) { return 0, 0, false }
 
 // TrustedOwner cannot tell on this system; permissions are all there is.
 func TrustedOwner(os.FileInfo) bool { return true }
+
+// Owned cannot tell on this system.
+func Owned(os.FileInfo) bool { return true }

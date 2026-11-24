@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/phoenixsec/phoenix/internal/crypto"
@@ -38,11 +39,12 @@ func keyDir() (string, error) {
 	return filepath.Join(home, ".config", "phoenix", "keys"), nil
 }
 
-var plainKeyName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._@-]{0,99}$`)
+var plainKeyName = regexp.MustCompile(`^[a-z0-9_][a-z0-9._@-]{0,99}$`)
 
 // keptKeyPath is the file agent's key is kept in. The name comes from the
-// server, so one that is not a plain file name is hashed. "+" is in no plain
-// name, so no two agents share a file.
+// server, so one that is not a plain lower-case file name is hashed: some file
+// systems take Agent and agent for the same file. "+" is in no plain name, so no
+// two agents share a file.
 func keptKeyPath(agent string) (string, error) {
 	dir, err := keyDir()
 	if err != nil {
@@ -57,23 +59,23 @@ func keptKeyPath(agent string) (string, error) {
 
 // loadKeptKey reads a kept key. The file and its folder must be ours (or
 // root's), and the folder not writable by others: they could put their own key
-// there.
+// there. The file's owner is checked on the open file, so it cannot be swapped
+// after the check.
 func loadKeptKey(path string) (*[32]byte, error) {
-	dir := filepath.Dir(path)
-	file, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
+	if err := checkKeyDir(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {
 		return nil, crypto.ErrSealKeyFileNotFound
-	}
-	if err != nil {
+	} else if err != nil {
+		if _, serr := os.Stat(path); errors.Is(serr, os.ErrNotExist) {
+			return nil, crypto.ErrSealKeyFileNotFound // a bad folder without our file harms nobody
+		}
 		return nil, err
 	}
-	if err := checkKeyDir(dir); err != nil {
-		return nil, err
-	}
-	if !trustedOwner(file) {
-		return nil, fmt.Errorf("%s belongs to another account", path)
-	}
-	return crypto.LoadSealPrivateKey(path)
+	return crypto.LoadSealPrivateKeyIf(path, func(fi os.FileInfo) error {
+		if !trustedOwner(fi) {
+			return fmt.Errorf("%s belongs to another account", path)
+		}
+		return nil
+	})
 }
 
 // checkKeyDir refuses a key folder that other accounts could put a key in.
@@ -91,11 +93,30 @@ func checkKeyDir(dir string) error {
 	return nil
 }
 
-// makeKeptKey makes a key and keeps it at path. If another run made one first,
-// that one is used: a key file is never replaced here. It returns only once the
-// key would survive a power cut, because its public half is sent next.
+// ensureKeptKey returns the key kept at path, making it if there is none. If
+// another run made one first, that one is used: a key file is never replaced
+// here. It returns only once the key would survive a power cut, because its
+// public half is sent next.
+func ensureKeptKey(path string) (*[32]byte, error) {
+	dir := filepath.Dir(path)
+	priv, err := loadKeptKey(path)
+	if errors.Is(err, crypto.ErrSealKeyFileNotFound) {
+		priv, err = makeKeptKey(path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Every time, not only when made here: another run may have made it and not
+	// got this far.
+	if err := syncOwnDirs(dir); err != nil {
+		return nil, fmt.Errorf("making sure the key is saved: %w", err)
+	}
+	return priv, nil
+}
+
+// makeKeptKey writes a new key to path, or returns the one that got there first.
 func makeKeptKey(path string) (*[32]byte, error) {
-	if err := mkdirDurable(filepath.Dir(path)); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
 	// Before writing, so nothing is put in a folder that is refused anyway.
@@ -119,27 +140,29 @@ var (
 	trustedOwner = fsutil.TrustedOwner
 )
 
-// mkdirDurable is MkdirAll that also syncs the folder each new one was made in.
-func mkdirDurable(dir string) error {
-	var made []string // deepest first
-	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
-		if _, err := os.Stat(d); err == nil || filepath.Dir(d) == d {
-			break
-		}
-		made = append(made, d)
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+// syncOwnDirs syncs dir and the folders above it up to the first that is not
+// this account's: a run like this one may have made any of them. Folders that
+// cannot be opened, and file systems that cannot sync one, are left as they are.
+func syncOwnDirs(dir string) error {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
 		return err
 	}
-	for _, d := range made {
-		if err := syncDir(filepath.Dir(d)); err != nil {
-			for _, d := range made {
-				os.Remove(d) // only if empty, so the next try makes and syncs it again
-			}
+	for {
+		fi, err := os.Stat(dir)
+		if err != nil {
 			return err
 		}
+		err = syncDir(dir)
+		if err != nil && !errors.Is(err, os.ErrPermission) && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, errors.ErrUnsupported) {
+			return err
+		}
+		up := filepath.Dir(dir)
+		if up == dir || !fsutil.Owned(fi) {
+			return nil
+		}
+		dir = up
 	}
-	return nil
 }
 
 // ownIdentity is what whoami says about the agent itself.
@@ -176,7 +199,9 @@ func fetchOwnIdentity(ctx context.Context) (me ownIdentity, err error) {
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
-		err = json.NewDecoder(resp.Body).Decode(&me)
+		if err = json.NewDecoder(resp.Body).Decode(&me); err == nil && me.Agent == "" {
+			err = errors.New("the server did not say who this is")
+		}
 	case http.StatusNotFound: // from before whoami
 	default:
 		err = handleError(resp)
@@ -279,13 +304,14 @@ func keyForRequest() (askKey, error) {
 	if err != nil {
 		return askKey{note: "no key: " + err.Error()}, nil
 	}
-	priv, err := loadKeptKey(path)
+	load := ensureKeptKey
+	if *me.Access.Fingerprint != "" {
+		load = loadKeptKey
+	}
+	priv, err := load(path)
 	if errors.Is(err, crypto.ErrSealKeyFileNotFound) {
-		if *me.Access.Fingerprint != "" {
-			return askKey{note: "this agent's seal key is registered but not at " + path + " and PHOENIX_SEAL_KEY is not set; " +
-				"phoenix exec needs it to use what is approved"}, nil
-		}
-		priv, err = makeKeptKey(path)
+		return askKey{note: "this agent's seal key is registered but not at " + path + " and PHOENIX_SEAL_KEY is not set; " +
+			"phoenix exec needs it to use what is approved"}, nil
 	}
 	if err != nil {
 		return askKey{note: fmt.Sprintf("this request brings no key: %v. Fix that, or set PHOENIX_KEY_DIR to a folder only this agent can write", err)}, nil
