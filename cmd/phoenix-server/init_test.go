@@ -17,11 +17,11 @@ import (
 func TestInitPassphraseFromEnv(t *testing.T) {
 	t.Setenv("PHOENIX_MASTER_PASSPHRASE", "")
 	if p, err := initPassphrase(false); err != nil || p != "" {
-		t.Fatalf("no source: got %q, %v", p, err)
+		t.Fatalf("no source: got %d characters, %v", len(p), err)
 	}
 	t.Setenv("PHOENIX_MASTER_PASSPHRASE", "from-env")
 	if p, err := initPassphrase(false); err != nil || p != "from-env" {
-		t.Fatalf("env: got %q, %v", p, err)
+		t.Fatalf("env: wrong passphrase, %v", err)
 	}
 }
 
@@ -40,7 +40,7 @@ func TestInitTurnsDashboardOn(t *testing.T) {
 	defer func() { os.Stdout = stdout }()
 	for _, https := range []bool{false, true} {
 		dir := filepath.Join(t.TempDir(), "data")
-		if err := runInit(dir, initOptions{DashboardPassword: password, HTTPS: https}); err != nil {
+		if err := runInit(dir, initOptions{DashboardPassword: password, HTTPS: https, Reveal: https}); err != nil {
 			t.Fatal(err)
 		}
 		cfg, err := config.Load(filepath.Join(dir, "config.json"))
@@ -55,6 +55,9 @@ func TestInitTurnsDashboardOn(t *testing.T) {
 		}
 		if !cfg.AccessRequestsSettings().Enabled || cfg.HTTPSListener.Enabled != https {
 			t.Fatalf("access requests %v, https %v (want %v)", cfg.AccessRequestsSettings().Enabled, cfg.HTTPSListener.Enabled, https)
+		}
+		if cfg.Dashboard.Reveal != https || !cfg.Dashboard.NotifyOnRevealEnabled() {
+			t.Fatalf("showing secrets %v (want %v), ping %v (want true)", cfg.Dashboard.Reveal, https, cfg.Dashboard.NotifyOnRevealEnabled())
 		}
 		files, err := os.ReadDir(dir)
 		if err != nil {
@@ -116,6 +119,18 @@ func TestAskDashboardPassword(t *testing.T) {
 	}
 	if p2, _, _ := ask(""); p1 == p2 {
 		t.Fatal("two generated passwords are the same")
+	}
+}
+
+// Only a clear yes lets the dashboard show secrets, and only at a terminal.
+func TestAskReveal(t *testing.T) {
+	for answer, want := range map[string]bool{"y\n": true, "YES\n": true, "yes": true, "\n": false, "": false, "n\n": false, "yep\n": false, "maybe\ny\n": false} {
+		if got := askReveal(strings.NewReader(answer)); got != want {
+			t.Errorf("%q: %v", answer, got)
+		}
+	}
+	if initReveal() { // tests have no terminal
+		t.Error("on without a terminal")
 	}
 }
 
@@ -190,4 +205,35 @@ func quietInit(t *testing.T, dir string) error {
 	os.Stdout = null
 	defer func() { os.Stdout = stdout }()
 	return runInit(dir, initOptions{DashboardPassword: "synthetic-dash-password"})
+}
+
+// Pages name the config file the server opened, also through "link/..".
+func TestRealConfigPath(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(dir, "real", "config.json")
+	for _, p := range []string{real, filepath.Join(dir, "config.json")} {
+		if err := os.MkdirAll(filepath.Join(filepath.Dir(p), "sub"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(dir, "real", "sub"), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if got := realConfigPath(dir + "/link/../config.json"); got != real {
+		t.Errorf("got %s, want %s", got, real)
+	}
+	t.Chdir(filepath.Join(dir, "link"))
+	t.Setenv("PWD", filepath.Join(dir, "link")) // as a shell that came in through the link
+	if got := realConfigPath("../config.json"); got != real {
+		t.Errorf("from a linked folder: got %s, want %s", got, real)
+	}
+	if got := realConfigPath("missing.json"); !filepath.IsAbs(got) {
+		t.Errorf("missing file: %s is not a full path", got)
+	}
 }

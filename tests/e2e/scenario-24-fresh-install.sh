@@ -18,7 +18,7 @@ start_server
 assert_not_contains "$(cat "$RUN_DIR/server.log")" "nobody can approve" "fresh install has an approver"
 
 printf '%s' synthetic-fresh | phoenix_admin set demo/api-key --value-stdin -d "Synthetic demo key" >/dev/null
-phoenix_admin agent create demo-agent -t synthetic-demo-agent --acl 'demo-none/*:list' >/dev/null
+printf %s synthetic-demo-agent | phoenix_admin agent create demo-agent --token-stdin --acl 'demo-none/*:list' >/dev/null
 phoenix_admin keypair generate demo-agent -o "$RUN_DIR/demo.seal.key" >/dev/null
 agent() { PHOENIX_TOKEN=synthetic-demo-agent PHOENIX_SEAL_KEY="$RUN_DIR/demo.seal.key" "$PHOENIX" "$@"; }
 if agent exec --env KEY=phoenix://demo/api-key -- true >"$RUN_DIR/denied" 2>&1; then die "agent could read before approval"; fi
@@ -37,7 +37,7 @@ done
 dash "$PHOENIX_SERVER/dashboard/requests" >/dev/null
 csrf="$(grep -o 'name="_csrf" value="[0-9a-f]*"' "$RUN_DIR/dash.html" | head -1 | sed 's/.*value="//; s/"//')"
 assert_eq "$(dash -X POST --data "_csrf=$csrf&path=demo/api-key&choice=once" "$PHOENIX_SERVER/dashboard/requests/$req/answer")" 303 "dashboard approve"
-assert_eq "$(agent exec --env KEY=phoenix://demo/api-key -- sh -c 'printf %s "$KEY"')" synthetic-fresh "approved use"
+assert_secret "$(agent exec --env KEY=phoenix://demo/api-key -- sh -c 'printf %s "$KEY"')" synthetic-fresh "approved use"
 ok "a fresh install approves on the dashboard with no file editing"
 stop_server
 

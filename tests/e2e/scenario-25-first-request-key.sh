@@ -13,7 +13,7 @@ start_server
 printf '%s' synthetic-first | phoenix_admin set demo/first --value-stdin >/dev/null
 printf '%s' synthetic-second | phoenix_admin set demo/second --value-stdin >/dev/null
 printf '%s' synthetic-third | phoenix_admin set demo/third --value-stdin >/dev/null
-phoenix_admin agent create fresh -t synthetic-fresh-agent --acl 'none/*:list' >/dev/null
+printf %s synthetic-fresh-agent | phoenix_admin agent create fresh --token-stdin --acl 'none/*:list' >/dev/null
 agent() { PHOENIX_TOKEN="${TOK:-synthetic-fresh-agent}" "$PHOENIX" "$@"; }
 key_of() { phoenix_admin keypair show "$1" | awk '/^Seal key:/ {print $3}'; }
 ask() { agent request "$1" --reason "e2e: first use" --ttl 30m | tee "$RUN_DIR/ask" | awk '/^Request:/ {print $2}'; }
@@ -58,21 +58,23 @@ agent whoami >/dev/null # and the unregistered key breaks nothing
 dash "$PHOENIX_SERVER/dashboard/requests" >/dev/null
 assert_contains "$(cat "$RUN_DIR/dash.html")" "Brings a new key" "card"
 tap "$r1" once demo/first
-assert_eq "$(key_of fresh)" "$key" "registered by the tap"
-assert_eq "$(agent exec --env V=phoenix://demo/first -- sh -c 'printf %s "$V"')" synthetic-first "first use"
+assert_secret "$(key_of fresh)" "$key" "registered by the tap"
+assert_secret "$(agent exec --env V=phoenix://demo/first -- sh -c 'printf %s "$V"')" synthetic-first "first use"
 if agent exec --env V=phoenix://demo/first -- true >"$RUN_DIR/twice" 2>&1; then die "once was two"; fi
 
 # 3. After a restart the key is still there, the next request brings none.
 stop_server; start_server; login
-assert_eq "$(key_of fresh)" "$key" "key after a restart"
+assert_secret "$(key_of fresh)" "$key" "key after a restart"
 r2="$(ask demo/second)"
 assert_not_contains "$(cat "$RUN_DIR/ask")" "Key:" "second request"
 tap "$r2" always demo/second
-assert_eq "$(agent exec --env V=phoenix://demo/second -- sh -c 'printf %s "$V"')" synthetic-second "always"
-assert_eq "$(agent get demo/second)" synthetic-second "get opens sealed values by itself"
+assert_secret "$(agent exec --env V=phoenix://demo/second -- sh -c 'printf %s "$V"')" synthetic-second "always"
+assert_secret "$(agent get demo/second)" synthetic-second "get opens sealed values by itself"
 printf 'x: phoenix://demo/second\n' >"$RUN_DIR/refs"
 agent verify "$RUN_DIR/refs" >/dev/null || die "verify does not use the key"
-if grep -qF "$key" <(curl -sS "$PHOENIX_SERVER/v1/whoami" -H 'Authorization: Bearer synthetic-fresh-agent'); then die "a token alone is told the key"; fi
+code="$(curl -sS -o "$RUN_DIR/whoami" -w '%{http_code}' "$PHOENIX_SERVER/v1/whoami" -H 'Authorization: Bearer synthetic-fresh-agent')"
+assert_eq "$code $(jq -r .agent "$RUN_DIR/whoami")" "200 fresh" "whoami"
+assert_not_contains "$(cat "$RUN_DIR/whoami")" "$key" "a token alone is told the key"
 
 # 4. Another key never replaces it, and the refusal says whose job that is.
 rc=0; PHOENIX_KEY_DIR="$RUN_DIR/elsewhere" agent request demo/third --reason "e2e" >"$RUN_DIR/lost" 2>&1 || rc=$?
@@ -84,7 +86,7 @@ assert_eq "$code $(jq -r .code "$RUN_DIR/resp")" "409 SEAL_KEY_EXISTS" "another 
 assert_contains "$(jq -r .detail "$RUN_DIR/resp")" "admin" "says whose job it is"
 
 # 5. No leaves no key; a second key on a waiting request is refused and shown.
-phoenix_admin agent create other -t synthetic-other-agent --acl 'none/*:list' >/dev/null
+printf %s synthetic-other-agent | phoenix_admin agent create other --token-stdin --acl 'none/*:list' >/dev/null
 TOK=synthetic-other-agent
 r3="$(ask demo/third)"
 code="$(curl -sS -o "$RUN_DIR/resp" -w '%{http_code}' "$PHOENIX_SERVER/v1/access-requests" -H "Authorization: Bearer $TOK" \
@@ -97,12 +99,12 @@ assert_eq "$(key_of other)" "(none)" "a No leaves no key"
 TOK=""
 
 # 6. A new token takes the key with it; the next request brings it again.
-phoenix_admin agent create fresh -t synthetic-fresh-2 --acl 'none/*:list' --force >/dev/null
+printf %s synthetic-fresh-2 | phoenix_admin agent create fresh --token-stdin --acl 'none/*:list' --force >/dev/null
 assert_eq "$(key_of fresh)" "(none)" "key after a new token"
 TOK=synthetic-fresh-2
 r4="$(ask demo/first)"
 assert_contains "$(cat "$RUN_DIR/ask")" "$key" "the kept key is brought again"
 tap "$r4" time demo/first
-assert_eq "$(agent exec --env V=phoenix://demo/first -- sh -c 'printf %s "$V"')" synthetic-first "use with the new token"
+assert_secret "$(agent exec --env V=phoenix://demo/first -- sh -c 'printf %s "$V"')" synthetic-first "use with the new token"
 
 ok "Scenario 25 PASS"

@@ -43,7 +43,7 @@ func useKeyServer(t *testing.T) *keyServer {
 	t.Setenv("PHOENIX_SEAL_KEY", "")
 	t.Setenv("PHOENIX_ROLE", "")
 	none := ""
-	s := &keyServer{agent: "vector", registered: &none}
+	s := &keyServer{agent: "courier", registered: &none}
 	useMockServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/whoami" {
 			access := map[string]any{"enabled": true}
@@ -83,7 +83,7 @@ func (s *keyServer) ask(t *testing.T) string {
 func TestFirstRequestMakesTheKey(t *testing.T) {
 	s := useKeyServer(t)
 	pub := s.ask(t)
-	file := filepath.Join(os.Getenv("PHOENIX_KEY_DIR"), "vector.seal.key")
+	file := filepath.Join(os.Getenv("PHOENIX_KEY_DIR"), "courier.seal.key")
 	fi, err := os.Stat(file)
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("key file: %v %v", fi, err)
@@ -194,7 +194,7 @@ func TestRequestWithoutMakingAKey(t *testing.T) {
 
 // Runs at the same time end up with one key, and a file that is there is kept.
 func TestMakeKeptKeyOnce(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "keys", "vector.seal.key")
+	path := filepath.Join(t.TempDir(), "keys", "courier.seal.key")
 	got := make([]string, 8)
 	var wg sync.WaitGroup
 	for i := range got {
@@ -297,7 +297,7 @@ func TestFailedLookupIsNotPlain(t *testing.T) {
 
 // A key file or folder of another account is refused.
 func TestKeptKeyMustBeOurs(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "keys", "vector.seal.key")
+	path := filepath.Join(t.TempDir(), "keys", "courier.seal.key")
 	if _, err := makeKeptKey(path); err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func TestKeptKeyMustBeOurs(t *testing.T) {
 		}
 	}
 	trustedOwner = func(os.FileInfo) bool { return false }
-	if _, err := makeKeptKey(filepath.Join(filepath.Dir(path), "kit.seal.key")); err == nil {
+	if _, err := makeKeptKey(filepath.Join(filepath.Dir(path), "harbor.seal.key")); err == nil {
 		t.Error("kept a key in another account's folder")
 	}
 }
@@ -318,7 +318,7 @@ func TestKeptKeyMustBeOurs(t *testing.T) {
 // used. When that fails nothing is kept, and the next try syncs them all again.
 func TestKeyFolderIsDurable(t *testing.T) {
 	root := t.TempDir()
-	path := filepath.Join(root, "a", "b", "vector.seal.key")
+	path := filepath.Join(root, "a", "b", "courier.seal.key")
 	defer func() { syncDir = fsutil.SyncDir }()
 	fail := true
 	var synced []string

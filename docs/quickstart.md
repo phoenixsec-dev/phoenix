@@ -25,8 +25,9 @@ curl -fsSL https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts
 phoenix-server --init ~/.phoenix
 ```
 
-It asks for a dashboard password (press Enter to have one generated), then
-prints the `ADMIN TOKEN` and, if it made one, the `DASHBOARD PASSWORD`. Copy what
+It asks for a dashboard password (press Enter to have one generated) and whether
+the [dashboard may show secrets](dashboard.md#showing-and-copying-secrets)
+(Enter means no), then prints the `ADMIN TOKEN` and, if it made one, the `DASHBOARD PASSWORD`. Copy what
 it prints: it is shown once and never again. The password is stored only as a
 bcrypt hash.
 
@@ -122,12 +123,12 @@ host's LAN IP and publish without the `127.0.0.1:` prefix. See
 
 Make an agent that may read nothing, and let it ask. With Docker, run the
 `phoenix` commands through `docker exec -e PHOENIX_TOKEN phoenix phoenix ...`
-(add `-e PHOENIX_KEY_DIR=/data/agent-keys`, so the agent's key is kept).
+(add `-e PHOENIX_KEY_DIR=/data/agent-keys`, so the agent's key is kept, and `-i` for the line with `--token-stdin`).
 
 ```bash
 # as admin: the agent. It needs nothing but its token
 AGENT_TOKEN="$(openssl rand -hex 32)"
-phoenix agent create demo-agent -t "$AGENT_TOKEN" --acl 'demo-none/*:list'
+printf %s "$AGENT_TOKEN" | phoenix agent create demo-agent --token-stdin --acl 'demo-none/*:list'
 
 # as the agent. The request makes its seal key and brings the public half
 export PHOENIX_TOKEN="$AGENT_TOKEN"

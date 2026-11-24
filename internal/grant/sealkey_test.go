@@ -6,10 +6,10 @@ import (
 	"testing"
 )
 
-// createWithKey files a request from vector that brings key.
+// createWithKey files a request from courier that brings key.
 func (e *env) createWithKey(t *testing.T, key string, paths ...string) Request {
 	t.Helper()
-	in := bearerIn("vector", paths...)
+	in := bearerIn("courier", paths...)
 	in.SealKey = key
 	r, _, err := e.s.Create(in)
 	if err != nil {
@@ -68,18 +68,18 @@ func TestKeyApproveRefusedSteps(t *testing.T) {
 	acl.fail = newErr(CodeSealKeyExists, "another")
 	nothing(CodeSealKeyExists)
 	acl.fail = nil
-	acl.tok["vector"] = "fp-other"
+	acl.tok["courier"] = "fp-other"
 	nothing(CodeCredentialChanged)
 	// The token is replaced between the steps: the answer stands, the key goes.
-	acl.tok["vector"] = "fp-vector"
-	acl.hook = func() { acl.tok["vector"] = "fp-other" }
+	acl.tok["courier"] = "fp-courier"
+	acl.hook = func() { acl.tok["courier"] = "fp-other" }
 	if _, _, err := e.s.Approve(approveIn(r.ID)); err != nil || acl.key != "" || len(acl.keys) != 0 {
 		t.Fatalf("%v key %q staged %v", err, acl.key, acl.keys)
 	}
 	// A store that cannot register keys says so instead of granting without.
 	e.always = nil
 	e.reopen()
-	in := bearerIn("kit", "infra/b")
+	in := bearerIn("harbor", "infra/b")
 	in.SealKey = "key-2"
 	k, _, err := e.s.Create(in)
 	if err != nil {
@@ -94,7 +94,7 @@ func TestKeyApproveRefusedSteps(t *testing.T) {
 func TestOtherKeyNotedOnce(t *testing.T) {
 	e, _ := alwaysEnv(t)
 	r := e.createWithKey(t, "key-1", "infra/a")
-	other := bearerIn("vector", "infra/a")
+	other := bearerIn("courier", "infra/a")
 	other.SealKey, other.SourceIP = "key-2", "10.0.0.66"
 	e.fs.fail("write")
 	_, _, err := e.s.Create(other)
@@ -122,18 +122,18 @@ func TestOtherKeyNotedOnce(t *testing.T) {
 	if got, _ := e.s.GetRequest(r.ID); got.OtherKeyIP != "10.0.0.66" || got.SealKey != "key-1" {
 		t.Fatalf("after a restart: %+v", got)
 	}
-	kit := bearerIn("kit", "infra/a")
-	kit.SealKey = "key-3"
-	if _, _, err := e.s.Create(kit); err != nil {
+	harbor := bearerIn("harbor", "infra/a")
+	harbor.SealKey = "key-3"
+	if _, _, err := e.s.Create(harbor); err != nil {
 		t.Fatal(err)
 	}
 	// No key at all is the same request, as before.
-	if same, created, err := e.s.Create(bearerIn("vector", "infra/a")); err != nil || created || same.ID != r.ID {
+	if same, created, err := e.s.Create(bearerIn("courier", "infra/a")); err != nil || created || same.ID != r.ID {
 		t.Fatalf("%+v %v %v", same, created, err)
 	}
 	// A new token may bring its own.
 	fresh := other
-	fresh.CredentialFP = "fp-vector-2"
+	fresh.CredentialFP = "fp-courier-2"
 	if _, _, err := e.s.Create(fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestOtherKeyNotedOnce(t *testing.T) {
 func TestYesMustHaveSeenTheOtherKey(t *testing.T) {
 	e, acl := alwaysEnv(t)
 	r := e.createWithKey(t, "key-1", "infra/a")
-	other := bearerIn("vector", "infra/a")
+	other := bearerIn("courier", "infra/a")
 	other.SealKey = "key-2"
 	_, _, err := e.s.Create(other)
 	wantCode(t, err, CodeSealKeyConflict)
@@ -167,14 +167,14 @@ func TestOtherKeyAfterOneWasAnswered(t *testing.T) {
 	a := e.createWithKey(t, "key-1", "infra/a")
 	b := e.createWithKey(t, "key-1", "infra/b")
 	e.approve(a.ID)
-	other := bearerIn("vector", "infra/b")
+	other := bearerIn("courier", "infra/b")
 	other.SealKey = "key-2"
 	e.s.NoteOtherKey(other)
 	if got, _ := e.s.GetRequest(b.ID); got.OtherKeyAt.IsZero() {
 		t.Fatal("not noted")
 	}
 	c := e.createWithKey(t, "key-1", "infra/c")
-	other = bearerIn("vector", "infra/c")
+	other = bearerIn("courier", "infra/c")
 	other.SealKey, other.KeyRegistered = "key-admin", true
 	_, _, err := e.s.Create(other)
 	wantCode(t, err, CodeSealKeyConflict)
@@ -192,7 +192,7 @@ func TestOtherKeyAfterOneWasAnswered(t *testing.T) {
 // or sealing was turned on since) makes a new request in its place.
 func TestKeyReplacesAKeylessRequest(t *testing.T) {
 	e, _ := alwaysEnv(t)
-	old := e.create("vector", "infra/a")
+	old := e.create("courier", "infra/a")
 	r := e.createWithKey(t, "key-1", "infra/a")
 	if r.ID == old.ID || r.SealKey != "key-1" {
 		t.Fatalf("%+v", r)
@@ -203,7 +203,7 @@ func TestKeyReplacesAKeylessRequest(t *testing.T) {
 	_, _, err := e.s.Approve(approveIn(old.ID))
 	wantCode(t, err, CodeNotPending)
 	e.reopen()
-	if n := len(e.s.ListRequests("vector", StatusPending)); n != 1 {
+	if n := len(e.s.ListRequests("courier", StatusPending)); n != 1 {
 		t.Fatalf("%d pending", n)
 	}
 }

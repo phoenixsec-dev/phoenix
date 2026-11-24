@@ -23,17 +23,17 @@ func newKey() string {
 // register stages and finishes a key, as an answered request does.
 func register(t *testing.T, a *ACL, id, key string) {
 	t.Helper()
-	if err := a.StageAlways("vector", from(id), nil, key, anyAgent); err != nil {
+	if err := a.StageAlways("courier", from(id), nil, key, anyAgent); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.FinishAlways("vector", id, false, key, anyAgent); err != nil {
+	if err := a.FinishAlways("courier", id, false, key, anyAgent); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func keyOf(t *testing.T, a *ACL) string {
 	t.Helper()
-	k, err := a.GetAgentSealKey("vector")
+	k, err := a.GetAgentSealKey("courier")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func keyOf(t *testing.T, a *ACL) string {
 // one from before requests could bring a key.
 func TestStagedKeyIsInert(t *testing.T) {
 	a, p := alwaysACL(t)
-	if err := a.StageAlways("vector", from("req_1"), nil, keyA, anyAgent); err != nil {
+	if err := a.StageAlways("courier", from("req_1"), nil, keyA, anyAgent); err != nil {
 		t.Fatal(err)
 	}
 	again, err := New(p)
@@ -62,7 +62,7 @@ func TestStagedKeyIsInert(t *testing.T) {
 		t.Fatalf("staged = %v", ids)
 	}
 	// Another request, another key: not what was staged, so it is thrown away.
-	if err := again.FinishAlways("vector", "req_1", false, keyB, anyAgent); err != nil || keyOf(t, again) != "" || len(again.StagedRequests()) != 0 {
+	if err := again.FinishAlways("courier", "req_1", false, keyB, anyAgent); err != nil || keyOf(t, again) != "" || len(again.StagedRequests()) != 0 {
 		t.Fatalf("finished a key the request did not bring: %v", err)
 	}
 	if err := a.DropStaged("req_other"); err != nil || len(a.StagedRequests()) != 1 {
@@ -79,10 +79,10 @@ func TestStagedKeyIsInert(t *testing.T) {
 func TestStagedKeyFinishes(t *testing.T) {
 	a, p := alwaysACL(t)
 	// With "always": rules and key in one go.
-	if err := a.StageAlways("vector", from("req_1"), []string{"infra/a"}, keyA, anyAgent); err != nil {
+	if err := a.StageAlways("courier", from("req_1"), []string{"infra/a"}, keyA, anyAgent); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.FinishAlways("vector", "req_1", true, keyA, anyAgent); err != nil {
+	if err := a.FinishAlways("courier", "req_1", true, keyA, anyAgent); err != nil {
 		t.Fatal(err)
 	}
 	for _, x := range []*ACL{a, must(New(p))} {
@@ -91,7 +91,7 @@ func TestStagedKeyFinishes(t *testing.T) {
 		}
 	}
 	// A request never replaces it. Bringing the same one again is fine.
-	if err := a.StageAlways("vector", from("req_2"), nil, keyB, anyAgent); !errors.Is(err, ErrSealKeyExists) {
+	if err := a.StageAlways("courier", from("req_2"), nil, keyB, anyAgent); !errors.Is(err, ErrSealKeyExists) {
 		t.Fatalf("replace: %v", err)
 	}
 	register(t, a, "req_2", keyA)
@@ -99,15 +99,15 @@ func TestStagedKeyFinishes(t *testing.T) {
 		t.Fatal("lost the key")
 	}
 	// Rules staged by an answer that was not "always" do not become real.
-	if err := a.StageAlways("vector", from("req_3"), []string{"infra/b"}, keyA, anyAgent); err != nil {
+	if err := a.StageAlways("courier", from("req_3"), []string{"infra/b"}, keyA, anyAgent); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.FinishAlways("vector", "req_3", false, keyA, anyAgent); err != nil || reads(a, "infra/b") || len(a.StagedRequests()) != 0 {
+	if err := a.FinishAlways("courier", "req_3", false, keyA, anyAgent); err != nil || reads(a, "infra/b") || len(a.StagedRequests()) != 0 {
 		t.Fatalf("rules from a once: %v", err)
 	}
 	// Neither does a key that is none, or one that protects nothing (all zero).
 	for _, bad := range []string{"x", keyA[:20], strings.Repeat("A", 43) + "="} {
-		if a.StageAlways("vector", from("req_4"), nil, bad, anyAgent) == nil || a.SetAgentSealKey("vector", bad) == nil {
+		if a.StageAlways("courier", from("req_4"), nil, bad, anyAgent) == nil || a.SetAgentSealKey("courier", bad) == nil {
 			t.Errorf("took %q", bad)
 		}
 	}
@@ -126,10 +126,10 @@ func must[T any](v T, err error) T {
 func TestAskedKeyGoesWithItsToken(t *testing.T) {
 	a, p := alwaysACL(t)
 	register(t, a, "req_1", keyA)
-	if err := a.UpdateAgent("vector", "tok", nil); err != nil || keyOf(t, a) != keyA {
+	if err := a.UpdateAgent("courier", "tok", nil); err != nil || keyOf(t, a) != keyA {
 		t.Fatalf("the same token lost its key: %v", err)
 	}
-	if err := a.UpdateAgent("vector", "tok-2", nil); err != nil || keyOf(t, a) != "" {
+	if err := a.UpdateAgent("courier", "tok-2", nil); err != nil || keyOf(t, a) != "" {
 		t.Fatalf("the key outlived its token: %v", err)
 	}
 	if keyOf(t, must(New(p))) != "" {
@@ -139,14 +139,14 @@ func TestAskedKeyGoesWithItsToken(t *testing.T) {
 		t.Fatal("the key is still in the file")
 	}
 	// The old token given out again is another issue.
-	if err := a.UpdateAgent("vector", "tok", nil); err != nil || keyOf(t, a) != "" {
+	if err := a.UpdateAgent("courier", "tok", nil); err != nil || keyOf(t, a) != "" {
 		t.Fatal("the key came back with the old token")
 	}
 	// Replaced behind the server's back.
 	register(t, a, "req_2", keyA)
-	ag := a.config.Agents["vector"]
+	ag := a.config.Agents["courier"]
 	ag.TokenHash = "edited-by-hand"
-	a.config.Agents["vector"] = ag
+	a.config.Agents["courier"] = ag
 	if keyOf(t, a) != "" {
 		t.Fatal("the key counts for a token it was not given to")
 	}
@@ -154,27 +154,27 @@ func TestAskedKeyGoesWithItsToken(t *testing.T) {
 	if keyOf(t, a) != keyB {
 		t.Fatal("a dead key blocked the new one")
 	}
-	if err := a.SetAgentSealKey("vector", keyA); err != nil {
+	if err := a.SetAgentSealKey("courier", keyA); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.UpdateAgent("vector", "tok-3", nil); err != nil || keyOf(t, a) != keyA {
+	if err := a.UpdateAgent("courier", "tok-3", nil); err != nil || keyOf(t, a) != keyA {
 		t.Fatal("an admin's key went with the token")
 	}
 
 	b, _ := alwaysACL(t)
-	if err := b.StageAlways("vector", from("req_1"), nil, keyA, anyAgent); err != nil {
+	if err := b.StageAlways("courier", from("req_1"), nil, keyA, anyAgent); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.SetAgentSealKey("vector", keyB); err != nil {
+	if err := b.SetAgentSealKey("courier", keyB); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.FinishAlways("vector", "req_1", false, keyA, anyAgent); err != nil || keyOf(t, b) != keyB {
+	if err := b.FinishAlways("courier", "req_1", false, keyA, anyAgent); err != nil || keyOf(t, b) != keyB {
 		t.Fatalf("a request replaced an admin's key: %v", err)
 	}
-	if err := b.StageAlways("vector", from("req_2"), nil, keyB, anyAgent); err != nil {
+	if err := b.StageAlways("courier", from("req_2"), nil, keyB, anyAgent); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.UpdateAgent("vector", "tok-2", nil); err != nil || len(b.StagedRequests()) != 0 {
+	if err := b.UpdateAgent("courier", "tok-2", nil); err != nil || len(b.StagedRequests()) != 0 {
 		t.Fatal("a waiting key outlived its token")
 	}
 }
@@ -192,7 +192,7 @@ func TestAskedKeyAcrossADowngrade(t *testing.T) {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		t.Fatal(err)
 	}
-	delete(f["agents"].(map[string]any)["vector"].(map[string]any), "asked_seal_key") // what its save drops
+	delete(f["agents"].(map[string]any)["courier"].(map[string]any), "asked_seal_key") // what its save drops
 	raw, _ = json.Marshal(f)
 	if err := os.WriteFile(p, raw, 0o600); err != nil {
 		t.Fatal(err)
@@ -202,7 +202,7 @@ func TestAskedKeyAcrossADowngrade(t *testing.T) {
 		t.Fatal("a key out of nowhere")
 	}
 	register(t, a, "req_2", keyB)
-	if err := a.UpdateAgent("vector", "tok-2", nil); err != nil || keyOf(t, a) != "" {
+	if err := a.UpdateAgent("courier", "tok-2", nil); err != nil || keyOf(t, a) != "" {
 		t.Fatal("the key outlived its token")
 	}
 }
@@ -214,30 +214,30 @@ func TestKeySaveFailures(t *testing.T) {
 	disk := errors.New("disk full")
 	save := a.writeFile
 	a.writeFile = func(string, []byte, os.FileMode) error { return disk }
-	if err := a.StageAlways("vector", from("req_1"), nil, keyA, anyAgent); !errors.Is(err, disk) || len(a.StagedRequests()) != 0 {
+	if err := a.StageAlways("courier", from("req_1"), nil, keyA, anyAgent); !errors.Is(err, disk) || len(a.StagedRequests()) != 0 {
 		t.Fatalf("stage: %v", err)
 	}
 	a.writeFile = save
-	if err := a.StageAlways("vector", from("req_1"), nil, keyA, anyAgent); err != nil {
+	if err := a.StageAlways("courier", from("req_1"), nil, keyA, anyAgent); err != nil {
 		t.Fatal(err)
 	}
 	a.writeFile = func(string, []byte, os.FileMode) error { return disk }
-	if err := a.FinishAlways("vector", "req_1", false, keyA, anyAgent); !errors.Is(err, disk) || keyOf(t, a) != keyA {
+	if err := a.FinishAlways("courier", "req_1", false, keyA, anyAgent); !errors.Is(err, disk) || keyOf(t, a) != keyA {
 		t.Fatalf("finish: %v", err)
 	}
 	again := must(New(p))
 	if keyOf(t, again) != "" || len(again.StagedRequests()) != 1 {
 		t.Fatal("the file should still have it waiting")
 	}
-	if err := again.FinishAlways("vector", "req_1", false, keyA, anyAgent); err != nil || keyOf(t, must(New(p))) != keyA {
+	if err := again.FinishAlways("courier", "req_1", false, keyA, anyAgent); err != nil || keyOf(t, must(New(p))) != keyA {
 		t.Fatalf("next start: %v", err)
 	}
 	// A refused finish registers nothing.
 	b, _ := alwaysACL(t)
-	if err := b.StageAlways("vector", from("req_1"), nil, keyA, anyAgent); err != nil {
+	if err := b.StageAlways("courier", from("req_1"), nil, keyA, anyAgent); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.FinishAlways("vector", "req_1", false, keyA, func(Agent) error { return disk }); !errors.Is(err, disk) || keyOf(t, b) != "" {
+	if err := b.FinishAlways("courier", "req_1", false, keyA, func(Agent) error { return disk }); !errors.Is(err, disk) || keyOf(t, b) != "" {
 		t.Fatalf("refused finish: %v", err)
 	}
 }

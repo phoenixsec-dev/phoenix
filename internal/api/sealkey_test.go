@@ -86,13 +86,13 @@ func TestFirstRequestRegistersItsKey(t *testing.T) {
 			id := e.ask(t, e.sealPub, "infra/other")
 			view := expect(t, e.do("GET", "/v1/access-requests/"+id, approverTok, ""), http.StatusOK, "")
 			if view["new_seal_key"] != e.sealPub || view["new_seal_key_fingerprint"] == "" || e.keyOf(t, "fresh") != "" {
-				t.Fatalf("waiting: view %v, key %q", view, e.keyOf(t, "fresh"))
+				t.Fatal("waiting: wrong view, or the key counts already")
 			}
 			// The answer must be about the key that was shown.
 			for _, shown := range []string{"", otherKey()} {
 				how.SealKey = shown
 				if _, _, err := e.srv.ApproveAccessRequestAs(id, "dashboard@x", "10.0.0.9", how); err == nil || !strings.Contains(err.Error(), CodeSealKeyNotShown) {
-					t.Fatalf("answered about %q: %v", shown, err)
+					t.Fatalf("answered about another key: %v", err)
 				}
 			}
 			how.SealKey = e.sealPub
@@ -100,7 +100,7 @@ func TestFirstRequestRegistersItsKey(t *testing.T) {
 				t.Fatal(err)
 			}
 			if got := e.openSealed(t, e.sealedGet("infra/other", freshTok)); got != "other-secret-value" {
-				t.Fatalf("read %q", got)
+				t.Fatalf("read the wrong value (%d bytes)", len(got))
 			}
 			// A repeat (double tap) is the same answer.
 			if _, _, err := e.srv.ApproveAccessRequestAs(id, "dashboard@x", "10.0.0.9", how); err != nil {
@@ -109,7 +109,7 @@ func TestFirstRequestRegistersItsKey(t *testing.T) {
 			// The next request needs to bring nothing.
 			who := expect(t, e.do("GET", "/v1/whoami", freshTok, ""), http.StatusOK, "")
 			if who["access_requests"].(map[string]any)["seal_key_fingerprint"] != session.SealKeyFingerprint(e.sealKP.PublicKey[:]) {
-				t.Fatalf("whoami %v", who)
+				t.Fatal("whoami does not name the registered key")
 			}
 			e.request(t, freshTok, "infra/b2/app-key")
 		})
@@ -140,15 +140,15 @@ func TestBroughtKeyRefusals(t *testing.T) {
 	for _, bad := range []string{"x", "AAAA", strings.Repeat("A", 80)} {
 		post(freshTok, askBody(bad, "infra/other"), http.StatusBadRequest, CodeInvalidRequest)
 	}
-	// vector has a key. Its own is fine and nothing new; another is refused,
+	// courier has a key. Its own is fine and nothing new; another is refused,
 	// and the refusal says whose job it is.
-	have := e.keyOf(t, "vector")
-	m := post(vectorTok, askBody(have, "infra/other"), http.StatusCreated, "")
+	have := e.keyOf(t, "courier")
+	m := post(courierTok, askBody(have, "infra/other"), http.StatusCreated, "")
 	if m["new_seal_key_fingerprint"] != nil {
 		t.Fatalf("a key the agent has is not new: %v", m)
 	}
-	m = post(vectorTok, askBody(e.sealPub, "infra/b2/app-key"), http.StatusConflict, CodeSealKeyExists)
-	if !strings.Contains(m["detail"].(string), "admin") || e.keyOf(t, "vector") != have {
+	m = post(courierTok, askBody(e.sealPub, "infra/b2/app-key"), http.StatusConflict, CodeSealKeyExists)
+	if !strings.Contains(m["detail"].(string), "admin") || e.keyOf(t, "courier") != have {
 		t.Fatalf("%v", m)
 	}
 	// An admin registers a key while a request with another one waits.
@@ -341,7 +341,7 @@ func TestKeyForAnAllowedSealedPath(t *testing.T) {
 	e.srv.SetPolicy(pe)
 	e.approve(t, e.ask(t, e.sealPub, "infra/other"), `{"seal_public_key":"`+e.sealPub+`"}`)
 	if got := e.openSealed(t, e.sealedGet("infra/other", freshTok)); got != "other-secret-value" {
-		t.Fatalf("read %q", got)
+		t.Fatalf("read the wrong value (%d bytes)", len(got))
 	}
 }
 
@@ -379,7 +379,7 @@ func TestKeyFromAReplacedToken(t *testing.T) {
 			w := httptest.NewRecorder()
 			e.srv.ServeHTTP(w, req)
 			if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "SEAL_KEY") || len(e.store.ListRequests("fresh", "")) != 0 {
-				t.Fatalf("%d %s", w.Code, w.Body.String())
+				t.Fatalf("%d %s", w.Code, failBody(w.Body.String()))
 			}
 		})
 	}

@@ -201,7 +201,7 @@ out, the command fails; it does not fall back to reading plain.
 ### In the dashboard
 
 **Requests** (`/dashboard/requests`) is the one page for this. A waiting
-request is a card that asks one question, "May vector use infra/b2/app-key?",
+request is a card that asks one question, "May courier use infra/b2/app-key?",
 with who asked and from which address, the agent's reason, the time left, and
 four buttons:
 
@@ -413,7 +413,7 @@ Tags: key
 Click: https://phoenix.example.net/dashboard/requests/req_...   (only with notify_dashboard_url)
 Authorization: Bearer <token>                                     (only with notify_token_ref)
 
-vector asks for read_value on 1 secret.
+courier asks for read_value on 1 secret.
 Request req_...: answer it in the Phoenix dashboard.
 https://phoenix.example.net/dashboard/requests/req_...
 ```
@@ -426,6 +426,11 @@ At startup the server logs that notifications are on and the notify host
 `notify_url` is plain `http://` to a non-loopback host and
 `notify_token_ref` is set, because the token would cross the network
 unencrypted.
+
+The same `notify_url`, token and link settings carry the dashboard's ping for a
+secret shown or copied, which works with access requests off too and has its own
+switch: see
+[Showing and copying secrets](dashboard.md#showing-and-copying-secrets).
 
 ### ntfy example
 
