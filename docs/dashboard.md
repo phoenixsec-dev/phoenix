@@ -425,6 +425,7 @@ and restarting undoes every switch. A server older than v0.26.0 ignores it, so
 after a downgrade everything the config allows is on. If the file cannot be read,
 the server starts with showing, access requests and Always off and alerts on,
 logs a warning, and the page says so; the first change writes a new file.
+Don't edit it by hand: anything but what Phoenix writes counts as damaged.
 
 ## Audit trail
 

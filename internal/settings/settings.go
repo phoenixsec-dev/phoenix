@@ -7,6 +7,7 @@
 package settings
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -120,6 +121,13 @@ func load(path string) (map[Switch]bool, error) {
 	}
 	if f.Version != fileVersion {
 		return nil, fmt.Errorf("it was written by another version of Phoenix (layout %d)", f.Version)
+	}
+	// Spaces aside it must be exactly what saveOrUndo writes: the decoder puts up
+	// with repeated keys and nulls, and could read a damaged list as a short one.
+	var got bytes.Buffer
+	want, err := json.Marshal(f)
+	if err != nil || json.Compact(&got, data) != nil || !bytes.Equal(got.Bytes(), want) {
+		return nil, errors.New("it is damaged")
 	}
 	off := map[Switch]bool{}
 	for _, sw := range *f.SwitchedOff {

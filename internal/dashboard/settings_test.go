@@ -246,6 +246,24 @@ func TestSwitchIsCheckedAgainBeforeItHappens(t *testing.T) {
 	if code := <-done; code != http.StatusUnauthorized || e.sw.Off(settings.Always) {
 		t.Errorf("queued: %d", code)
 	}
+	// Also when there is nothing to change by then.
+	e = newSettingsEnv(t, nil)
+	e.h.settingsMu.Lock()
+	go func() {
+		w := e.post("/dashboard/settings/switch", "switch", "always", "to", "on")
+		if strings.Contains(w.Body.String(), "st-row") {
+			t.Error("a signed-out browser got the list")
+		}
+		done <- w.Code
+	}()
+	time.Sleep(200 * time.Millisecond)
+	for _, l := range e.h.logins.list(time.Now()) {
+		e.h.logins.removeByID(l.ID)
+	}
+	e.h.settingsMu.Unlock()
+	if code := <-done; code != http.StatusForbidden {
+		t.Errorf("queued, nothing to change: %d", code)
+	}
 }
 
 // A change that cannot be saved, or audited, is not made.

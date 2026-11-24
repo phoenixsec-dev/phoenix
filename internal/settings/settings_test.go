@@ -53,8 +53,12 @@ func TestUnusableFileIsSafeSide(t *testing.T) {
 		"empty": "", "cut off": `{"version":1,"switched_off":["al`, "null": "null", "no list": `{"version":1}`,
 		"newer layout": `{"version":2,"switched_off":[]}`, "wrong type": `{"version":1,"switched_off":"show_secrets"}`,
 		"null name": `{"version":1,"switched_off":[null]}`, "empty name": `{"version":1,"switched_off":[""]}`,
-		"odd name": `{"version":1,"switched_off":["a\nb"]}`,
-		"too big":  `{"version":1,"switched_off":[]}` + string(make([]byte, maxFileSize)),
+		"odd name":            `{"version":1,"switched_off":["a\nb"]}`,
+		"list twice":          `{"version":1,"switched_off":[null],"switched_off":[]}`,
+		"list twice, reverse": `{"version":1,"switched_off":["always"],"switched_off":[null]}`,
+		"list twice, case":    `{"version":1,"switched_off":["show_secrets"],"Switched_Off":[]}`,
+		"unknown field":       `{"version":1,"switched_off":[],"more":1}`,
+		"too big":             `{"version":1,"switched_off":[]}` + string(make([]byte, maxFileSize)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "s.json")
@@ -84,7 +88,7 @@ func TestUnusableFileIsSafeSide(t *testing.T) {
 // A newer server's switch survives a change made by this one.
 func TestUnknownSwitchIsKept(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.json")
-	os.WriteFile(path, []byte(`{"version":1,"switched_off":["later"]}`), 0600)
+	os.WriteFile(path, []byte(`{ "version": 1, "switched_off": [ "later" ] }`), 0600)
 	s := Open(path)
 	if err := s.Set(Always, false); err != nil {
 		t.Fatal(err)
@@ -97,11 +101,11 @@ func TestUnknownSwitchIsKept(t *testing.T) {
 // A save the next start would refuse to read is refused now.
 func TestTooMuchToSave(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.json")
-	var names []string
+	var names []Switch
 	for i := range 4000 {
-		names = append(names, fmt.Sprintf("later_%04d", i))
+		names = append(names, Switch(fmt.Sprintf("later_%04d", i)))
 	}
-	b, _ := json.Marshal(map[string]any{"version": 1, "switched_off": names})
+	b, _ := json.Marshal(file{Version: fileVersion, SwitchedOff: &names})
 	if len(b) > maxFileSize {
 		t.Fatal("too big to load")
 	}

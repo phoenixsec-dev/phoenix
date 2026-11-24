@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/phoenixsec/phoenix/internal/config"
+	"github.com/phoenixsec/phoenix/internal/session"
 	"github.com/phoenixsec/phoenix/internal/transport"
 )
 
@@ -46,6 +47,19 @@ type Feature struct {
 	// PerBrowser: only the browser knows whether it is on, so On says nothing;
 	// the page's script fills it in.
 	PerBrowser bool `json:"per_browser,omitempty"`
+}
+
+// MarshalJSON leaves "on" out where only a browser knows it.
+func (f Feature) MarshalJSON() ([]byte, error) {
+	type plain Feature
+	out := struct {
+		plain
+		On *bool `json:"on,omitempty"`
+	}{plain: plain(f)}
+	if !f.PerBrowser {
+		out.On = &f.On
+	}
+	return json.Marshal(out)
 }
 
 // Group is one heading with its features.
@@ -112,8 +126,12 @@ func checkCommand(path string) string {
 	return cmd + " --config '" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
 
-// need is what a setting does not work without, in the same block.
-type need struct{ name, json string }
+// need is what a setting does not work without, in the same block, and whether
+// the config has nothing usable there.
+type need struct {
+	name, json string
+	missing    bool
+}
 
 // config fills in where f's setting is, and how to make it want. What it needs
 // comes along when the block does not have it yet.
@@ -121,15 +139,21 @@ func (b lister) config(f Feature, key string, want any, needs ...need) Feature {
 	block, name, _ := strings.Cut(key, ".")
 	v, _ := json.Marshal(want) // plain values: cannot fail
 	line := fmt.Sprintf("%q: %s", name, v)
+	replaces := false // something unusable is in the place of what it needs
 	for _, n := range needs {
-		if !b.cfg.IsSet(block + "." + n.name) {
+		if n.missing {
 			line += fmt.Sprintf(", %q: %s", n.name, n.json)
+			replaces = replaces || b.cfg.IsSet(block+"."+n.name)
 		}
 	}
 	f.Key, f.From = key, FromDefault
-	switch {
-	case b.cfg.IsSet(key):
+	if b.cfg.IsSet(key) {
 		f.From = FromConfig
+	}
+	switch {
+	case replaces:
+		f.How, f.Line = fmt.Sprintf("Inside %q, set these, replacing what is there:", block), line
+	case b.cfg.IsSet(key):
 		f.How, f.Line = fmt.Sprintf("Inside %q, change %q to:", block, name), line
 	case b.cfg.HasKeys(block):
 		f.How, f.Line = fmt.Sprintf("Put this right after \"%s\": {", block), line+","
@@ -137,6 +161,8 @@ func (b lister) config(f Feature, key string, want any, needs ...need) Feature {
 		f.How, f.Line = fmt.Sprintf("Change \"%s\": null to:", block), fmt.Sprintf("%q: {%s}", block, line)
 	case b.cfg.IsSet(block):
 		f.How, f.Line = fmt.Sprintf("Put this inside %q, which is empty now:", block), line
+	case !b.cfg.IsSet("") || b.cfg.IsNull(""):
+		f.How, f.Line = "Put this in the file, which is empty now:", fmt.Sprintf("{%q: {%s}}", block, line)
 	default:
 		f.How, f.Line = "Put this right after the first { in the file:", fmt.Sprintf("%q: {%s}", block, line)
 		if b.cfg.HasKeys("") {
@@ -361,7 +387,7 @@ func (b lister) alerts() []Feature {
 
 func (b lister) machines() []Feature {
 	on := b.cfg.SSHCAEnabled()
-	ssh := b.config(Feature{Name: "SSH logins", What: "An agent may ask for a login on a listed machine. It ends by itself.", On: on}, "ssh_ca.enabled", !on, onlyIf(!on, need{"hosts", `{"my-server": {"address": "192.0.2.20"}}`})...)
+	ssh := b.config(Feature{Name: "SSH logins", What: "An agent may ask for a login on a listed machine. It ends by itself.", On: on}, "ssh_ca.enabled", !on, onlyIf(!on, need{"hosts", `{"my-server": {"address": "192.0.2.20"}}`, b.cfg.SSHCA == nil || len(b.cfg.SSHCA.Hosts) == 0})...)
 	switch {
 	case on && b.st.Off(Requests):
 		ssh = missing(ssh, "Access requests are off.")
@@ -371,7 +397,7 @@ func (b lister) machines() []Feature {
 		ssh.Why = "Needs access requests and at least one machine under ssh_ca.hosts."
 	}
 
-	roles := b.config(Feature{Name: "Agent sessions and roles", What: "Agents sign in for a short time with a role instead of using their token for everything.", On: b.cfg.Session.Enabled}, "session.enabled", !b.cfg.Session.Enabled, onlyIf(!b.cfg.Session.Enabled, need{"roles", `{"dev": {"namespaces": ["dev/**"], "bootstrap_trust": ["bearer"]}}`})...)
+	roles := b.config(Feature{Name: "Agent sessions and roles", What: "Agents sign in for a short time with a role instead of using their token for everything.", On: b.cfg.Session.Enabled}, "session.enabled", !b.cfg.Session.Enabled, onlyIf(!b.cfg.Session.Enabled, need{"roles", `{"dev": {"namespaces": ["dev/**"], "bootstrap_trust": ["bearer"]}}`, len(b.cfg.Session.Roles) == 0})...)
 	if roles.On {
 		roles.Value = count(len(b.cfg.Session.Roles), "role")
 		roles.Why = "Each role's limits are under session.roles, and on the Roles page."
@@ -379,10 +405,10 @@ func (b lister) machines() []Feature {
 		roles.Why = "Needs at least one role under session.roles."
 	}
 	ttl := b.cfg.Session.TTL
-	if ttl == "" {
-		ttl = "1h"
+	if d, err := time.ParseDuration(ttl); err != nil || d <= 0 {
+		ttl = short(session.DefaultTTL) // as the session store does
 	}
-	length := b.config(Feature{Name: "Agent session lasts", What: "Unless its role says shorter. Then the agent signs in again by itself.", On: b.cfg.Session.Enabled, Value: ttl}, "session.ttl", ttl)
+	length := b.config(Feature{Name: "Agent session lasts", What: "Unless its role sets its own time (max_ttl). Then the agent signs in again by itself.", On: b.cfg.Session.Enabled, Value: ttl}, "session.ttl", ttl)
 	if !length.On {
 		length = missing(length, "Agent sessions are off.")
 	}
@@ -394,7 +420,7 @@ func (b lister) machines() []Feature {
 
 func (b lister) network() []Feature {
 	d := b.cfg.Dashboard
-	dash := b.config(Feature{Name: "Dashboard", What: "These pages.", On: d.Enabled}, "dashboard.enabled", !d.Enabled, onlyIf(!d.Enabled, need{"password_hash", `"<from phoenix-server --hash-password>"`})...)
+	dash := b.config(Feature{Name: "Dashboard", What: "These pages.", On: d.Enabled}, "dashboard.enabled", !d.Enabled, onlyIf(!d.Enabled, need{"password_hash", `"<from phoenix-server --hash-password>"`, d.PasswordHash == ""})...)
 	if !d.Enabled {
 		dash.Why = "Needs a password: phoenix-server --hash-password."
 	}
@@ -408,7 +434,10 @@ func (b lister) network() []Feature {
 		signIn = missing(signIn, "The dashboard is off.")
 	}
 
-	https := b.config(Feature{Name: "HTTPS", What: "Encrypted connections from other machines.", On: b.cfg.HTTPSListener.Enabled}, "https_listener.enabled", !b.cfg.HTTPSListener.Enabled, onlyIf(!b.cfg.HTTPSListener.Enabled, need{"listen", `"0.0.0.0:9443"`}, need{"cert", `"/path/to/server.crt"`}, need{"key", `"/path/to/server.key"`})...)
+	https := b.config(Feature{Name: "HTTPS", What: "Encrypted connections from other machines.", On: b.cfg.HTTPSListener.Enabled}, "https_listener.enabled", !b.cfg.HTTPSListener.Enabled, onlyIf(!b.cfg.HTTPSListener.Enabled,
+		need{"listen", `"0.0.0.0:9443"`, b.cfg.HTTPSListener.Listen == ""},
+		need{"cert", `"/path/to/server.crt"`, b.cfg.HTTPSListener.Cert == ""},
+		need{"key", `"/path/to/server.key"`, b.cfg.HTTPSListener.Key == ""})...)
 	if https.On {
 		https.Value = b.cfg.HTTPSListener.Listen
 		https.Why = "As the config says; the server log tells if that address could not be opened."

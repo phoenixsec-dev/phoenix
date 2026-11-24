@@ -92,6 +92,9 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 	// One at a time, and checked once it is this one's turn.
 	h.settingsMu.Lock()
 	defer h.settingsMu.Unlock()
+	if !h.maySwitch(w, r, sw, to) {
+		return
+	}
 	const action = "settings.change"
 	f, ok := h.featureList().Find(sw)
 	if !ok {
@@ -101,9 +104,6 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 	on := to == "on"
 	if f.SwitchOn == on {
 		h.answerSetting(w, fmt.Sprintf("%s: already %s.", text.name, to), false)
-		return
-	}
-	if !h.maySwitch(w, r, sw, to) {
 		return
 	}
 	ip := extractClientIP(r)

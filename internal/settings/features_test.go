@@ -53,6 +53,21 @@ func follow(t *testing.T, content string, f Feature) string {
 	var old *regexp.Regexp
 	at := 0
 	switch {
+	case strings.Contains(f.How, "replacing what is there"):
+		var all, set map[string]map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(content), &all); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(`{"x": {`+f.Line+`}}`), &set); err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range set["x"] {
+			all[block][k] = v
+		}
+		b, _ := json.Marshal(all)
+		return string(b)
+	case strings.Contains(f.How, "Put this in the file"):
+		return f.Line
 	case strings.Contains(f.How, ": null to"):
 		old = regexp.MustCompile(`"` + block + `": null`)
 	case strings.Contains(f.How, "change \""):
@@ -77,12 +92,16 @@ func TestConfigLinesDoWhatTheySay(t *testing.T) {
 	// Values, and settings that also need something their Why names.
 	alsoNeed := map[string]bool{"Always as an answer": true, "How long a request waits": true, "Usual length of access": true,
 		"Longest access": true, "Plain HTTP": true, "Dashboard sign-in lasts": true, "Agent session lasts": true}
-	needsMore := map[string]bool{"Dashboard": true /* a password hash */, "1Password": true /* its vault */, "SSH logins": true /* access requests */}
+	needsMore := map[string]bool{"1Password": true /* its vault */, "SSH logins": true /* access requests, below */}
 	const hash = "$2a$10$fakefakefakefakefakefakefakefakefakefakefakefakefakefakefa"
 	for name, content := range map[string]string{
-		"empty":        `{}`,
-		"empty blocks": `{"dashboard": {}, "access_requests": {}, "store": {"path": "/s", "master_key": "/k"}, "session": {}, "https_listener": {}, "ssh_ca": {}}`,
-		"null blocks":  `{"dashboard": null, "access_requests": null, "session": null, "ssh_ca": null, "https_listener": null, "policy": null}`,
+		"empty":               `{}`,
+		"empty blocks":        `{"dashboard": {}, "access_requests": {}, "store": {"path": "/s", "master_key": "/k"}, "session": {}, "https_listener": {}, "ssh_ca": {}}`,
+		"null blocks":         `{"dashboard": null, "access_requests": null, "session": null, "ssh_ca": null, "https_listener": null, "policy": null}`,
+		"null file":           `null`,
+		"a dotted name":       `{"session.enabled": true}`,
+		"unusable companions": `{"session": {"roles": {}}, "ssh_ca": {"enabled": false, "hosts": {}}, "https_listener": {"enabled": false, "listen": "", "cert": ""}, "dashboard": {"password_hash": ""}, "access_requests": {"enabled": true}}`,
+		"null companions":     `{"session": {"enabled": false, "roles": null}, "ssh_ca": {"hosts": null}, "access_requests": {"enabled": true}}`,
 		"as --init writes it": func() string {
 			cfg := config.DefaultConfig()
 			cfg.Dashboard, cfg.AccessRequests = config.DashboardConfig{Enabled: true, PasswordHash: hash}, config.NewInstallAccessRequests()
@@ -118,8 +137,10 @@ func TestConfigLinesDoWhatTheySay(t *testing.T) {
 					if f.Line == "" {
 						continue
 					}
+					// The one thing only its owner can make.
+					f.Line = strings.Replace(f.Line, "<from phoenix-server --hash-password>", hash, 1)
 					cfg := loadConfig(t, follow(t, content, f))
-					if err := cfg.Validate(); err != nil && !needsMore[f.Name] && !strings.Contains(f.Why, "Needs") {
+					if err := cfg.Validate(); err != nil && !needsMore[f.Name] {
 						t.Errorf("%s: after %s %s: %v", f.Name, f.How, f.Line, err)
 					}
 					after := feature(t, Features(cfg, noSwitches(t), "config.json"), f.Name)
@@ -133,7 +154,10 @@ func TestConfigLinesDoWhatTheySay(t *testing.T) {
 				}
 			}
 			// Off as --init leaves it, these come with what they need.
-			for _, name := range []string{"Agent sessions and roles", "HTTPS"} {
+			for _, name := range []string{"Agent sessions and roles", "HTTPS", "SSH logins"} {
+				if name == "SSH logins" && feature(t, before, "Access requests").On == false {
+					continue // its Why says so
+				}
 				if f := feature(t, before, name); !f.On {
 					if err := loadConfig(t, follow(t, content, f)).Validate(); err != nil {
 						t.Errorf("%s: %v", name, err)
@@ -172,6 +196,22 @@ func TestConfigAllowsPageSwitchesWithin(t *testing.T) {
 		if _, ok := Features(loadConfig(t, `{}`), noSwitches(t), "").Find(sw); ok {
 			t.Errorf("%s can be switched without the config", sw)
 		}
+	}
+}
+
+// The session length is the one in force, and only a browser knows whether it
+// notifies.
+func TestSessionLengthAndBrowserState(t *testing.T) {
+	for content, want := range map[string]string{`{"session": {"enabled": true, "ttl": "0s"}}`: "1h", `{"session": {"enabled": true, "ttl": "15m"}}`: "15m", `{"session": {"enabled": true}}`: "1h"} {
+		if f := feature(t, Features(loadConfig(t, content), noSwitches(t), ""), "Agent session lasts"); f.Value != want || !strings.Contains(f.What, "max_ttl") {
+			t.Errorf("%s: %+v", content, f)
+		}
+	}
+	l := Features(loadConfig(t, `{}`), noSwitches(t), "")
+	browser, _ := json.Marshal(feature(t, l, "Browser notifications"))
+	https, _ := json.Marshal(feature(t, l, "HTTPS"))
+	if strings.Contains(string(browser), `"on"`) || !strings.Contains(string(https), `"on":false`) || !strings.Contains(string(https), `"how"`) {
+		t.Errorf("%s\n%s", browser, https)
 	}
 }
 

@@ -163,6 +163,7 @@
             }).then(function () {
                 delete card.dataset.busy;
                 if (!card.classList.contains('rq-done')) buttons.forEach(function (b) { b.disabled = false; });
+                rev = ''; // a busy card was passed over; look again
                 poll();
             });
         });
