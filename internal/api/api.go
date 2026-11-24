@@ -1276,6 +1276,12 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "name and token are required", http.StatusBadRequest)
 		return
 	}
+	// Checked as a session wherever sessions are on, so it could never log in;
+	// where they are off it would outlive the session it was made for.
+	if strings.HasPrefix(req.Token, session.TokenPrefix) {
+		jsonError(w, "an agent's token cannot start with "+session.TokenPrefix+": that is a session token, which expires and is never an agent's own. Give the agent a new token, for example from: openssl rand -hex 32", http.StatusBadRequest)
+		return
+	}
 
 	if err := acl.ValidatePermissions(req.Permissions); err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)

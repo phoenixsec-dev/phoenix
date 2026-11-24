@@ -19,6 +19,14 @@ replaced. It now uses a create-only write, `POST /v1/secrets/{path}`, which
 answers 409 if the secret exists. That needs the new server; against an older
 one `--skip-existing` stops and says so.
 
+### Fixed: a session token was accepted as an agent's token
+
+`agent create` took a token starting with `phxs_`. With session roles set up, such
+an agent could never log in (`SESSION_INVALID`). Without them it could, so a
+session token kept by somebody worked again and no longer expired. The server
+now refuses it. An agent that has one already is left alone: replace its token
+with `agent create --force`.
+
 ## v0.25.0 (2026-11-24)
 
 In short: find and use secrets from a phone, answer agents' requests on one live
