@@ -27,6 +27,13 @@ session token kept by somebody worked again and no longer expired. The server
 now refuses it. An agent that has one already is left alone: replace its token
 with `agent create --force`.
 
+### Fixed: `phoenix verify` sent no seal key
+
+It reported a secret that is only served sealed as denied, though `phoenix exec`
+gets it, and under `PHOENIX_ROLE` it failed altogether. Both modes now send the
+seal key. A full verify also opens the answer without printing it, and a
+reference the server gave no value for now fails.
+
 ## v0.25.0 (2026-11-24)
 
 In short: find and use secrets from a phone, answer agents' requests on one live

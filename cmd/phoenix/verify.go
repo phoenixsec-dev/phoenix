@@ -67,71 +67,60 @@ func cmdVerify(args []string) error {
 		refList = append(refList, ref)
 	}
 
-	var okCount, failCount int
+	// The same seal key exec sends, so verify and exec get the same answer.
+	sealKey, err := loadSealKeyForRequest()
+	if err != nil {
+		return fmt.Errorf("loading seal key: %w", err)
+	}
 
+	url := "/v1/resolve"
 	if dryRun {
 		// Dry-run: use server-side dry_run on POST /v1/resolve to verify
 		// ref format, ACL, attestation, and path existence without returning
 		// plaintext secret values.
 		fmt.Printf("Dry-run: verifying %d references in %s (no secret values returned)\n\n", len(refList), filePath)
+		url += "?dry_run=true"
+	}
+	body, _ := json.Marshal(map[string]interface{}{"refs": refList})
+	resp, err := apiRequestWithHeaders("POST", url, strings.NewReader(string(body)), sealHeaders(sealKey))
+	if err != nil {
+		return fmt.Errorf("resolve request failed: %w", err)
+	}
+	defer resp.Body.Close()
 
-		body, _ := json.Marshal(map[string]interface{}{"refs": refList})
-		resp, err := apiRequest("POST", "/v1/resolve?dry_run=true", strings.NewReader(string(body)))
-		if err != nil {
-			return fmt.Errorf("dry-run resolve request failed: %w", err)
-		}
-		defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return handleError(resp)
+	}
 
-		if resp.StatusCode != 200 {
-			return handleError(resp)
-		}
+	var result struct {
+		Values       map[string]string `json:"values"`
+		SealedValues map[string]any    `json:"sealed_values"`
+		Errors       map[string]string `json:"errors"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return fmt.Errorf("decoding response: %w", err)
+	}
 
-		var result struct {
-			Values map[string]string `json:"values"`
-			Errors map[string]string `json:"errors"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-			return fmt.Errorf("decoding response: %w", err)
-		}
-
-		for _, ref := range refList {
-			if errMsg, ok := result.Errors[ref]; ok {
-				fmt.Printf("%-50s FAIL (%s)\n", ref, errMsg)
-				failCount++
-			} else {
-				fmt.Printf("%-50s OK\n", ref)
-				okCount++
+	var okCount, failCount int
+	for _, ref := range refList {
+		problem := result.Errors[ref]
+		_, gotValue := result.Values[ref]
+		sealed := result.SealedValues[ref]
+		switch {
+		case problem != "":
+		case sealKey != nil && !dryRun && sealed != nil: // a dry run is never sealed
+			if _, err := decryptSealedValue(sealed, sealKey); err != nil {
+				problem = err.Error()
 			}
+		case sealKey != nil && !dryRun, !gotValue:
+			problem = "no value returned by server"
 		}
-	} else {
-		// Full verify: resolves each ref, checking ACL + attestation.
-		body, _ := json.Marshal(map[string]interface{}{"refs": refList})
-		resp, err := apiRequest("POST", "/v1/resolve", strings.NewReader(string(body)))
-		if err != nil {
-			return fmt.Errorf("resolve request failed: %w", err)
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != 200 {
-			return handleError(resp)
-		}
-
-		var result struct {
-			Values map[string]string `json:"values"`
-			Errors map[string]string `json:"errors"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-			return fmt.Errorf("decoding response: %w", err)
-		}
-
-		for _, ref := range refList {
-			if errMsg, ok := result.Errors[ref]; ok {
-				fmt.Printf("%-50s FAIL (%s)\n", ref, errMsg)
-				failCount++
-			} else {
-				fmt.Printf("%-50s OK\n", ref)
-				okCount++
-			}
+		if problem != "" {
+			fmt.Printf("%-50s FAIL (%s)\n", ref, problem)
+			failCount++
+		} else {
+			fmt.Printf("%-50s OK\n", ref)
+			okCount++
 		}
 	}
 
