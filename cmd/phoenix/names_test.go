@@ -345,8 +345,8 @@ func TestUnsealCheckIsAboutTheNameAsked(t *testing.T) {
 			}
 		}
 		for _, name := range []string{"open/key", "open/a&b"} {
-			if out, bad := unseal(name); bad {
-				t.Errorf("%s was not unsealed: %s", name, out)
+			if _, bad := unseal(name); bad {
+				t.Errorf("%s was not unsealed", name)
 			}
 		}
 	})

@@ -21,7 +21,7 @@ func putSecret(t *testing.T, srv *Server, token, path string, req setSecretReque
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
-		t.Fatalf("PUT %s: %d %s", path, w.Code, w.Body.String())
+		t.Fatalf("PUT %s: %d %s", path, w.Code, failBody(w.Body.String()))
 	}
 	var resp map[string]interface{}
 	json.NewDecoder(w.Body).Decode(&resp)
@@ -47,10 +47,10 @@ func TestMetadataNeverReturnsValue(t *testing.T) {
 			t.Fatalf("%q: %d %s", p, code, body)
 		}
 		if strings.Contains(body, "s3cret-value-xyz") || strings.Contains(body, `"value"`) {
-			t.Fatalf("%q: metadata response leaked the value: %s", p, body)
+			t.Fatalf("%q: metadata response leaked the value", p)
 		}
 		if !strings.Contains(body, "the A key") {
-			t.Fatalf("%q: description missing: %s", p, body)
+			t.Fatalf("%q: description missing", p)
 		}
 	}
 
@@ -76,7 +76,7 @@ func TestMetadataRespectsACL(t *testing.T) {
 	// Single path outside the ACL is denied whether or not it exists.
 	for _, p := range []string{"other/c", "other/missing"} {
 		if code, body := getMetadata(srv, "reader-token", p); code != http.StatusForbidden || strings.Contains(body, "hidden one") {
-			t.Fatalf("%s: want 403 without metadata, got %d %s", p, code, body)
+			t.Fatalf("%s: want 403 without metadata, got %d %s", p, code, failBody(body))
 		}
 	}
 	if code, _ := getMetadata(srv, "reader-token", "test/missing"); code != http.StatusNotFound {
@@ -247,7 +247,7 @@ func TestLoginIsNeverMixedWithTheValue(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, r)
 	if body := w.Body.String(); !strings.Contains(body, "v2") || strings.Contains(body, user) || strings.Contains(body, link) {
-		t.Fatalf("value read: %s", body)
+		t.Fatal("wrong value, or the login is in a value read")
 	}
 	if _, body := getMetadata(srv, admin, "test/a"); !strings.Contains(body, user) || !strings.Contains(body, link) {
 		t.Fatalf("login lost on a value write: %s", body)

@@ -701,7 +701,7 @@ func (e *credEnv) createWide() {
 	code, body := e.do("POST", "/v1/agents", "admin-token",
 		`{"name":"worker","token":"new-token","permissions":[{"path":"**","actions":["list","read_value"]}]}`)
 	if code != 200 {
-		e.t.Errorf("create: %d %s", code, body)
+		e.t.Errorf("create: %d %s", code, failBody(body))
 	}
 }
 
@@ -805,7 +805,7 @@ func TestRunningBearerRequestCannotUseReplacementPermissions(t *testing.T) {
 				e.srv.backend = &pausedBackend{e.srv.backend, func() { once.Do(func() { ran = true; change(e) }) }}
 				code, body := e.do("GET", path, "old-token", "")
 				if !ran || code != 401 || strings.Contains(body, "other/b") {
-					t.Errorf("ran %v, %d %s, want 401", ran, code, body)
+					t.Errorf("ran %v, %d %s, want 401", ran, code, failBody(body))
 				}
 			})
 		}
@@ -815,7 +815,7 @@ func TestRunningBearerRequestCannotUseReplacementPermissions(t *testing.T) {
 			code, body := e.doReader("POST", "/v1/resolve", "old-token", &hookBody{
 				Reader: strings.NewReader(`{"refs":["phoenix://other/b"]}`), hook: func() { change(e) }})
 			if code != 401 || strings.Contains(body, "other-value") {
-				t.Errorf("resolve = %d %s, want 401 and no value", code, body)
+				t.Errorf("resolve = %d %s, want 401 and no value", code, failBody(body))
 			}
 		})
 	}
@@ -895,7 +895,7 @@ func TestSlowBodyAfterTokenReplaced(t *testing.T) {
 				}
 			}})
 			if code != 401 {
-				t.Errorf("%d %s, want 401", code, body)
+				t.Errorf("%d %s, want 401", code, failBody(body))
 			}
 			if log, _ := os.ReadFile(filepath.Join(e.dir, "audit.log")); !strings.Contains(string(log), `"reason":"token_replaced"`) {
 				t.Error("no token_replaced audit line")
@@ -934,13 +934,13 @@ func TestForceWithFailedSave(t *testing.T) {
 		t.Skip("running as a user the mode does not stop")
 	}
 	if code != 500 || strings.Contains(body, "replaced") {
-		t.Errorf("same token: %d %s", code, body)
+		t.Errorf("same token: %d %s", code, failBody(body))
 	}
 	if code, _ := e.do("GET", "/v1/secrets/other/b", "old-token", ""); code != 403 {
 		t.Errorf("wider permissions after a failed save: %d, want 403", code)
 	}
 	if code, body := force("new-token"); code != 500 || !strings.Contains(body, "after a restart the last saved token may work instead") {
-		t.Errorf("new token: %d %s", code, body)
+		t.Errorf("new token: %d %s", code, failBody(body))
 	}
 	if code, _ := e.do("GET", "/v1/secrets/test/a", "old-token", ""); code != 401 {
 		t.Errorf("replaced token: %d, want 401", code)
@@ -986,7 +986,7 @@ func TestRequestViewIsCheckedAfterBuilding(t *testing.T) {
 	code, body := e.do("POST", "/v1/access-requests", "old-token", `{"paths":["other/b"],"reason":"x"}`)
 	var m struct{ ID string }
 	if json.Unmarshal([]byte(body), &m); code != 201 {
-		t.Fatalf("create: %d %s", code, body)
+		t.Fatalf("create: %d %s", code, failBody(body))
 	}
 	var once sync.Once
 	e.srv.now = func() time.Time {
@@ -998,6 +998,6 @@ func TestRequestViewIsCheckedAfterBuilding(t *testing.T) {
 		return time.Now()
 	}
 	if code, body := e.do("GET", "/v1/access-requests/"+m.ID, "old-token", ""); code != 401 || strings.Contains(body, "other/b") {
-		t.Errorf("%d %s, want 401", code, body)
+		t.Errorf("%d %s, want 401", code, failBody(body))
 	}
 }

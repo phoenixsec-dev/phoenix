@@ -117,7 +117,7 @@ func TestDecryptSealedValueRoundTrip(t *testing.T) {
 		t.Fatalf("decrypt failed: %v", err)
 	}
 	if val != "hunter2" {
-		t.Fatalf("got %q, want %q", val, "hunter2")
+		t.Fatal("wrong value")
 	}
 }
 
@@ -167,7 +167,7 @@ func TestCmdGetSealed(t *testing.T) {
 			t.Fatalf("cmdGet failed: %v", err)
 		}
 		if output != "sealed-secret-42" {
-			t.Fatalf("got %q, want %q", output, "sealed-secret-42")
+			t.Fatal("wrong value")
 		}
 	})
 }
@@ -197,7 +197,7 @@ func TestCmdGetPlaintextFallback(t *testing.T) {
 			t.Fatalf("cmdGet failed: %v", err)
 		}
 		if output != "plaintext-val" {
-			t.Fatalf("got %q, want %q", output, "plaintext-val")
+			t.Fatal("wrong value")
 		}
 	})
 }
@@ -341,7 +341,7 @@ func TestCmdResolveSealedSingleRef(t *testing.T) {
 			t.Fatalf("cmdResolve failed: %v", err)
 		}
 		if output != "p@ssw0rd" {
-			t.Fatalf("got %q, want %q", output, "p@ssw0rd")
+			t.Fatal("wrong value")
 		}
 	})
 }

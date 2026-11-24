@@ -219,7 +219,7 @@ func TestSSHLoginAndSecretGrantsNeverCross(t *testing.T) {
 	const ip = "192.0.2.1"
 	e.loginGrant(t, deployerTok, "build-1", ip)
 	if w := e.do("GET", "/v1/secrets/ssh/build-1", deployerTok, "", "RemoteAddr: "+ip); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "planted") {
-		t.Fatalf("read through a login grant: %d %s", w.Code, w.Body.String())
+		t.Fatalf("read through a login grant: %d %s", w.Code, failBody(w.Body.String()))
 	}
 
 	// Same path as a login, approved for reading only, as an older server would
@@ -297,7 +297,7 @@ func TestSSHPrefixIsOrdinaryWhenOff(t *testing.T) {
 	id := e.request(t, courierTok, "ssh/deploy-key")
 	e.approve(t, id, "")
 	if w := e.sealedGet("ssh/deploy-key", courierTok); w.Code != http.StatusOK {
-		t.Fatalf("granted secret under ssh/: %d %s", w.Code, w.Body.String())
+		t.Fatalf("granted secret under ssh/: %d %s", w.Code, failBody(w.Body.String()))
 	}
 }
 

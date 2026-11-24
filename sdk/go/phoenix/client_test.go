@@ -60,7 +60,7 @@ func TestResolve(t *testing.T) {
 		t.Fatalf("Resolve: %v", err)
 	}
 	if val != "secret-value" {
-		t.Fatalf("expected secret-value, got %q", val)
+		t.Fatal("wrong value")
 	}
 }
 

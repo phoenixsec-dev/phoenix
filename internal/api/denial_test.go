@@ -45,7 +45,7 @@ func seedSecret(t *testing.T, srv *Server, adminToken, path, value string) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("seed %s: %d %s", path, w.Code, w.Body.String())
+		t.Fatalf("seed %s: %d %s", path, w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -53,7 +53,7 @@ func decodeDenial(t *testing.T, w *httptest.ResponseRecorder) map[string]string 
 	t.Helper()
 	var d map[string]string
 	if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil {
-		t.Fatalf("decode denial: %v (%s)", err, w.Body.String())
+		t.Fatalf("decode denial: %v (%s)", err, failBody(w.Body.String()))
 	}
 	return d
 }
@@ -117,7 +117,7 @@ func TestAttestationDenialDetailGoesToAuditOnly(t *testing.T) {
 		t.Fatalf("status %d, want 403", w.Code)
 	}
 	if strings.Contains(w.Body.String(), "secure/*") || strings.Contains(w.Body.String(), "10.9.9.9") {
-		t.Fatalf("response leaks policy text: %s", w.Body.String())
+		t.Fatalf("response leaks policy text: %s", failBody(w.Body.String()))
 	}
 
 	entries, _ := queryAPIAuditEntries(t, srv, adminToken)
@@ -153,7 +153,7 @@ func TestResolveErrorCodesForMixedRefs(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		t.Fatalf("status %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp struct {
@@ -195,7 +195,7 @@ func TestSessionDenialCarriesNextStep(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
-		t.Fatalf("status %d, want 403: %s", w.Code, w.Body.String())
+		t.Fatalf("status %d, want 403: %s", w.Code, failBody(w.Body.String()))
 	}
 	d := decodeDenial(t, w)
 	if d["code"] != CodeScopeExceeded || d["next_step"] != NextRemintSession {

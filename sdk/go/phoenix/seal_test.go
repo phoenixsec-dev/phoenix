@@ -79,7 +79,7 @@ func TestSetSealKeyAndResolveSealed(t *testing.T) {
 		t.Fatalf("Resolve: %v", err)
 	}
 	if val != "sealed-secret" {
-		t.Fatalf("got %q, want %q", val, "sealed-secret")
+		t.Fatal("wrong value")
 	}
 }
 
@@ -133,7 +133,7 @@ func TestPlaintextBackwardCompat(t *testing.T) {
 		t.Fatalf("Resolve: %v", err)
 	}
 	if val != "plain-val" {
-		t.Fatalf("got %q, want %q", val, "plain-val")
+		t.Fatal("wrong value")
 	}
 }
 

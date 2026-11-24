@@ -253,7 +253,7 @@ func TestMCPToolResolve(t *testing.T) {
 		t.Errorf("unexpected error: %s", result.Content[0].Text)
 	}
 	if !strings.Contains(result.Content[0].Text, "resolved-value-for-phoenix://myapp/api-key") {
-		t.Errorf("unexpected result text: %s", result.Content[0].Text)
+		t.Error("unexpected result text")
 	}
 }
 
@@ -283,10 +283,10 @@ func TestMCPToolResolvePartialError(t *testing.T) {
 	}
 	text := result.Content[0].Text
 	if !strings.Contains(text, "val1") {
-		t.Errorf("expected successful value in output, got: %s", text)
+		t.Error("expected successful value in output")
 	}
 	if !strings.Contains(text, "access denied") {
-		t.Errorf("expected error message in output, got: %s", text)
+		t.Error("expected error message in output")
 	}
 }
 
@@ -319,7 +319,7 @@ func TestMCPToolGet(t *testing.T) {
 		t.Errorf("unexpected error: %s", result.Content[0].Text)
 	}
 	if result.Content[0].Text != "s3cret" {
-		t.Errorf("expected 's3cret', got %q", result.Content[0].Text)
+		t.Error("wrong value")
 	}
 }
 
