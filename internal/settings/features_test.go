@@ -92,7 +92,6 @@ func TestConfigLinesDoWhatTheySay(t *testing.T) {
 	// Values, and settings that also need something their Why names.
 	alsoNeed := map[string]bool{"Always as an answer": true, "How long a request waits": true, "Usual length of access": true,
 		"Longest access": true, "Plain HTTP": true, "Dashboard sign-in lasts": true, "Agent session lasts": true}
-	needsMore := map[string]bool{"1Password": true /* its vault */, "SSH logins": true /* access requests, below */}
 	const hash = "$2a$10$fakefakefakefakefakefakefakefakefakefakefakefakefakefakefa"
 	for name, content := range map[string]string{
 		"empty":               `{}`,
@@ -102,6 +101,8 @@ func TestConfigLinesDoWhatTheySay(t *testing.T) {
 		"a dotted name":       `{"session.enabled": true}`,
 		"unusable companions": `{"session": {"roles": {}}, "ssh_ca": {"enabled": false, "hosts": {}}, "https_listener": {"enabled": false, "listen": "", "cert": ""}, "dashboard": {"password_hash": ""}, "access_requests": {"enabled": true}}`,
 		"null companions":     `{"session": {"enabled": false, "roles": null}, "ssh_ca": {"hosts": null}, "access_requests": {"enabled": true}}`,
+		"an empty name":       `{"": {"session": {"enabled": false}}}`,
+		"broken companions":   `{"session": {"enabled": false, "roles": {"dev": {}}}, "ssh_ca": {"enabled": false, "hosts": {"dev": {}}}, "dashboard": {"password_hash": "not-a-hash"}, "access_requests": {"enabled": true}}`,
 		"as --init writes it": func() string {
 			cfg := config.DefaultConfig()
 			cfg.Dashboard, cfg.AccessRequests = config.DashboardConfig{Enabled: true, PasswordHash: hash}, config.NewInstallAccessRequests()
@@ -140,7 +141,7 @@ func TestConfigLinesDoWhatTheySay(t *testing.T) {
 					// The one thing only its owner can make.
 					f.Line = strings.Replace(f.Line, "<from phoenix-server --hash-password>", hash, 1)
 					cfg := loadConfig(t, follow(t, content, f))
-					if err := cfg.Validate(); err != nil && !needsMore[f.Name] {
+					if err := cfg.Validate(); (err != nil) != strings.Contains(f.Why, "also needs") {
 						t.Errorf("%s: after %s %s: %v", f.Name, f.How, f.Line, err)
 					}
 					after := feature(t, Features(cfg, noSwitches(t), "config.json"), f.Name)
@@ -150,17 +151,6 @@ func TestConfigLinesDoWhatTheySay(t *testing.T) {
 					}
 					if after.From != FromConfig && !alsoNeed[f.Name] && f.Name != "Look alerts" { // its line may be the address
 						t.Errorf("%s: from %q after the change", f.Name, after.From)
-					}
-				}
-			}
-			// Off as --init leaves it, these come with what they need.
-			for _, name := range []string{"Agent sessions and roles", "HTTPS", "SSH logins"} {
-				if name == "SSH logins" && feature(t, before, "Access requests").On == false {
-					continue // its Why says so
-				}
-				if f := feature(t, before, name); !f.On {
-					if err := loadConfig(t, follow(t, content, f)).Validate(); err != nil {
-						t.Errorf("%s: %v", name, err)
 					}
 				}
 			}

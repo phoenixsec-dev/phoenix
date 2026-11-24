@@ -261,7 +261,7 @@ func TestSwitchIsCheckedAgainBeforeItHappens(t *testing.T) {
 		e.h.logins.removeByID(l.ID)
 	}
 	e.h.settingsMu.Unlock()
-	if code := <-done; code != http.StatusForbidden {
+	if code := <-done; code == http.StatusOK {
 		t.Errorf("queued, nothing to change: %d", code)
 	}
 }

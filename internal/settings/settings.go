@@ -122,7 +122,7 @@ func load(path string) (map[Switch]bool, error) {
 	if f.Version != fileVersion {
 		return nil, fmt.Errorf("it was written by another version of Phoenix (layout %d)", f.Version)
 	}
-	// Spaces aside it must be exactly what saveOrUndo writes: the decoder puts up
+	// Spaces aside it must have the layout saveOrUndo writes: the decoder puts up
 	// with repeated keys and nulls, and could read a damaged list as a short one.
 	var got bytes.Buffer
 	want, err := json.Marshal(f)

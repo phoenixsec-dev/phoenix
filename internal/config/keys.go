@@ -40,8 +40,8 @@ func indexValue(dec *json.Decoder, path string, out map[string]keyInfo) {
 			info.children = true
 			name, _ := key.(string)
 			into := out
-			if strings.Contains(name, ".") {
-				into = map[string]keyInfo{} // not a setting, and it would look like two keys
+			if name == "" || strings.Contains(name, ".") {
+				into = map[string]keyInfo{} // not a setting, and it would look like another key
 			}
 			indexValue(dec, strings.TrimPrefix(path+"."+strings.ToLower(name), "."), into)
 		}

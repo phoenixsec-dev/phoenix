@@ -172,6 +172,23 @@ func (b lister) config(f Feature, key string, want any, needs ...need) Feature {
 	return f
 }
 
+// alsoNeeds adds to f.Why what the server would refuse about the config once
+// turnOn was done to it: a need the line can't bring along. A need that is
+// missing altogether is in the line, so then there is nothing to add.
+func (b lister) alsoNeeds(f Feature, turnOn func(*config.Config), needs ...need) Feature {
+	for _, n := range needs {
+		if n.missing {
+			return f
+		}
+	}
+	c := *b.cfg
+	turnOn(&c)
+	if err := c.Validate(); err != nil && !f.On {
+		f.Why = strings.TrimSpace(f.Why + " Turning it on also needs this fixed: " + err.Error() + ".")
+	}
+	return f
+}
+
 // onlyIf is needs when turning something on.
 func onlyIf(on bool, needs ...need) []need {
 	if on {
@@ -246,7 +263,8 @@ func (b lister) secrets() []Feature {
 	if readOnly {
 		backend.How, backend.Line = `Inside "store", change "backend" to:`, `"backend": "file"`
 	} else {
-		backend.Why = "Phoenix keeps the secrets in its own encrypted file. 1Password also needs onepassword.vault."
+		backend.Why = "Phoenix keeps the secrets in its own encrypted file."
+		backend = b.alsoNeeds(backend, func(c *config.Config) { c.Store.Backend = "1password" })
 	}
 	out = append(out, backend)
 	if readOnly {
@@ -387,22 +405,32 @@ func (b lister) alerts() []Feature {
 
 func (b lister) machines() []Feature {
 	on := b.cfg.SSHCAEnabled()
-	ssh := b.config(Feature{Name: "SSH logins", What: "An agent may ask for a login on a listed machine. It ends by itself.", On: on}, "ssh_ca.enabled", !on, onlyIf(!on, need{"hosts", `{"my-server": {"address": "192.0.2.20"}}`, b.cfg.SSHCA == nil || len(b.cfg.SSHCA.Hosts) == 0})...)
+	hosts := need{"hosts", `{"my-server": {"address": "192.0.2.20"}}`, b.cfg.SSHCA == nil || len(b.cfg.SSHCA.Hosts) == 0}
+	ssh := b.config(Feature{Name: "SSH logins", What: "An agent may ask for a login on a listed machine. It ends by itself.", On: on}, "ssh_ca.enabled", !on, onlyIf(!on, hosts)...)
 	switch {
 	case on && b.st.Off(Requests):
 		ssh = missing(ssh, "Access requests are off.")
 	case on:
 		ssh.Value = count(len(b.cfg.SSHCA.Hosts), "machine")
 	default:
-		ssh.Why = "Needs access requests and at least one machine under ssh_ca.hosts."
+		ssh.Why = "Needs at least one machine under ssh_ca.hosts."
+		ssh = b.alsoNeeds(ssh, func(c *config.Config) {
+			ca := config.SSHCAConfig{Hosts: map[string]config.SSHHost{"my-server": {Address: "192.0.2.20"}}}
+			if !hosts.missing {
+				ca = *c.SSHCA
+			}
+			ca.Enabled, c.SSHCA = true, &ca
+		})
 	}
 
-	roles := b.config(Feature{Name: "Agent sessions and roles", What: "Agents sign in for a short time with a role instead of using their token for everything.", On: b.cfg.Session.Enabled}, "session.enabled", !b.cfg.Session.Enabled, onlyIf(!b.cfg.Session.Enabled, need{"roles", `{"dev": {"namespaces": ["dev/**"], "bootstrap_trust": ["bearer"]}}`, len(b.cfg.Session.Roles) == 0})...)
+	needRoles := need{"roles", `{"dev": {"namespaces": ["dev/**"], "bootstrap_trust": ["bearer"]}}`, len(b.cfg.Session.Roles) == 0}
+	roles := b.config(Feature{Name: "Agent sessions and roles", What: "Agents sign in for a short time with a role instead of using their token for everything.", On: b.cfg.Session.Enabled}, "session.enabled", !b.cfg.Session.Enabled, onlyIf(!b.cfg.Session.Enabled, needRoles)...)
 	if roles.On {
 		roles.Value = count(len(b.cfg.Session.Roles), "role")
 		roles.Why = "Each role's limits are under session.roles, and on the Roles page."
 	} else {
 		roles.Why = "Needs at least one role under session.roles."
+		roles = b.alsoNeeds(roles, func(c *config.Config) { c.Session.Enabled = true }, needRoles)
 	}
 	ttl := b.cfg.Session.TTL
 	if d, err := time.ParseDuration(ttl); err != nil || d <= 0 {
@@ -420,9 +448,11 @@ func (b lister) machines() []Feature {
 
 func (b lister) network() []Feature {
 	d := b.cfg.Dashboard
-	dash := b.config(Feature{Name: "Dashboard", What: "These pages.", On: d.Enabled}, "dashboard.enabled", !d.Enabled, onlyIf(!d.Enabled, need{"password_hash", `"<from phoenix-server --hash-password>"`, d.PasswordHash == ""})...)
+	hash := need{"password_hash", `"<from phoenix-server --hash-password>"`, d.PasswordHash == ""}
+	dash := b.config(Feature{Name: "Dashboard", What: "These pages.", On: d.Enabled}, "dashboard.enabled", !d.Enabled, onlyIf(!d.Enabled, hash)...)
 	if !d.Enabled {
 		dash.Why = "Needs a password: phoenix-server --hash-password."
+		dash = b.alsoNeeds(dash, func(c *config.Config) { c.Dashboard.Enabled = true }, hash)
 	}
 
 	ttl := d.SessionTTL
