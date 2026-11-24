@@ -286,13 +286,9 @@ func (c *Config) ValidateSessionStorePath() error {
 
 // ValidateMachineStorePath is ValidateGrantStorePath for machines.json.
 func (c *Config) ValidateMachineStorePath() error {
-	extra := []struct{ field, path string }{{"access_requests grants file", c.GrantStorePath()}}
-	if c.Session.Enabled {
-		extra = append(extra, struct{ field, path string }{"role sessions file", c.SessionStorePath()})
-	}
 	return c.validateOwnFile(c.MachineStorePath(), "machines", "the machines file",
 		"set machines.path to a regular file path",
-		"set machines.path to a separate file such as %q", "phoenix-machines.json", extra...)
+		"set machines.path to a separate file such as %q", "phoenix-machines.json")
 }
 
 // validateOwnFile checks that file (a file the server writes by itself) is

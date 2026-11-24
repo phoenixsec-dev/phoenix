@@ -124,24 +124,24 @@ func (s *Server) machinesOn(w http.ResponseWriter) bool {
 
 // machineAdmin authenticates an admin route. It needs admin on "machines" and
 // on "agents": deciding which machine acts as which identity is the same power
-// as issuing tokens. It returns who asked, or "" after answering.
-func (s *Server) machineAdmin(w http.ResponseWriter, r *http.Request) string {
+// as issuing tokens. It returns who asked, or nil after answering.
+func (s *Server) machineAdmin(w http.ResponseWriter, r *http.Request) *authInfo {
 	w.Header().Set("Cache-Control", "no-store")
-	actor, err := s.authenticate(r)
+	info, err := s.authenticate(r)
 	if err != nil {
 		handleAuthError(w, err)
-		return ""
+		return nil
 	}
 	for _, path := range []string{"machines", "agents"} {
-		if s.acl.Authorize(actor, path, acl.ActionAdmin) != nil {
+		if s.authorize(info, path, acl.ActionAdmin) != nil {
 			jsonError(w, "access denied: admin on machines and on agents required", http.StatusForbidden)
-			return ""
+			return nil
 		}
 	}
 	if !s.machinesOn(w) {
-		return ""
+		return nil
 	}
-	return actor
+	return info
 }
 
 // auditMachine writes the line of one successful machine change.
@@ -163,27 +163,29 @@ func machineOK(w http.ResponseWriter, status int, resp map[string]any, warned bo
 	jsonStatus(w, status, resp)
 }
 
-// machineBody decodes an admin route's JSON body strictly.
-func machineBody(w http.ResponseWriter, r *http.Request, v any) bool {
+// machineBody decodes an admin route's JSON body strictly, then checks that
+// the login still stands: a slow body can outlast it.
+func (s *Server) machineBody(w http.ResponseWriter, r *http.Request, info *authInfo, v any) bool {
 	if err := decodeStrict(http.MaxBytesReader(w, r.Body, 64<<10), v); err != nil {
 		writeAccessError(w, machine.CodeInvalid, "invalid request body", http.StatusBadRequest)
 		return false
 	}
-	return true
+	return !s.writeLoginEnded(w, r, info)
 }
 
 // handleMachineAdd: POST /v1/machines. The code is in this answer and nowhere
 // else, ever.
 func (s *Server) handleMachineAdd(w http.ResponseWriter, r *http.Request) {
-	actor := s.machineAdmin(w, r)
-	if actor == "" {
+	info := s.machineAdmin(w, r)
+	if info == nil {
 		return
 	}
+	actor := info.Agent
 	var body struct {
 		Name  string `json:"name"`
 		Again bool   `json:"again"`
 	}
-	if !machineBody(w, r, &body) {
+	if !s.machineBody(w, r, info, &body) {
 		return
 	}
 	a, err := s.machines.Add(body.Name, body.Again)
@@ -239,7 +241,7 @@ func sortedSockets(m machine.Machine) []string {
 
 // handleMachineList: GET /v1/machines.
 func (s *Server) handleMachineList(w http.ResponseWriter, r *http.Request) {
-	if s.machineAdmin(w, r) == "" {
+	if s.machineAdmin(w, r) == nil {
 		return
 	}
 	list, warning := s.machines.List()
@@ -252,16 +254,17 @@ func (s *Server) handleMachineList(w http.ResponseWriter, r *http.Request) {
 
 // handleMachineConfirm: POST /v1/machines/{name}/confirm.
 func (s *Server) handleMachineConfirm(w http.ResponseWriter, r *http.Request) {
-	actor := s.machineAdmin(w, r)
-	if actor == "" {
+	info := s.machineAdmin(w, r)
+	if info == nil {
 		return
 	}
+	actor := info.Agent
 	var body struct {
 		EnrolmentID   string `json:"enrolment_id"`
 		Fingerprint   string `json:"fingerprint"`
 		AcceptAddress bool   `json:"accept_address"`
 	}
-	if !machineBody(w, r, &body) {
+	if !s.machineBody(w, r, info, &body) {
 		return
 	}
 	name := r.PathValue("name")
@@ -281,10 +284,11 @@ func (s *Server) handleMachineConfirm(w http.ResponseWriter, r *http.Request) {
 // handleMachineRemove: DELETE /v1/machines/{name}?id=mch_... The id makes a
 // repeated request unable to hit a newer machine of the same name.
 func (s *Server) handleMachineRemove(w http.ResponseWriter, r *http.Request) {
-	actor := s.machineAdmin(w, r)
-	if actor == "" {
+	info := s.machineAdmin(w, r)
+	if info == nil {
 		return
 	}
+	actor := info.Agent
 	name, id := r.PathValue("name"), r.URL.Query().Get("id")
 	if !machine.ValidID(id) {
 		writeAccessError(w, machine.CodeInvalid, "the machine's id is required: ?id=mch_...", http.StatusBadRequest)
@@ -301,15 +305,16 @@ func (s *Server) handleMachineRemove(w http.ResponseWriter, r *http.Request) {
 
 // handleMachineAddresses: PUT /v1/machines/{name}/addresses.
 func (s *Server) handleMachineAddresses(w http.ResponseWriter, r *http.Request) {
-	actor := s.machineAdmin(w, r)
-	if actor == "" {
+	info := s.machineAdmin(w, r)
+	if info == nil {
 		return
 	}
+	actor := info.Agent
 	var body struct {
 		Addresses []string `json:"addresses"`
 		Any       bool     `json:"any"`
 	}
-	if !machineBody(w, r, &body) {
+	if !s.machineBody(w, r, info, &body) {
 		return
 	}
 	m, warned, err := s.machines.SetAddresses(r.PathValue("name"), body.Addresses, body.Any)
@@ -328,14 +333,15 @@ func (s *Server) handleMachineAddresses(w http.ResponseWriter, r *http.Request) 
 // handleMachineAllow: PUT /v1/machines/{name}/sockets/{socket}. The mapping is
 // made only once the identity's serial is on disk.
 func (s *Server) handleMachineAllow(w http.ResponseWriter, r *http.Request) {
-	actor := s.machineAdmin(w, r)
-	if actor == "" {
+	info := s.machineAdmin(w, r)
+	if info == nil {
 		return
 	}
+	actor := info.Agent
 	var body struct {
 		Identity string `json:"identity"`
 	}
-	if !machineBody(w, r, &body) {
+	if !s.machineBody(w, r, info, &body) {
 		return
 	}
 	name, socket := r.PathValue("name"), r.PathValue("socket")
@@ -368,10 +374,11 @@ func (s *Server) handleMachineAllow(w http.ResponseWriter, r *http.Request) {
 
 // handleMachineDisallow: DELETE /v1/machines/{name}/sockets/{socket}.
 func (s *Server) handleMachineDisallow(w http.ResponseWriter, r *http.Request) {
-	actor := s.machineAdmin(w, r)
-	if actor == "" {
+	info := s.machineAdmin(w, r)
+	if info == nil {
 		return
 	}
+	actor := info.Agent
 	name, socket := r.PathValue("name"), r.PathValue("socket")
 	warned, err := s.machines.Disallow(name, socket)
 	if err != nil {

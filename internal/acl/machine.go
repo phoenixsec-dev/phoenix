@@ -37,14 +37,7 @@ func (a *ACL) AddTokenlessAgent(name string, permissions []Permission, labels La
 		Permissions: permissions,
 	}
 	a.unsavedSerials = true
-	if a.path == "" {
-		return nil
-	}
-	err = a.saveLocked()
-	if err != nil && !errors.Is(err, fsutil.ErrDirSyncFailed) {
-		delete(a.config.Agents, name)
-	}
-	return err
+	return a.saveOrUndo(func() { delete(a.config.Agents, name) })
 }
 
 // RemoveToken takes an identity's token away and changes nothing else. It

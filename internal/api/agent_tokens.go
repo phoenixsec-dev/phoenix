@@ -24,23 +24,26 @@ func (s *Server) agentTokenRoutes() {
 }
 
 // agentTokenAuth authenticates both routes and decodes the body. It returns
-// who asked, or "" after answering.
-func (s *Server) agentTokenAuth(w http.ResponseWriter, r *http.Request, body any) string {
+// who asked, or nil after answering.
+func (s *Server) agentTokenAuth(w http.ResponseWriter, r *http.Request, body any) *authInfo {
 	w.Header().Set("Cache-Control", "no-store")
-	actor, err := s.authenticate(r)
+	info, err := s.authenticate(r)
 	if err != nil {
 		handleAuthError(w, err)
-		return ""
+		return nil
 	}
-	if s.acl.Authorize(actor, "agents", acl.ActionAdmin) != nil {
+	if s.authorize(info, "agents", acl.ActionAdmin) != nil {
 		jsonError(w, "access denied: admin required", http.StatusForbidden)
-		return ""
+		return nil
 	}
 	if err := decodeStrict(http.MaxBytesReader(w, r.Body, 64<<10), body); err != nil {
 		jsonError(w, "invalid request body", http.StatusBadRequest)
-		return ""
+		return nil
 	}
-	return actor
+	if s.writeLoginEnded(w, r, info) {
+		return nil
+	}
+	return info
 }
 
 // alwaysStays is what taking a token away does not take away.
@@ -52,10 +55,11 @@ func (s *Server) handleAgentTokenRemove(w http.ResponseWriter, r *http.Request) 
 	var body struct {
 		Name string `json:"name"`
 	}
-	actor := s.agentTokenAuth(w, r, &body)
-	if actor == "" {
+	info := s.agentTokenAuth(w, r, &body)
+	if info == nil {
 		return
 	}
+	actor := info.Agent
 	target, ip := body.Name, clientIP(r)
 	if _, err := s.acl.GetAgent(target); err != nil {
 		jsonError(w, "agent not found", http.StatusNotFound)
@@ -113,10 +117,11 @@ func (s *Server) handleAgentTokenSet(w http.ResponseWriter, r *http.Request) {
 		Name  string `json:"name"`
 		Token string `json:"token"`
 	}
-	actor := s.agentTokenAuth(w, r, &body)
-	if actor == "" {
+	info := s.agentTokenAuth(w, r, &body)
+	if info == nil {
 		return
 	}
+	actor := info.Agent
 	if body.Token == "" {
 		jsonError(w, "token is required", http.StatusBadRequest)
 		return
