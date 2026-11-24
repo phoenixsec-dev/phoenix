@@ -63,8 +63,9 @@ who may read them stays as it is. A crash or a full disk in between left a pair
 that did not match, and the server did not start with it. The new pair is now
 first added at the end of the key file, and cut off again once both files are
 written. After an interruption the server uses it and logs a warning; running
-`--reissue-cert` again repairs the files. Two runs at once, or files that cannot
-both be written, are refused before anything is changed.
+`--reissue-cert` again repairs the files. Two runs at once (where
+file locking works) and a pair that cannot be written are refused before it is
+changed.
 
 ### Fixed: a revoked session looked merely invalid after `rotate-master`
 
@@ -80,8 +81,8 @@ The same goes for every restart with the 1Password backend.
   permission, timed out, or the exit code; run `op` yourself for the rest.
 - **`phoenix export` refuses names a `.env` file cannot hold** (`=`, a leading
   `#`, spaces or line breaks), before it reads any value. They were read back as
-  another name, or as a comment. Two names that become one (`db-key` and `db_key`)
-  are refused too. `-f json` takes them all.
+  another name, or as a comment. `-f json` takes them. Two names that become one
+  (`db-key` and `db_key`) are refused in both formats.
 - **The examples no longer need Go.** Without it they use the installed
   `phoenix` and `phoenix-server`.
 

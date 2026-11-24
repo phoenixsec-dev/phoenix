@@ -56,7 +56,7 @@ func pairInKeyFile(certNow, keyNow []byte) (tls.Certificate, bool) {
 			keys = append(keys, p)
 		}
 	}
-	for _, c := range certs {
+	for _, c := range slices.Backward(certs) { // the pair added last counts
 		for _, k := range keys {
 			if pair, err := tls.X509KeyPair(c, k); err == nil {
 				return pair, true

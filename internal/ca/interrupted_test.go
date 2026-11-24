@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -156,10 +157,16 @@ func TestSaveCutOffKeepsAPair(t *testing.T) {
 			e := newPairEnv(t)
 			oldCert, oldKey := old(e)
 			first, second := e.issue(), e.issue()
-			check := func(where string, i, j int) {
+			// What is recovered is a pair being saved, never an older one that
+			// is in the key file too.
+			check := func(where string, i, j int, saving ...*CertBundle) {
 				t.Helper()
-				if _, _, err := LoadServerPair(e.cert, e.key); err != nil {
+				pair, recovered, err := LoadServerPair(e.cert, e.key)
+				if err != nil {
 					t.Fatalf("%s, cut off after %d and %d: %v", where, i, j, err)
+				}
+				if recovered && !slices.ContainsFunc(saving, func(b *CertBundle) bool { return sameCert(pair, b.CertPEM) }) {
+					t.Fatalf("%s, cut off after %d and %d: recovered an older certificate", where, i, j)
 				}
 			}
 			// Every byte once; a prime step for the other files keeps this quick.
@@ -170,7 +177,7 @@ func TestSaveCutOffKeepsAPair(t *testing.T) {
 			for i, done := 0, false; !done; i += step {
 				e.put(oldCert, oldKey)
 				done = e.cutOff(first, i)
-				check("one save", i, 0)
+				check("one save", i, 0, first)
 				if i%119 != 0 && !done {
 					continue
 				}
@@ -178,7 +185,7 @@ func TestSaveCutOffKeepsAPair(t *testing.T) {
 				for j, done := 0, false; !done; j += 43 {
 					e.put(cert, key)
 					done = e.cutOff(second, j)
-					check("two saves", i, j)
+					check("two saves", i, j, first, second)
 				}
 				e.put(cert, key)
 				e.save(second)
@@ -191,6 +198,17 @@ func TestSaveCutOffKeepsAPair(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// With several matching pairs in the key file, the one added last counts.
+func TestNewestLeftPairCounts(t *testing.T) {
+	e := newPairEnv(t)
+	first, second := e.issue(), e.issue()
+	_, key := e.get()
+	e.put(nil, slices.Concat(key, first.KeyPEM, first.CertPEM, second.KeyPEM, second.CertPEM))
+	if pair, recovered, err := LoadServerPair(e.cert, e.key); err != nil || !recovered || !sameCert(pair, second.CertPEM) {
+		t.Errorf("recovered=%v err=%v, want the pair added last", recovered, err)
 	}
 }
 
