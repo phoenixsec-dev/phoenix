@@ -33,17 +33,32 @@ const (
 type options struct {
 	paths  paths
 	owners owners // whose files these must be (strict only)
-	binary string // "": this program
+	binary string // "": installedBinary
 	limits limits
 	poll   time.Duration // 0: pollActive plus jitter
 	// onDelay is told how long the config loop waits next.
 	onDelay func(time.Duration)
 }
 
-// endpoint is one socket being served.
+// endpoint is one socket being served, and which folder and file that is.
 type endpoint struct {
-	listener *net.UnixListener
-	server   *http.Server
+	name       string
+	listener   *net.UnixListener
+	server     *http.Server
+	leaf, sock fileID
+}
+
+// fileID tells one file from another that took its place.
+type fileID struct{ dev, ino uint64 }
+
+// idOf returns what is at path now; the zero value for nothing.
+func idOf(path string) fileID {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return fileID{}
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	return fileID{uint64(st.Dev), st.Ino}
 }
 
 // keeper is the running service.
@@ -58,9 +73,13 @@ type keeper struct {
 	// staged one when live does not work. stopped: the one in use is refused by
 	// the server, or there is none; no new caller is admitted until the server
 	// says active for what is loaded then.
-	live, cur  *credential
-	stopped    bool
-	retry      bool // look for a staged enrolment, then wait pollStopped
+	live, cur *credential
+	stopped   bool
+	// gen goes up whenever cur changes or is refused. An answer counts only if
+	// it has not since the question was asked.
+	gen        uint64
+	refused    bool // cur was just refused: look for another before asking again
+	redecide   bool // reloaded while on a staged one: ask about live first
 	served     map[string]*endpoint
 	servedFor  string            // the machine id they were named for
 	problems   map[string]string // sockets that cannot be served, and why
@@ -85,10 +104,7 @@ func (k *keeper) start() error {
 	if p.strict {
 		self := k.opt.binary
 		if self == "" {
-			var err error
-			if self, err = os.Executable(); err != nil {
-				return checkError{err}
-			}
+			self = installedBinary
 		}
 		for _, c := range startChecks(p, k.opt.owners, self) {
 			if c.err != nil {
@@ -152,7 +168,8 @@ func (k *keeper) load() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.live == nil && live == nil || k.live != nil && live != nil && k.live.file.sameEnrolment(live.file) {
-		return nil // nothing new; a staged one in use stays in use
+		k.redecide = true // nothing new; whether a staged one stays is asked again
+		return nil
 	}
 	k.live = live
 	k.useLocked(live)
@@ -164,6 +181,8 @@ func (k *keeper) load() error {
 func (k *keeper) useLocked(c *credential) {
 	old := k.cur
 	k.cur = c
+	k.gen++
+	k.refused, k.redecide = false, false
 	if c == nil {
 		k.stopped = true
 		return
@@ -177,11 +196,13 @@ func (k *keeper) useLocked(c *credential) {
 	}
 }
 
-// admit returns the credential to use for one more caller, or nil.
-func (k *keeper) admit() *credential {
+// admit returns the credential to use for one more caller on e, or nil. A
+// caller whose socket was closed while it was still sending is not admitted:
+// the name may be another machine record's by now.
+func (k *keeper) admit(e *endpoint) *credential {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.stopped {
+	if k.stopped || k.served[e.name] != e {
 		return nil
 	}
 	return k.cur
@@ -193,10 +214,19 @@ func (k *keeper) stopForwarding(c *credential) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.cur == c && !k.stopped {
-		k.stopped, k.retry = true, true
-		k.log.Printf("the server does not accept this machine's key; no more requests are passed on")
+		k.stopLocked("the server does not accept this machine's key")
+		k.refused = true
 		k.pollNow()
 	}
+}
+
+// stopLocked stops admitting callers. Answers already on their way no longer count.
+func (k *keeper) stopLocked(why string) {
+	if !k.stopped {
+		k.log.Printf("%s; no more requests are passed on", why)
+	}
+	k.stopped = true
+	k.gen++
 }
 
 // pollNow wakes the config loop.
@@ -212,6 +242,9 @@ func (k *keeper) loop(ctx context.Context) {
 	backoff := backoffMin
 	for {
 		delay := k.poll(ctx, &backoff)
+		if delay == again && ctx.Err() == nil {
+			continue
+		}
 		if k.opt.onDelay != nil {
 			k.opt.onDelay(delay)
 		}
@@ -227,42 +260,82 @@ func (k *keeper) loop(ctx context.Context) {
 	}
 }
 
+// again is poll's answer when something changed under it.
+const again = time.Duration(0)
+
 // poll asks the server once and returns how long to wait.
 func (k *keeper) poll(ctx context.Context, backoff *time.Duration) time.Duration {
 	k.mu.Lock()
-	cur, retry := k.cur, k.retry
-	k.retry = false
+	cur, live, gen := k.cur, k.live, k.gen
+	refused, redecide := k.refused, k.redecide
+	k.refused, k.redecide = false, false
 	k.mu.Unlock()
-	if cur == nil || retry {
-		// Nothing to ask with, or the server just said the key is dead.
-		if k.tryStaged(ctx) {
+	if redecide && cur != nil && live != nil && cur != live {
+		if c := live.fetchConfig(ctx); c.state == configActive {
+			if !k.take(gen, live, c) {
+				return again
+			}
 			return k.activeDelay()
 		}
-		return pollStopped
+	}
+	if cur == nil || refused {
+		return k.recover(ctx, gen)
 	}
 	c := cur.fetchConfig(ctx)
 	switch c.state {
 	case configActive:
 		*backoff = backoffMin
-		k.active(cur, c)
+		if !k.take(gen, cur, c) {
+			return again
+		}
 		return k.activeDelay()
-	case configUnknown, configAwaiting:
+	case configUnknown, configNotConfirmed, configAwaiting:
 		*backoff = backoffMin
 		k.mu.Lock()
-		if k.cur == cur && !k.stopped {
-			k.stopped = true
-			k.log.Printf("%s; no requests are passed on", c.why)
+		if k.gen != gen {
+			k.mu.Unlock()
+			return again
 		}
+		k.stopLocked(c.why)
+		gen = k.gen
 		k.mu.Unlock()
-		if k.tryStaged(ctx) {
+		return k.recover(ctx, gen)
+	case configFailed, configNonsense:
+		// The live one's server may be gone for good.
+		if cur == live && k.tryStaged(ctx, gen) {
+			*backoff = backoffMin
 			return k.activeDelay()
 		}
-		return pollStopped
 	}
 	k.log.Printf("config: %s", c.why)
 	d := *backoff
 	*backoff = min(*backoff*2, backoffMax)
 	return d
+}
+
+// recover looks for another enrolment after the one in use was refused, or when
+// there is none.
+func (k *keeper) recover(ctx context.Context, gen uint64) time.Duration {
+	k.mu.Lock()
+	if k.gen != gen {
+		k.mu.Unlock()
+		return again
+	}
+	if k.cur != k.live && k.live != nil { // a staged one died: back to the live one
+		k.useLocked(k.live)
+		k.mu.Unlock()
+		return again
+	}
+	k.mu.Unlock()
+	if k.tryStaged(ctx, gen) {
+		return k.activeDelay()
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.gen != gen {
+		return again
+	}
+	return pollStopped
 }
 
 // activeDelay is the wait after a good answer.
@@ -273,12 +346,16 @@ func (k *keeper) activeDelay() time.Duration {
 	return pollActive + rand.N(pollJitter)
 }
 
-// active takes the server's answer for c, if c is still in use.
-func (k *keeper) active(c *credential, cfg config) {
+// take uses c, for which the server answered cfg, unless something changed since
+// gen. It reports whether it did.
+func (k *keeper) take(gen uint64, c *credential, cfg config) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.gen != gen {
+		return false
+	}
 	if k.cur != c {
-		return
+		k.useLocked(c)
 	}
 	if k.stopped {
 		k.stopped = false
@@ -309,11 +386,12 @@ func (k *keeper) active(c *credential, cfg config) {
 	if err := writeSocketCache(k.opt.paths.cache(), c.file.MachineID, names); err != nil {
 		k.log.Printf("saving the socket list: %v", err)
 	}
+	return true
 }
 
-// tryStaged uses a staged enrolment that the server already confirmed, which a
+// tryStaged uses a staged enrolment that its server already confirmed, which a
 // crash between that and the switch leaves behind.
-func (k *keeper) tryStaged(ctx context.Context) bool {
+func (k *keeper) tryStaged(ctx context.Context, gen uint64) bool {
 	p := k.opt.paths
 	if p.strict {
 		if err := checkKeyFile(p.staged(), k.opt.owners); err != nil {
@@ -326,29 +404,19 @@ func (k *keeper) tryStaged(ctx context.Context) bool {
 		return false
 	}
 	k.mu.Lock()
-	cur := k.cur
+	cur, live := k.cur, k.live
 	k.mu.Unlock()
-	if cur != nil && cur.file.sameEnrolment(m) {
-		return false // that one was just refused
+	for _, c := range []*credential{cur, live} {
+		if c != nil && c.file.sameEnrolment(m) {
+			return false // that one was just asked
+		}
 	}
 	c, err := newCredential(m)
 	if err != nil {
 		return false
 	}
 	cfg := c.fetchConfig(ctx)
-	if cfg.state != configActive {
-		return false
-	}
-	k.mu.Lock()
-	if k.cur != cur {
-		k.mu.Unlock()
-		k.pollNow() // reloaded meanwhile; look again
-		return false
-	}
-	k.useLocked(c)
-	k.mu.Unlock()
-	k.active(c, cfg)
-	return true
+	return cfg.state == configActive && k.take(gen, c, cfg)
 }
 
 // leaf is a socket's folder and sock the socket in it.
@@ -371,8 +439,12 @@ func leafProblem(p paths, name string, uid int) string {
 // serveLocked makes a socket and serves it, unless that is already so. A folder
 // that exists is never changed: something may have it mounted.
 func (k *keeper) serveLocked(name string) {
-	if k.served[name] != nil {
-		return
+	if e := k.served[name]; e != nil {
+		p := k.opt.paths
+		if idOf(p.leaf(name)) == e.leaf && idOf(p.sock(name)) == e.sock && leafProblem(p, name, os.Geteuid()) == "" {
+			return
+		}
+		k.closeLocked(name) // its folder or socket was changed or replaced
 	}
 	if err := k.bindLocked(name); err != "" {
 		k.problems[name] = err
@@ -413,7 +485,8 @@ func (k *keeper) bindLocked(name string) string {
 		l.Close()
 		return err.Error()
 	}
-	e := &endpoint{listener: l, server: k.newSocketServer(name)}
+	e := &endpoint{name: name, listener: l, leaf: idOf(p.leaf(name)), sock: idOf(p.sock(name))}
+	e.server = k.newSocketServer(e)
 	k.served[name] = e
 	go func() {
 		err := e.server.Serve(&callerListener{UnixListener: l, gauge: k.gauge, busy: make(chan struct{}, 32),
@@ -425,13 +498,16 @@ func (k *keeper) bindLocked(name string) string {
 	return ""
 }
 
-// closeLocked stops serving a socket and removes its file. Its folder stays.
+// closeLocked stops serving a socket and removes its file, if it is still that
+// file. Its folder stays.
 func (k *keeper) closeLocked(name string) {
 	e := k.served[name]
 	delete(k.served, name)
 	e.listener.Close()
-	if err := os.Remove(k.opt.paths.sock(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		k.log.Printf("socket %s: %v", name, err)
+	if p := k.opt.paths; idOf(p.leaf(name)) == e.leaf && idOf(p.sock(name)) == e.sock {
+		if err := os.Remove(p.sock(name)); err != nil {
+			k.log.Printf("socket %s: %v", name, err)
+		}
 	}
 	k.log.Printf("socket %s is no longer served", name)
 	go e.server.Shutdown(context.Background()) // lets requests under way finish

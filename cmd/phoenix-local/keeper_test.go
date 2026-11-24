@@ -81,8 +81,18 @@ func TestReconcile(t *testing.T) {
 	r := newRig(t)
 	r.write(r.p.machine, f.enrolment(testID))
 	r.cache(testID, "a", "b")
-	r.start(false)
+	os.MkdirAll(r.p.endpoints(), 0700)
+	for _, n := range []string{"a", "b"} {
+		os.Mkdir(r.p.leaf(n), 0755)
+		os.Chmod(r.p.leaf(n), 0755)
+	}
 	ino := map[string]uint64{"a": inode(t, r.p.leaf("a")), "b": inode(t, r.p.leaf("b"))}
+	r.start(false)
+	for n, i := range ino {
+		if inode(t, r.p.leaf(n)) != i {
+			t.Errorf("%s: another folder after start", n)
+		}
+	}
 	backoff := backoffMin
 	if d := r.k.poll(t.Context(), &backoff); d != time.Hour {
 		t.Errorf("wait %v", d)
@@ -169,7 +179,7 @@ func TestLeafProblems(t *testing.T) {
 			}
 			r.want(r.ask("good", "GET", "/v1/whoami", ""), 200, "")
 			var out strings.Builder
-			if err := cmdStatus(r.p, &out); err != nil {
+			if err := cmdStatus(r.p, serviceOwners, &out); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(out.String(), "socket bad: its folder is ") || !strings.Contains(out.String(), "remove the folder as root") || !strings.Contains(out.String(), "socket good: ok") {
@@ -274,7 +284,7 @@ func TestUnmarkedUnknownIsAHandlerAnswer(t *testing.T) {
 		}
 	})
 	r.want(r.ask("a", "GET", "/v1/whoami", ""), 401, "MACHINE_UNKNOWN")
-	if r.k.admit() == nil {
+	if !r.k.admitting() {
 		t.Error("forwarding stopped")
 	}
 }
@@ -310,7 +320,7 @@ func TestOverlapAtUnknown(t *testing.T) {
 	if reqs, _ := f.seen(); len(reqs) != 5 {
 		t.Errorf("%d requests, want the four and the fifth", len(reqs))
 	}
-	if r.k.admit() != nil {
+	if r.k.admitting() {
 		t.Error("a late answer resumed forwarding")
 	}
 }
@@ -334,12 +344,12 @@ func TestLateAnswerAfterReload(t *testing.T) {
 		r.reload() // another one, not confirmed
 		close(release)
 		<-done
-		if r.k.admit() != nil {
+		if r.k.admitting() {
 			t.Errorf("%s: the late answer resumed forwarding", name)
 		}
 		f.set(func() { f.data, f.config = nil, nil })
 		r.reload()
-		if r.want(r.ask("a", "GET", "/v1/whoami", ""), 200, ""); r.k.admit() == nil {
+		if r.want(r.ask("a", "GET", "/v1/whoami", ""), 200, ""); !r.k.admitting() {
 			t.Errorf("%s: not resumed by an active answer", name)
 		}
 	}
@@ -359,7 +369,7 @@ func TestLateUnknownDoesNotStopNewKey(t *testing.T) {
 	r.reload()
 	close(release)
 	r.want(<-done, 503, "NOT_SET_UP")
-	if r.k.admit() == nil {
+	if !r.k.admitting() {
 		t.Error("the new key was stopped")
 	}
 	f.set(func() { f.data = nil })
@@ -438,7 +448,7 @@ func TestStagedEnrolment(t *testing.T) {
 				r.write(r.p.staged(), staged)
 				for range 3 { // start, and twice again
 					r.start(true)
-					if got := r.k.admit() != nil; got != (status == "active") {
+					if got := r.k.admitting(); got != (status == "active") {
 						t.Fatalf("used: %v", got)
 					}
 					if status == "active" {
@@ -547,6 +557,8 @@ func TestNotifyReady(t *testing.T) {
 	r.cache(testID, "a", "bad")
 	os.MkdirAll(r.p.leaf("bad"), 0700)
 	os.Chmod(r.p.endpoints(), 0700)
+	long := "c" + strings.Repeat("d", 47)
+	r.cache(testID, "a", "bad", long, "z")
 	for _, name := range []string{filepath.Join(r.p.settings(), "n"), "@phxl-" + filepath.Base(filepath.Dir(r.p.state))} {
 		c, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: name, Net: "unixgram"})
 		if err != nil {
@@ -564,7 +576,7 @@ func TestNotifyReady(t *testing.T) {
 			t.Errorf("notified %q", buf[:n])
 		}
 		k.mu.Lock()
-		if k.served["a"] == nil || k.problems["bad"] == "" {
+		if k.served["a"] == nil || k.problems["bad"] == "" || k.served["z"] == nil || k.served[long] == nil {
 			t.Error("ready before every socket was tried")
 		}
 		k.mu.Unlock()
@@ -593,8 +605,8 @@ func TestConfigBackoff(t *testing.T) {
 	} {
 		f.set(func() { f.config = h })
 		r.k.reload()
-		if d := r.delay(); d > backoffMax || d < backoffMin || r.k.admit() == nil || r.k.served["a"] == nil {
-			t.Errorf("%s: wait %v, forwarding %v", name, d, r.k.admit() != nil)
+		if d := r.delay(); d > backoffMax || d < backoffMin || !r.k.admitting() || r.k.served["a"] == nil {
+			t.Errorf("%s: wait %v, forwarding %v", name, d, r.k.admitting())
 		}
 	}
 	backoff := backoffMin
@@ -625,13 +637,411 @@ func TestNoProxy(t *testing.T) {
 	}
 }
 
-// T-K-8: the facts are exactly the socket and the user.
+// T-K-8: the facts are exactly the socket and the user, for every socket at
+// once, and each caller gets the answer to its own.
 func TestFacts(t *testing.T) {
+	r, f := ready(t, "a", "b", "c")
+	f.set(func() {
+		f.data = func(w http.ResponseWriter, req *http.Request) {
+			b, _ := base64.RawURLEncoding.DecodeString(req.Header.Get("X-Phoenix-Caller"))
+			time.Sleep(5 * time.Millisecond)
+			w.Write(b)
+		}
+	})
+	var wg sync.WaitGroup
+	for _, n := range []string{"a", "b", "c"} {
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				want := fmt.Sprintf(`{"v":1,"socket":%q,"uid":%d}`, n, os.Getuid())
+				if g := r.ask(n, "GET", "/v1/whoami", ""); g.body != want {
+					t.Errorf("facts of %s: %s", n, g.body)
+				}
+			}()
+		}
+	}
+	wg.Wait()
+}
+
+// A caller still sending when its socket was closed gets nothing, whatever the
+// name means by then.
+func TestOldConnectionDoesNotGetNewCredential(t *testing.T) {
+	for _, same := range []bool{true, false} { // the same name on the new record, or none
+		r, old := ready(t, "a")
+		c, err := net.Dial("unix", r.p.sock("a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		io.WriteString(c, "POST /v1/resolve HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n")
+		r.eventually("connected", func() bool { r.k.gauge.mu.Lock(); defer r.k.gauge.mu.Unlock(); return r.k.gauge.total == 1 })
+		fresh := newFake(t)
+		if same {
+			fresh.sockets = []string{"a"}
+		}
+		r.write(r.p.machine, fresh.enrolment("mch_ffffffffffff"))
+		r.reload()
+		io.WriteString(c, "{}")
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		b, _ := io.ReadAll(c)
+		if g := parse(string(b)); g.status == 200 {
+			t.Errorf("same name %v: answered", same)
+		}
+		n, _ := fresh.seen()
+		o, _ := old.seen()
+		if len(n)+len(o) != 0 {
+			t.Errorf("same name %v: a request was sent", same)
+		}
+		if same {
+			r.want(r.ask("a", "GET", "/v1/whoami", ""), 200, "")
+		}
+	}
+}
+
+// A config answer that was under way when something newer happened counts for
+// nothing: not "active" after the key was refused, not "unknown" after a reload.
+func TestLateConfigAnswers(t *testing.T) {
+	// hold makes the next config question wait.
+	hold := func(f *fakeServer, late http.HandlerFunc) (asked, release chan struct{}) {
+		asked, release = make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		f.set(func() {
+			normal := f.config
+			f.config = func(w http.ResponseWriter, req *http.Request) {
+				first := false
+				once.Do(func() { first = true })
+				if first {
+					close(asked)
+					<-release
+					late(w, req)
+					return
+				}
+				if normal == nil {
+					fmt.Fprint(w, `{"status":"active","name":"nas","sockets":["a"]}`)
+					return
+				}
+				normal(w, req)
+			}
+		})
+		return asked, release
+	}
+	active := func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"status":"active","name":"nas","sockets":["a"]}`)
+	}
+
+	// Active, then refused through a caller, then the active answer arrives.
 	r, f := ready(t, "a")
+	f.config = gate(401, "MACHINE_UNKNOWN", "")
+	asked, release := hold(f, active)
+	r.k.reload()
+	<-asked
+	f.set(func() { f.data = gate(401, "MACHINE_UNKNOWN", "") })
+	r.want(r.ask("a", "GET", "/v1/whoami", ""), 503, "NOT_SET_UP")
+	close(release)
+	if d := r.delay(); d != pollStopped || r.k.admitting() {
+		t.Errorf("after a late active: wait %v, forwarding %v", d, r.k.admitting())
+	}
+
+	// Unknown for the old key, arriving after a reload; a staged file is there.
+	r, f = ready(t, "a")
+	asked, release = hold(f, gate(401, "MACHINE_UNKNOWN", ""))
+	r.k.reload()
+	<-asked
+	r.write(r.p.machine, f.enrolment(testID))
+	r.write(r.p.staged(), f.enrolment(testID))
+	r.k.reload()
+	want := r.k.live
+	close(release)
+	r.delay()
+	r.eventually("settled", func() bool { r.k.mu.Lock(); defer r.k.mu.Unlock(); return !r.k.stopped })
+	if r.k.mu.Lock(); r.k.cur != want || r.k.cur.file.sameEnrolment(stagedOf(t, r)) {
+		t.Error("a late answer for the old key replaced the new one")
+	}
+	r.k.mu.Unlock()
+
+	// A refusal of the old key does not make the new one wait five minutes.
+	r, f = ready(t, "a")
+	asked, release = hold(f, active)
+	r.k.reload()
+	<-asked // the loop is busy
+	f.set(func() { f.data = gate(401, "MACHINE_UNKNOWN", "") })
+	r.ask("a", "GET", "/v1/whoami", "")
+	f.set(func() { f.data = nil })
+	r.write(r.p.machine, f.enrolment(testID))
+	r.k.reload()
+	close(release)
+	if d := r.delay(); d == pollStopped {
+		t.Error("the new key waits for five minutes")
+	}
 	r.want(r.ask("a", "GET", "/v1/whoami", ""), 200, "")
-	reqs, _ := f.seen()
-	b, err := base64.RawURLEncoding.DecodeString(reqs[0].Header.Get("X-Phoenix-Caller"))
-	if want := fmt.Sprintf(`{"v":1,"socket":"a","uid":%d}`, os.Getuid()); err != nil || string(b) != want {
-		t.Errorf("facts %s, want %s", b, want)
+}
+
+func stagedOf(t *testing.T, r *rig) *machineFile {
+	t.Helper()
+	m, err := readMachineFile(r.p.staged())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// T-K-19e: a confirmed enrolment for another server is used while the old one
+// gives no usable answer, at every start, and then kept until a reload decides
+// again. Each key only ever goes to its own server.
+func TestStagedForAnotherServer(t *testing.T) {
+	bad := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }
+	old, fresh := newFake(t, "a"), newFake(t, "a", "b")
+	old.config = bad
+	r := newRig(t)
+	live, staged := old.enrolment(testID), fresh.enrolment("mch_ffffffffffff")
+	staged.StagedAt = time.Now().Add(-time.Hour)
+	r.write(r.p.machine, live)
+	r.write(r.p.staged(), staged)
+	using := func() *machineFile { r.k.mu.Lock(); defer r.k.mu.Unlock(); return r.k.cur.file }
+	for range 3 {
+		r.start(true)
+		if !using().sameEnrolment(staged) || !r.k.admitting() {
+			t.Fatal("the staged one is not used")
+		}
+		r.want(r.ask("b", "GET", "/v1/whoami", ""), 200, "")
+		r.cancel()
+	}
+	// The old server comes back: no flapping, until a reload decides again.
+	r.start(true)
+	old.set(func() { old.config = nil })
+	backoff := backoffMin
+	for range 3 {
+		r.k.poll(t.Context(), &backoff)
+		if !using().sameEnrolment(staged) {
+			t.Fatal("it went back by itself")
+		}
+	}
+	r.reload()
+	if !using().sameEnrolment(live) {
+		t.Error("a reload did not decide again")
+	}
+	r.want(r.ask("a", "GET", "/v1/whoami", ""), 200, "")
+	// Old one active from the start: the staged one waits for --finish.
+	r.cancel()
+	r.start(true)
+	if !using().sameEnrolment(live) {
+		t.Error("the staged one was preferred")
+	}
+	// A refusal that is an answer does not bring the staged one in.
+	for _, h := range []http.HandlerFunc{gate(403, "MACHINE_ADDRESS", ""), gate(429, "MACHINE_RATE_LIMITED", "")} {
+		old.set(func() { old.config = h })
+		r.reload()
+		if !using().sameEnrolment(live) {
+			t.Error("a refusal brought the staged one in")
+		}
+	}
+	// Gone for good.
+	r.cancel()
+	old.ts.Close()
+	r.start(true)
+	if !using().sameEnrolment(staged) {
+		t.Error("not used although the old server is gone")
+	}
+	for name, c := range map[string]struct {
+		f    *fakeServer
+		mine *machineFile
+	}{"old": {old, live}, "new": {fresh, staged}} {
+		if got := c.f.keys(); len(got) != 1 || !got["PhoenixMachine "+c.mine.MachineID+":"+c.mine.Key] {
+			t.Errorf("the %s server saw %d keys, or another one's", name, len(got))
+		}
+	}
+	// Not confirmed, or its CA does not match: not used, nothing sent there.
+	fresh2 := newFake(t)
+	for name, change := range map[string]func(m *machineFile){
+		"waiting": func(*machineFile) {
+			fresh2.config = func(w http.ResponseWriter, _ *http.Request) {
+				io.WriteString(w, `{"status":"awaiting_confirm","name":"nas"}`)
+			}
+		},
+		"other CA": func(m *machineFile) { m.CAPEM = newOtherCA(t) },
+	} {
+		r := newRig(t)
+		r.write(r.p.machine, live) // its server is gone
+		m := fresh2.enrolment("mch_ffffffffffff")
+		change(m)
+		r.write(r.p.staged(), m)
+		r.start(true)
+		r.k.mu.Lock()
+		if !r.k.cur.file.sameEnrolment(live) {
+			t.Errorf("%s: used", name)
+		}
+		r.k.mu.Unlock()
+	}
+}
+
+// A staged enrolment that dies while in use leads back to the live one.
+func TestStagedDies(t *testing.T) {
+	f := newFake(t, "a")
+	r := newRig(t)
+	live, staged := f.enrolment(testID), f.enrolment(testID)
+	dead := ""
+	f.config = func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasSuffix(req.Header.Get("Authorization"), dead) {
+			gate(401, "MACHINE_UNKNOWN", "")(w, req)
+			return
+		}
+		fmt.Fprint(w, `{"status":"active","name":"nas","sockets":["a"]}`)
+	}
+	dead = live.Key
+	r.write(r.p.machine, live)
+	r.write(r.p.staged(), staged)
+	r.start(true)
+	f.set(func() { dead = staged.Key })
+	backoff := backoffMin
+	for r.k.poll(t.Context(), &backoff) == again {
+	}
+	r.k.mu.Lock()
+	defer r.k.mu.Unlock()
+	if r.k.stopped || !r.k.cur.file.sameEnrolment(live) {
+		t.Error("not back on the live one")
+	}
+}
+
+// A folder changed or replaced under a served socket: no longer served as it
+// was, and nothing of the replacement is touched.
+func TestServedLeafIsChecked(t *testing.T) {
+	for name, do := range map[string]func(r *rig){
+		"mode": func(r *rig) { os.Chmod(r.p.leaf("a"), 0777) },
+		"symlink": func(r *rig) {
+			os.Rename(r.p.leaf("a"), r.p.leaf("a")+".old")
+			os.Symlink(r.p.settings(), r.p.leaf("a"))
+		},
+		"replaced": func(r *rig) {
+			os.Rename(r.p.leaf("a"), r.p.leaf("a")+".old")
+			os.Mkdir(r.p.leaf("a"), 0700)
+			os.WriteFile(r.p.sock("a"), []byte("mine"), 0600)
+		},
+	} {
+		for _, drop := range []bool{false, true} { // the server also drops the name
+			r, f := ready(t, "a", "b")
+			do(r)
+			before, _ := os.Lstat(r.p.leaf("a"))
+			if drop {
+				f.set(func() { f.sockets = []string{"b"} })
+			}
+			r.reload()
+			r.k.mu.Lock()
+			served := r.k.served["a"] != nil
+			r.k.mu.Unlock()
+			after, _ := os.Lstat(r.p.leaf("a"))
+			if served || before.Mode() != after.Mode() {
+				t.Errorf("%s, dropped %v: served %v, mode %v", name, drop, served, after.Mode())
+			}
+			if b, err := os.ReadFile(r.p.sock("a")); name == "replaced" && string(b) != "mine" {
+				t.Errorf("%s, dropped %v: the replacement was touched: %v", name, drop, err)
+			}
+			r.want(r.ask("b", "GET", "/v1/whoami", ""), 200, "")
+		}
+	}
+	// A socket file that went missing is made again.
+	r, _ := ready(t, "a")
+	os.Remove(r.p.sock("a"))
+	r.reload()
+	r.want(r.ask("a", "GET", "/v1/whoami", ""), 200, "")
+}
+
+// An active answer without a list is not an empty list.
+func TestActiveNeedsSockets(t *testing.T) {
+	r, f := ready(t, "a")
+	for _, body := range []string{`{"status":"active","name":"nas"}`, `{"status":"active","name":"nas","sockets":null}`, `{"status":"active","sockets":"a"}`} {
+		f.set(func() { f.config = func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, body) } })
+		r.reload()
+		r.want(r.ask("a", "GET", "/v1/whoami", ""), 200, "")
+	}
+	f.set(func() {
+		f.config = func(w http.ResponseWriter, _ *http.Request) {
+			io.WriteString(w, `{"status":"active","name":"nas","sockets":[]}`)
+		}
+	})
+	r.reload()
+	if _, err := os.Lstat(r.p.sock("a")); err == nil {
+		t.Error("an empty list is not taken")
+	}
+}
+
+// The service's own folder may hold anything: no link is followed, no pipe
+// waited for, nothing endless read.
+func TestHostileStateFolder(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "cache")
+	if err := writeSocketCache(outside, testID, []string{"stolen"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, do := range map[string]func(r *rig){
+		"link": func(r *rig) { os.Symlink(outside, r.p.cache()) },
+		"pipe": func(r *rig) { syscall.Mkfifo(r.p.cache(), 0600) },
+		"big":  func(r *rig) { os.WriteFile(r.p.cache(), []byte(strings.Repeat(" ", maxFile+1)), 0600) },
+	} {
+		r := newRig(t)
+		r.write(r.p.machine, deadServer(t))
+		do(r)
+		var out strings.Builder
+		if err := cmdStatus(r.p, serviceOwners, &out); err != nil || strings.Contains(out.String(), "stolen") {
+			t.Errorf("%s: status: %v", name, err)
+		}
+		r.start(false)
+		if len(r.k.served) != 0 {
+			t.Errorf("%s: served", name)
+		}
+		r.cancel()
+	}
+	r := newRig(t)
+	os.Symlink("/", r.p.endpoints())
+	if hasEntries(r.p.endpoints()) {
+		t.Error("a linked folder was read")
+	}
+}
+
+// status tells what the service is really doing.
+func TestStatus(t *testing.T) {
+	show := func(r *rig) string {
+		var out strings.Builder
+		if err := cmdStatus(r.p, serviceOwners, &out); err != nil {
+			t.Error(err)
+		}
+		return out.String()
+	}
+	r := newRig(t)
+	r.cache(testID, "a")
+	r.start(true)
+	if s := show(r); !strings.Contains(s, "enrolled:  no") || !strings.Contains(s, "socket a: ok") {
+		t.Errorf("cache only:\n%s", s)
+	}
+	for _, withLive := range []bool{true, false} {
+		f := newFake(t)
+		staged := f.enrolment(testID)
+		f.config = func(w http.ResponseWriter, req *http.Request) {
+			if !strings.HasSuffix(req.Header.Get("Authorization"), staged.Key) {
+				gate(401, "MACHINE_UNKNOWN", "")(w, req)
+				return
+			}
+			io.WriteString(w, `{"status":"active","name":"nas","sockets":["a"]}`)
+		}
+		r := newRig(t)
+		if withLive {
+			r.write(r.p.machine, f.enrolment(testID))
+		}
+		r.write(r.p.staged(), staged)
+		r.start(true)
+		s := show(r)
+		if !strings.Contains(s, "the service uses the staged enrolment") || !strings.Contains(s, "socket a: ok") || strings.Contains(s, staged.Key) ||
+			strings.Contains(s, "enrolled:  no") == withLive {
+			t.Errorf("live %v:\n%s", withLive, s)
+		}
+	}
+	r, _ = ready(t, "a", strings.Repeat("a", 48))
+	long := r.p
+	long.state = filepath.Join(r.p.state, strings.Repeat("x", 80))
+	if why := socketStatus(long, "a"); !strings.Contains(why, "bytes long") {
+		t.Errorf("too long: %q", why)
+	}
+	r.cancel()
+	if s := show(r); !strings.Contains(s, "socket a: not served") {
+		t.Errorf("stopped:\n%s", s)
 	}
 }

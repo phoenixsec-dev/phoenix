@@ -126,6 +126,7 @@ func (l *callerListener) Accept() (net.Conn, error) {
 				tellBusy(c)
 			}()
 		default:
+			sayBusy(c) // no time left to let it finish sending
 			c.Close()
 		}
 	}
@@ -135,12 +136,18 @@ func (l *callerListener) Accept() (net.Conn, error) {
 // sending for a moment so that it gets to see the answer.
 func tellBusy(c *net.UnixConn) {
 	defer c.Close()
-	body := callerError("BUSY", "The local Phoenix service is busy. Try again.", "")
+	sayBusy(c)
 	c.SetDeadline(time.Now().Add(time.Second))
-	io.WriteString(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "+
-		strconv.Itoa(len(body))+"\r\n\r\n"+string(body))
 	c.CloseWrite()
 	io.Copy(io.Discard, io.LimitReader(c, maxHeader+maxBody))
+}
+
+// sayBusy writes the answer, which always fits the socket's buffer.
+func sayBusy(c *net.UnixConn) {
+	body := callerError("BUSY", "The local Phoenix service is busy. Try again.", "")
+	c.SetDeadline(time.Now().Add(100 * time.Millisecond))
+	io.WriteString(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "+
+		strconv.Itoa(len(body))+"\r\n\r\n"+string(body))
 }
 
 // callerError is the body of an answer of the service's own.
@@ -158,14 +165,15 @@ func callerError(code, text, ref string) []byte {
 type callerKey struct{}
 
 // newSocketServer serves callers on one socket, one request per connection.
-func (k *keeper) newSocketServer(socket string) *http.Server {
+func (k *keeper) newSocketServer(e *endpoint) *http.Server {
 	s := &http.Server{
-		Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { k.serveCaller(w, r, socket) }),
-		ReadHeaderTimeout: callerTimeout,
-		ReadTimeout:       callerTimeout,
-		MaxHeaderBytes:    maxHeader,
-		ErrorLog:          log.New(io.Discard, "", 0), // may quote what a caller sent
-		ConnContext:       func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, callerKey{}, c) },
+		Handler:                      http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { k.serveCaller(w, r, e) }),
+		DisableGeneralOptionsHandler: true, // "OPTIONS *" is refused like anything else
+		ReadHeaderTimeout:            callerTimeout,
+		ReadTimeout:                  callerTimeout,
+		MaxHeaderBytes:               maxHeader,
+		ErrorLog:                     log.New(io.Discard, "", 0), // may quote what a caller sent
+		ConnContext:                  func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, callerKey{}, c) },
 	}
 	s.SetKeepAlivesEnabled(false)
 	return s
@@ -228,7 +236,8 @@ func requestRule(r *http.Request, op localops.Op) string {
 }
 
 // serveCaller handles one request on one socket.
-func (k *keeper) serveCaller(w http.ResponseWriter, r *http.Request, socket string) {
+func (k *keeper) serveCaller(w http.ResponseWriter, r *http.Request, e *endpoint) {
+	socket := e.name
 	conn, ok := r.Context().Value(callerKey{}).(*callerConn)
 	if !ok {
 		return
@@ -255,12 +264,12 @@ func (k *keeper) serveCaller(w http.ResponseWriter, r *http.Request, socket stri
 			return
 		}
 	}
-	cred := k.admit()
+	cred := k.admit(e)
 	if cred == nil {
 		k.refuse(w, socket, uid, http.StatusServiceUnavailable, "NOT_SET_UP", textNotSetUp, "")
 		return
 	}
-	a, err := cred.forward(r.Context(), op, r.RequestURI, body, r.Header.Get(sealHeader), socket, uid)
+	a, err := cred.forward(r.Context(), op, r.RequestURI, body, r.Header.Values(sealHeader), socket, uid)
 	switch {
 	case errors.Is(err, errUnreachable):
 		k.refuse(w, socket, uid, http.StatusBadGateway, "SERVER_UNREACHABLE", textUnreachable, "")

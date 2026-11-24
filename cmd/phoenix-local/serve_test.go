@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -27,19 +28,23 @@ func TestForwardedRequests(t *testing.T) {
 	for _, c := range []struct {
 		method, target, body string
 		seal                 bool
+		sealValue            string
 		headers              []string
 	}{
-		{"POST", "/v1/resolve", oneRef, false, []string{"Content-Type"}},
-		{"POST", "/v1/resolve", oneRef, true, []string{"Content-Type", sealHeader}},
-		{"POST", "/v1/resolve?dry_run=true", oneRef, false, []string{"Content-Type"}},
-		{"GET", "/v1/whoami", "", false, nil},
-		{"GET", "/v1/whoami", "", true, nil},
+		{"POST", "/v1/resolve", oneRef, false, "", []string{"Content-Type"}},
+		{"POST", "/v1/resolve", oneRef, true, "c2VhbA==", []string{"Content-Type", sealHeader}},
+		{"POST", "/v1/resolve", oneRef, true, "", []string{"Content-Type", sealHeader}},
+		{"POST", "/v1/resolve?dry_run=true", oneRef, true, "b3RoZXI=", []string{"Content-Type", sealHeader}},
+		{"POST", "/v1/resolve?dry_run=true", oneRef, false, "", []string{"Content-Type"}},
+		{"GET", "/v1/whoami", "", false, "", nil},
+		{"GET", "/v1/whoami", "", true, "c2VhbA==", nil},
 	} {
 		r, f := ready(t, "a")
 		headers := slices.Clone(junk)
 		if c.seal {
-			headers = append(headers, sealHeader+": c2VhbA==")
+			headers = append(headers, sealHeader+": "+c.sealValue)
 		}
+		key := r.k.live.file.Key
 		r.want(r.ask("a", c.method, c.target, c.body, headers...), 200, "")
 		reqs, bodies := f.seen()
 		if len(reqs) != 1 || reqs[0].Method != c.method || reqs[0].RequestURI != c.target || bodies[0] != c.body {
@@ -55,7 +60,10 @@ func TestForwardedRequests(t *testing.T) {
 		if !slices.Equal(names, want) {
 			t.Errorf("%s: headers %v, want %v", c.target, names, want)
 		}
-		if !strings.HasPrefix(got.Header.Get("Authorization"), "PhoenixMachine "+testID+":") || len(got.Header.Values("Authorization")) != 1 ||
+		if slices.Contains(c.headers, sealHeader) && !slices.Equal(got.Header.Values(sealHeader), []string{c.sealValue}) {
+			t.Errorf("%s: another seal key was sent", c.target)
+		}
+		if got.Header.Get("Authorization") != "PhoenixMachine "+testID+":"+key || len(got.Header.Values("Authorization")) != 1 ||
 			got.Header.Get("Accept-Encoding") != "identity" || !strings.HasPrefix(got.Header.Get("User-Agent"), "phoenix-local/") || got.Host != strings.TrimPrefix(f.ts.URL, "https://") {
 			t.Errorf("%s: a header is not the service's own", c.target)
 		}
@@ -65,27 +73,21 @@ func TestForwardedRequests(t *testing.T) {
 // T-OPS-7: everything else is refused here and nothing is sent.
 func TestNotForwarded(t *testing.T) {
 	r, f := ready(t, "a")
+	asked := f.total()
 	for _, c := range []string{
 		"POST /v1/session/mint", "GET /v1/agents", "GET /v1/secrets/a", "GET /v1/machine/config", "POST /v1/machine/enroll", "GET /v1/unknown",
 		"POST /v1/agent-tokens/remove", "POST /v1/resolve-approved", "GET /v1/whoami/", "GET /v1/whoami?x=1", "GET //v1/whoami", "POST /v1/resolve?dry_run=false",
 		"POST http://other.example/v1/resolve", "OPTIONS *", "GET /v1/health",
 	} {
-		method, target, _ := strings.Cut(c, " ")
 		g := parse(r.raw("a", c+" HTTP/1.1\r\nHost: x\r\n\r\n"))
-		if c == "OPTIONS *" { // Go answers that one itself
-			if g.err != nil || g.body != "" {
-				t.Errorf("%s %s: %d %q", method, target, g.status, g.body)
-			}
-			continue
-		}
 		r.want(g, 403, "OPERATION_NOT_AVAILABLE")
 	}
 	head := r.raw("a", "HEAD /v1/whoami HTTP/1.1\r\nHost: x\r\n\r\n")
 	if !strings.HasPrefix(head, "HTTP/1.1 403 ") || !strings.HasSuffix(head, "\r\n\r\n") {
 		t.Error("HEAD was not a 403 without a body")
 	}
-	if reqs, _ := f.seen(); len(reqs) != 0 {
-		t.Errorf("%d requests were sent", len(reqs))
+	if f.total() != asked { // config questions count too
+		t.Errorf("%d requests were sent", f.total()-asked)
 	}
 }
 
@@ -124,6 +126,7 @@ func TestOddRequests(t *testing.T) {
 		t.Errorf("%d requests were sent", len(reqs))
 	}
 	r.want(r.ask("a", "POST", "/v1/resolve", "{}", sealHeader+": a", sealHeader+": b"), 400, "REQUEST_REFUSED")
+	r.want(r.ask("a", "POST", "/v1/resolve", "{}", sealHeader+": "+long), 400, "REQUEST_REFUSED")
 }
 
 // A-HTTP-2, 3: one request per connection; the Host header is ignored.
@@ -159,9 +162,10 @@ func TestSlowCaller(t *testing.T) {
 		}
 	}()
 	r.want(r.ask("a", "GET", "/v1/whoami", ""), 200, "")
-	io.ReadAll(c)
-	if d := time.Since(start); d > 12*time.Second {
-		t.Errorf("held for %v", d)
+	c.SetReadDeadline(time.Now().Add(15 * time.Second))
+	_, err = io.ReadAll(c)
+	if ne, ok := err.(net.Error); ok && ne.Timeout() || time.Since(start) > 12*time.Second {
+		t.Errorf("held for %v", time.Since(start))
 	}
 	if reqs, _ := f.seen(); len(reqs) != 1 {
 		t.Errorf("%d requests were sent, want the other caller's", len(reqs))
@@ -218,6 +222,41 @@ func TestLimits(t *testing.T) {
 	r.eventually("one free", func() bool { return count() == 1 })
 	r.want(r.ask("a", "GET", "/v1/whoami", ""), 200, "")
 	held[1].Close()
+
+	r.eventually("none left", func() bool { return count() == 0 })
+	// Far over the limit at once: each is told so, none is just dropped.
+	for range 2 {
+		c, err := net.Dial("unix", r.p.sock("a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+	}
+	r.eventually("two counted", func() bool { return count() == 2 })
+	var wg sync.WaitGroup
+	var told atomic.Int32
+	for range 100 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, err := net.Dial("unix", r.p.sock("a"))
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			c.SetDeadline(time.Now().Add(5 * time.Second))
+			buf := make([]byte, 4096) // say nothing, so the slots stay taken
+			n, _ := c.Read(buf)
+			if strings.Contains(string(buf[:n]), `"BUSY"`) {
+				told.Add(1)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}()
+	}
+	wg.Wait()
+	if told.Load() != 100 {
+		t.Errorf("%d of 100 were told", told.Load())
+	}
 
 	g := newGauge(limits{total: 4, perUID: 2})
 	ok := []bool{g.take(1), g.take(1), g.take(1), g.take(2), g.take(2), g.take(3)}
@@ -318,7 +357,11 @@ func TestGateRefusals(t *testing.T) {
 		if g.body != first {
 			t.Errorf("%s: differs from the others", c.code)
 		}
-		if !strings.Contains(r.logs.String(), c.code+" ref "+ref) {
+		logged := c.code
+		if c.code == "SOME_FUTURE_CODE" {
+			logged = "(no known code)"
+		}
+		if !strings.Contains(r.logs.String(), logged+" ref "+ref) {
 			t.Errorf("%s: not in the log", c.code)
 		}
 	}
@@ -337,9 +380,16 @@ func TestGateRefusals(t *testing.T) {
 	}
 }
 
-// A-INFO-2: a socket the server dropped and one it never had look alike.
+// A-INFO-2: a socket the server dropped and one it never had, served from a
+// stale cache, look alike.
 func TestDroppedAndUnknownSocketLookAlike(t *testing.T) {
-	r, f := ready(t, "dropped", "never")
+	f := newFake(t, "dropped")
+	r := newRig(t)
+	r.write(r.p.machine, f.enrolment(testID))
+	r.start(true) // "dropped" was the server's once
+	r.cancel()
+	r.cache(testID, "dropped", "never")
+	r.start(false)
 	f.set(func() { f.data = gate(403, "NOT_RECOGNIZED", "a1b2c3d4") })
 	if a, b := r.ask("dropped", "GET", "/v1/whoami", ""), r.ask("never", "GET", "/v1/whoami", ""); a.body != b.body || a.status != b.status || a.code() != "NOT_RECOGNIZED" {
 		t.Error("they differ")
@@ -365,8 +415,23 @@ func TestHandlerAnswersPassThrough(t *testing.T) {
 			t.Errorf("%s: %d, %d bytes", name, g.status, len(g.body))
 		}
 	}
-	f.set(func() { f.data = gate(403, "IDENTITY_CHANGED", "") })
-	r.want(r.ask("a", "POST", "/v1/resolve", oneRef), 503, "NOT_SET_UP")
+	// The same bytes with the marker are the gate's.
+	const same = `{"code":"IDENTITY_CHANGED","detail":"d"}` + "\n"
+	for _, marked := range []bool{false, true} {
+		f.set(func() {
+			f.data = func(w http.ResponseWriter, _ *http.Request) {
+				if marked {
+					w.Header().Set(denialHeader, denialOrigin)
+				}
+				w.WriteHeader(403)
+				io.WriteString(w, same)
+			}
+		})
+		g := r.ask("a", "POST", "/v1/resolve", oneRef)
+		if (g.body == same) == marked || (g.code() == "NOT_SET_UP") != marked || g.header.Get(denialHeader) != "" {
+			t.Errorf("marked %v: %d %s", marked, g.status, g.code())
+		}
+	}
 }
 
 // T-K-14: a caller that goes away ends its request at the server.
@@ -467,14 +532,22 @@ func TestManyCallersAfterRemoval(t *testing.T) {
 	}
 }
 
-// T-K-21: the log of a good request and of failures holds no secret.
+// T-K-21: the log of a good request and of every kind of failure holds no
+// secret, and nothing the server said in its own words, whatever it looks like.
 func TestLogHoldsNothing(t *testing.T) {
 	f := newFake(t, "a")
 	m := f.enrolment(testID)
 	r := newRig(t)
 	r.write(r.p.machine, m)
 	r.start(true)
-	const value, seal = "dummy-value-1", "c2VhbC1rZXk="
+	const value, seal, shout = "dummy-value-1", "c2VhbC1rZXk=", "DUMMYVALUE"
+	hijack := func(text string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			c, _, _ := w.(http.Hijacker).Hijack()
+			io.WriteString(c, text)
+			c.Close()
+		}
+	}
 	for _, h := range []http.HandlerFunc{
 		func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintf(w, `{"values":{"phoenix://a/b":%q}}`, value) },
 		func(w http.ResponseWriter, _ *http.Request) {
@@ -486,14 +559,30 @@ func TestLogHoldsNothing(t *testing.T) {
 			w.Header().Set("Content-Encoding", "gzip")
 			fmt.Fprint(w, value)
 		},
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(403)
+			fmt.Fprintf(w, `{"code":%q,"ref":%q}`, shout, shout)
+		},
+		gate(403, shout, shout), gate(403, "MACHINE_ADDRESS", value), gate(429, "MACHINE_RATE_LIMITED", ""), gate(400, "CALLER_FACTS_INVALID", ""),
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "https://"+value+"/")
+			w.WriteHeader(302)
+		},
+		hijack(""), hijack(value + " " + shout + "\r\n\r\n"), hijack("HTTP/1.1 200 OK\r\n" + value + "\r\n\r\n"),
+		hijack("HTTP/1.1 " + value + "\r\n\r\n"), hijack("HTTP/1.1 200 OK\r\nContent-Length: " + value + "\r\n\r\n"), hijack("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n" + value),
+		func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(strings.Repeat(value, 1<<20))) },
 	} {
 		f.set(func() { f.data = h })
 		r.ask("a", "POST", "/v1/resolve", oneRef, sealHeader+": "+seal)
+		f.set(func() { f.config = h })
+		r.reload()
+		f.set(func() { f.config = nil })
+		r.reload()
 	}
 	r.raw("a", "POST /v1/resolve HTTP/1.1\r\nHost: x\r\n"+sealHeader+": "+seal+"\r\nBad Header\r\n\r\n")
 	f.ts.Close()
 	r.ask("a", "POST", "/v1/resolve", oneRef, sealHeader+": "+seal)
-	for _, s := range []string{value, seal, m.Key, "phoenix://a/b"} {
+	for _, s := range []string{value, seal, shout, m.Key, "phoenix://a/b"} {
 		if strings.Contains(r.logs.String(), s) {
 			t.Error("the log holds something it must not")
 		}

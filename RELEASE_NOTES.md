@@ -1,16 +1,6 @@
 # Release Notes
 
-## v0.25.0 (2026-11-24)
-
-In short: find and use secrets from a phone, answer agents' requests on one live
-page, see who, host and authority in the audit log, and a store that survives
-crashes, full disks and mistakes. Also five security fixes.
-
-**Before upgrading:** run the new `phoenix-server --check-config` on your config,
-since it now refuses settings that name one file twice. If the dashboard is behind
-a reverse proxy, set `dashboard.trusted_proxies`. The server needs to write small
-`.lock` files next to its data files and the master key. Update the server first,
-then every CLI. Showing secret values in the dashboard is off until you turn it on.
+## Unreleased
 
 ### Machines and identities without a token
 
@@ -21,8 +11,7 @@ without a token or a `.env` file.
   machine, makes a socket per workload in a folder of its own, and passes two
   read-only requests on, saying which socket they came in on. Installed by
   `scripts/install-local.sh`; `phoenix-local enroll`, `status` and `doctor` are
-  for root, the service itself runs with no permissions at all.
-
+  for root; the service runs under its own login with no special permissions.
 - **Machines.** `phoenix machine add`, `confirm`, `list`, `allow`, `disallow`,
   `addresses`, `remove`. A machine enrols with a one-time code and counts only
   once an admin confirmed what its own screen shows. Its key works over HTTPS
@@ -36,11 +25,25 @@ without a token or a `.env` file.
   logins end, requests still running with it are refused; its access list and
   anything answered with Always stay), `phoenix agent set-token` gives one.
   `GET /v1/agents` gains `has_token`, `phoenix agent list` shows `(no token)`.
+- **A token taken away or replaced while its request is reading a secret** gets
+  nothing: the login is checked again after the read.
 
 **Upgrading:** nothing to change and nothing to switch on. `machines.json`
 appears next to the ACL file when the first machine is added (`machines.path`
 moves it). **Going back:** an older server ignores it and refuses machine keys;
 it never logs anyone in as an identity without a token.
+
+## v0.25.0 (2026-11-24)
+
+In short: find and use secrets from a phone, answer agents' requests on one live
+page, see who, host and authority in the audit log, and a store that survives
+crashes, full disks and mistakes. Also five security fixes.
+
+**Before upgrading:** run the new `phoenix-server --check-config` on your config,
+since it now refuses settings that name one file twice. If the dashboard is behind
+a reverse proxy, set `dashboard.trusted_proxies`. The server needs to write small
+`.lock` files next to its data files and the master key. Update the server first,
+then every CLI. Showing secret values in the dashboard is off until you turn it on.
 
 ### Security: a request already running could use a replacement token's permissions
 
@@ -242,9 +245,10 @@ and they decide nothing about access.
   caller. A line about a refused credential, the dashboard or Phoenix itself
   has an empty `who` and `authority`. Grant events keep the actor's labels in
   `grants.json` until their line is written, so a delayed line stays right.
-- `attested` is `false` on every line about a token: it doesn't prove who holds
+- `attested` is `false` on every line for now: a token doesn't prove who holds
   it. The dashboard calls such a `who` "declared". `host` is recorded only when
-  Phoenix has established it, so only for reads through a machine's socket.
+  Phoenix has established it, so it is empty until the per-machine service
+  exists.
 - The dashboard Audit page has the four columns and filters by who, host and
   authority. `phoenix audit` takes `--who`, `--host` and `--authority`, and adds
   the fields at the end of a line. Searching for an identity by name also finds

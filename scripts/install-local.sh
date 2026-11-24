@@ -37,18 +37,26 @@ SRC="${1:-./phoenix-local}"
 
 # 1. The login and its group. The group can read the machine's key, so being in
 # it is having the key: check who is, before anything else is written.
+for path in "$SETTINGS" "$STATE"; do
+  [[ ! -L "$path" ]] || die "$path is a link; it must be a real folder"
+done
 getent group "$NAME" >/dev/null || groupadd --system "$NAME"
 id "$NAME" >/dev/null 2>&1 || useradd --system --gid "$NAME" --no-create-home --shell /usr/sbin/nologin "$NAME"
 
 gid="$(getent group "$NAME" | cut -d: -f3)"
 [[ "$(id -gn "$NAME")" == "$NAME" ]] || die "the primary group of the login $NAME must be $NAME; nothing else was changed"
+uid="$(id -u "$NAME")"
+[[ "$uid" != 0 ]] || die "the login $NAME must not be root; nothing else was changed"
+twins="$(getent passwd | awk -F: -v u="$uid" -v n="$NAME" '$3 == u && $1 != n { print $1 }')"
+[[ -z "$twins" ]] || die "these logins have the same number as $NAME: ${twins//$'\n'/ }; nothing else was changed"
+[[ "$(id -Gn "$NAME")" == "$NAME" ]] || die "the login $NAME must be in no other group, but is in: $(id -Gn "$NAME"); nothing else was changed"
 others="$(getent passwd | awk -F: -v g="$gid" -v n="$NAME" '$4 == g && $1 != n { print $1 }')"
 [[ -z "$others" ]] || die "these logins have $NAME as their primary group: ${others//$'\n'/ }; nothing else was changed"
 members="$(getent group | awk -F: -v g="$gid" '$3 == g && $4 != "" { print $1 ": " $4 }')"
 [[ -z "$members" ]] || die "the group must have no members, but has $members; nothing else was changed"
 shell="$(getent passwd "$NAME" | cut -d: -f7)"
-case "${shell##*/}" in
-  nologin | false) ;;
+case "$shell" in
+  /usr/sbin/nologin | /sbin/nologin | /usr/bin/nologin | /bin/nologin | /bin/false | /usr/bin/false) ;;
   *) die "the login $NAME must have no login shell, but has $shell; nothing else was changed" ;;
 esac
 

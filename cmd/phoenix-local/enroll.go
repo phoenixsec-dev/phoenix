@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -77,7 +79,7 @@ func (e *enroller) writeStaged(m *machineFile) error {
 	if e.paths.strict {
 		uid, gid = e.owners.root, e.owners.serviceGID
 	}
-	if err := e.files.write(e.paths.staged(), append(data, '\n'), uid, gid); err != nil {
+	if err := writeDurable(e.paths.staged(), append(data, '\n'), uid, gid, e.files.staged); err != nil {
 		return stop("the staged enrolment could not be saved: %w", err)
 	}
 	return nil
@@ -89,7 +91,7 @@ const giveUp = "run 'phoenix-local enroll --finish', or remove %s by hand to giv
 func (e *enroller) enroll(ctx context.Context, server, caPEM, code string) error {
 	code, ok := machine.NormalizeCode(code)
 	if !ok {
-		return stop("that is not an enrolment code; it looks like K7QD-3M9X-P2JT-88VA")
+		return stop("that is not an enrolment code: those are 16 letters and digits, in groups of four")
 	}
 	codeHash := crypto.HashToken(code)
 	staged, err := e.readStaged()
@@ -109,13 +111,14 @@ func (e *enroller) enroll(ctx context.Context, server, caPEM, code string) error
 			if err := e.switchTo(staged); err != nil || same {
 				return err
 			}
+		case configUnknown: // it can never be confirmed any more
 		case configAwaiting:
-			if resume {
+			if same {
 				return e.waitConfirm(ctx, cred, staged, c.name)
 			}
-		case configUnknown:
+			return stop("an earlier enrolment is still waiting to be confirmed. Confirm it, or "+giveUp, e.paths.staged())
 		default:
-			if resume {
+			if same {
 				return stop("%s; the staged enrolment was left as it is, so run this again", c.why)
 			}
 			return stop("%s; an earlier enrolment may already be confirmed: "+giveUp, c.why, e.paths.staged())
@@ -140,7 +143,7 @@ func (e *enroller) enroll(ctx context.Context, server, caPEM, code string) error
 		return stop("%w. Nothing is lost: run this again with the same code", err)
 	}
 	if en.Warning != "" {
-		fmt.Fprintln(e.out, "warning from the server:", en.Warning)
+		fmt.Fprintln(e.out, "warning: the server saved this, but its disk reported a sync error")
 	}
 	next := *staged
 	next.MachineID, next.EnrolmentID = en.ID, en.EnrolmentID
@@ -167,7 +170,7 @@ func (e *enroller) waitConfirm(ctx context.Context, cred *credential, m *machine
 			return e.switchTo(m)
 		case configUnknown:
 			return stop("%s: the enrolment expired or was replaced. Get a new code with 'phoenix machine add'", c.why)
-		case configAwaiting:
+		case configAwaiting, configNotConfirmed:
 			last = ""
 		default:
 			if ctx.Err() == nil && c.why != last {
@@ -196,22 +199,58 @@ func (e *enroller) switchTo(m *machineFile) error {
 		fmt.Fprintln(e.out, "the new enrolment is in place but the disk reported a sync error; if this machine loses power now, run 'phoenix-local enroll --finish' after it comes back")
 	}
 	// Also after a sync error: the old key is already dead.
+	var reloadErr error
 	if e.reload != nil {
 		if err := e.reload(); err != nil {
-			fmt.Fprintf(e.out, "reloading the service failed (%v); run 'systemctl reload phoenix-local'\n", err)
+			reloadErr = stop("the service could not be reloaded (%v), so it is not using this enrolment yet; run 'systemctl reload phoenix-local'", err)
+		} else {
+			reloadErr = e.verify(m)
 		}
 	}
 	changed := oldErr != nil || old.Server != m.Server || old.MachineID != m.MachineID
-	if entries, err := os.ReadDir(e.paths.endpoints()); changed && err == nil && len(entries) > 0 {
+	if changed && hasEntries(e.paths.endpoints()) {
 		fmt.Fprintf(e.out, `This machine now belongs to a different Phoenix machine record. Socket folders from the old
 one are still on disk; a socket with the same name will re-open them. Remove folders you no
 longer want under %s/ before allowing sockets.
 `, e.paths.endpoints())
 	}
 	if syncErr != nil {
-		return stop("the disk reported a sync error: %w", syncErr)
+		return errors.Join(stop("the disk reported a sync error: %w", syncErr), reloadErr)
+	}
+	return reloadErr
+}
+
+// verify checks, with what is on disk now, that the server takes this machine.
+// The reload only sends a signal, so it proves nothing.
+func (e *enroller) verify(want *machineFile) error {
+	m, err := readMachineFile(e.paths.machine)
+	if err != nil {
+		return err
+	}
+	if !m.sameEnrolment(want) {
+		return stop("%s is not the new enrolment", e.paths.machine)
+	}
+	cred, err := newCredential(m)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), upstreamTimeout)
+	defer cancel()
+	if c := cred.fetchConfig(ctx); c.state != configActive {
+		return stop("enrolled, but asking the server again failed: %s", c.why)
 	}
 	return nil
+}
+
+// hasEntries reports whether a real folder has anything in it.
+func hasEntries(path string) bool {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	names, _ := f.Readdirnames(1)
+	return len(names) > 0
 }
 
 // finish switches to a staged enrolment that the server already confirmed.
@@ -252,14 +291,49 @@ func readCA(arg string) (string, error) {
 	if arg == "system" {
 		return arg, nil
 	}
-	data, err := os.ReadFile(arg)
+	f, err := os.Open(arg)
 	if err != nil {
 		return "", err
 	}
-	if _, err := certPool(string(data)); err != nil {
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxCA+1))
+	if err != nil {
+		return "", err
+	}
+	pem, err := onlyCertificates(data)
+	if err != nil {
 		return "", fmt.Errorf("%s: %w", filepath.Clean(arg), err)
 	}
-	return string(data), nil
+	return pem, nil
+}
+
+// maxCA keeps a machine file well below what is read back.
+const maxCA = 256 << 10
+
+// onlyCertificates returns the certificates in a CA file and nothing else of it.
+// The machine file is readable by the service, so a key must not end up there.
+func onlyCertificates(data []byte) (string, error) {
+	if len(data) > maxCA {
+		return "", fmt.Errorf("more than %d KiB", maxCA>>10)
+	}
+	var out []byte
+	for {
+		var b *pem.Block
+		if b, data = pem.Decode(data); b == nil {
+			break
+		}
+		if b.Type != "CERTIFICATE" {
+			return "", errors.New("it holds more than certificates; give a file with the CA certificate alone")
+		}
+		if _, err := x509.ParseCertificate(b.Bytes); err != nil {
+			return "", errors.New("it holds a certificate that cannot be read")
+		}
+		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: b.Bytes})...)
+	}
+	if out == nil {
+		return "", errors.New("it holds no certificate")
+	}
+	return string(out), nil
 }
 
 // shortHash names a CA for status without printing it.

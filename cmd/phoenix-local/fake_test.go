@@ -54,7 +54,7 @@ func (f *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 	h := f.data
 	if r.URL.Path == "/v1/machine/config" {
 		if h = f.config; h == nil {
-			names := f.sockets
+			names := append([]string{}, f.sockets...)
 			h = func(w http.ResponseWriter, _ *http.Request) {
 				json.NewEncoder(w).Encode(map[string]any{"status": "active", "name": "nas", "sockets": names})
 			}
@@ -83,6 +83,17 @@ func (f *fakeServer) seen() (out []*http.Request, bodies []string) {
 		}
 	}
 	return out, bodies
+}
+
+// keys returns the different Authorization values that arrived.
+func (f *fakeServer) keys() map[string]bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]bool{}
+	for _, r := range f.reqs {
+		out[r.Header.Get("Authorization")] = true
+	}
+	return out
 }
 
 // total is how many requests arrived, config polls included.
@@ -230,7 +241,10 @@ func (r *rig) raw(socket, text string) string {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(20 * time.Second))
 	io.WriteString(c, text)
-	b, _ := io.ReadAll(c)
+	b, err := io.ReadAll(c)
+	if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		r.Error("the connection was not closed")
+	}
 	return string(b)
 }
 
@@ -275,6 +289,9 @@ func (r *rig) want(g gotReply, status int, code string) {
 	if g.err != nil || g.status != status || g.code() != code {
 		r.Errorf("%d %s (%v), want %d %s", g.status, g.code(), g.err, status, code)
 	}
+	if g.header.Get("Content-Length") != fmt.Sprint(len(g.body)) || g.body != "" && code != "" && !json.Valid([]byte(g.body)) {
+		r.Errorf("%d %s: not one whole answer", g.status, g.code())
+	}
 }
 
 const oneRef = `{"refs":["phoenix://a/b"]}`
@@ -288,6 +305,13 @@ func (r *rig) eventually(what string, ok func() bool) {
 		}
 	}
 	r.Errorf("never: %s", what)
+}
+
+// admitting reports whether new callers are passed on.
+func (k *keeper) admitting() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return !k.stopped && k.cur != nil
 }
 
 // ready is a keeper with a working enrolment and these sockets.

@@ -10,12 +10,16 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 )
 
 const serviceName = "phoenix-local"
+
+// installedBinary is where the program is. Not looked up: that would read /proc.
+const installedBinary = "/usr/local/bin/phoenix-local"
 
 // paths are where everything is.
 type paths struct {
@@ -59,11 +63,15 @@ func modeBits(fi fs.FileInfo) fs.FileMode {
 	return fi.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
 }
 
-// checkRootOwned: owned by root, and nobody else can write it.
+// checkRootOwned: a real file or folder, owned by root, and nobody else can
+// write it.
 func checkRootOwned(path string, o owners) error {
-	fi, err := os.Stat(path)
+	fi, err := os.Lstat(path)
 	if err != nil {
 		return err
+	}
+	if !fi.IsDir() && !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s must be real, not a link", path)
 	}
 	if uid, _ := ownerOf(fi); uid != o.root {
 		return fmt.Errorf("%s must be owned by root", path)
@@ -151,14 +159,18 @@ var systemAccounts = accounts{
 	group:  func() (string, error) { return getent("group") },
 }
 
-// getent lists a database the way the system sees it, or else its local file.
+// getent lists a database the way the system sees it. Its local file alone is
+// no substitute: logins may come from elsewhere.
 func getent(db string) (string, error) {
-	if out, err := exec.Command("getent", db).Output(); err == nil {
-		return string(out), nil
+	out, err := exec.Command("getent", db).Output()
+	if err != nil {
+		return "", fmt.Errorf("the list of logins and groups cannot be read (getent %s failed)", db)
 	}
-	b, err := os.ReadFile("/etc/" + db)
-	return string(b), err
+	return string(out), nil
 }
+
+// noLoginShells are the programs that let nobody in.
+var noLoginShells = []string{"/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin", "/bin/nologin", "/bin/false", "/usr/bin/false"}
 
 // checkGroup makes sure that nobody else is in the service's group. That group
 // can read the machine's key, so being in it is having the key.
@@ -184,8 +196,19 @@ func checkGroup(a accounts) error {
 		if f[2] == gid && strings.TrimSpace(f[3]) != "" {
 			return fmt.Errorf("group %s must have no members; it has %s", f[0], f[3])
 		}
+		if f[2] != gid && slices.Contains(strings.Split(f[3], ","), serviceName) {
+			return fmt.Errorf("the login %s must be in no other group; it is in %s", serviceName, f[0])
+		}
 	}
-	found := false
+	found, uid := false, ""
+	for _, f := range colonLines(passwd, 7) {
+		if f[0] == serviceName {
+			uid = f[2]
+		}
+	}
+	if uid == "0" {
+		return fmt.Errorf("the login %s must not be root", serviceName)
+	}
 	for _, f := range colonLines(passwd, 7) {
 		switch {
 		case f[0] == serviceName:
@@ -193,9 +216,11 @@ func checkGroup(a accounts) error {
 			if f[3] != gid {
 				return fmt.Errorf("the primary group of the login %s must be %s", serviceName, serviceName)
 			}
-			if sh := filepath.Base(f[6]); sh != "nologin" && sh != "false" {
+			if !slices.Contains(noLoginShells, f[6]) {
 				return fmt.Errorf("the login %s must have no login shell; it has %s", serviceName, f[6])
 			}
+		case f[2] == uid:
+			return fmt.Errorf("the login %s must not have the same number as %s", f[0], serviceName)
 		case f[3] == gid:
 			return fmt.Errorf("the login %s must not have %s as its primary group", f[0], serviceName)
 		}

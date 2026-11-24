@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -38,9 +36,11 @@ func (m *machineFile) sameEnrolment(o *machineFile) bool {
 	return m != nil && o != nil && m.Server == o.Server && m.CAPEM == o.CAPEM && m.MachineID == o.MachineID && m.Key == o.Key
 }
 
-// readMachineFile reads and checks one machine file. A missing one is
-// os.ErrNotExist. Errors never hold its content.
-func readMachineFile(path string) (*machineFile, error) {
+const maxFile = 1 << 20
+
+// readSmall reads a regular file of at most maxFile. It follows no link, waits
+// for no pipe and reads no endless file: the path may be somebody else's.
+func readSmall(path string) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
@@ -49,7 +49,17 @@ func readMachineFile(path string) (*machineFile, error) {
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	if err == nil && len(data) > maxFile {
+		err = fmt.Errorf("%s is too long", path)
+	}
+	return data, err
+}
+
+// readMachineFile reads and checks one machine file. A missing one is
+// os.ErrNotExist. Errors never hold its content.
+func readMachineFile(path string) (*machineFile, error) {
+	data, err := readSmall(path)
 	if err != nil {
 		return nil, err
 	}
@@ -57,9 +67,11 @@ func readMachineFile(path string) (*machineFile, error) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("%s is not a machine file", path)
 	}
-	if _, err := checkServerURL(m.Server); err != nil || !machine.ValidKey(m.Key) || (m.MachineID != "" && !machine.ValidID(m.MachineID)) {
+	server, err := checkServerURL(m.Server)
+	if err != nil || !machine.ValidKey(m.Key) || (m.MachineID != "" && !machine.ValidID(m.MachineID)) {
 		return nil, fmt.Errorf("%s is not a machine file", path)
 	}
+	m.Server = server
 	if _, err := certPool(m.CAPEM); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -91,37 +103,33 @@ func certPool(pem string) (*x509.CertPool, error) {
 
 // files is how enrolment changes files; tests record or break a step.
 type files struct {
-	write   func(path string, data []byte, uid, gid int) error
+	staged  fsutil.AtomicOps // writing the staged file
 	rename  func(from, to string) error
 	syncDir func(dir string) error
 }
 
-var osFiles = files{write: writeDurable, rename: os.Rename, syncDir: fsutil.SyncDir}
+var osFiles = files{rename: os.Rename, syncDir: fsutil.SyncDir}
 
 // writeDurable replaces path with data, mode 0640, so that it is complete and
-// on disk when this returns. uid or gid -1 leaves that one alone. An error says
-// nothing about which content a power cut leaves.
-func writeDurable(path string, data []byte, uid, gid int) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*") // 0600
-	if err != nil {
-		return err
+// on disk when this returns. It belongs to uid and gid (-1 leaves that one)
+// before any of it is written.
+func writeDurable(path string, data []byte, uid, gid int, ops fsutil.AtomicOps) error {
+	write := ops.Write
+	if write == nil {
+		write = func(f *os.File, b []byte) error { _, err := f.Write(b); return err }
 	}
-	tmp := f.Name()
-	_, werr := io.Copy(f, bytes.NewReader(data))
-	var cerr error
-	if uid >= 0 || gid >= 0 {
-		cerr = f.Chown(uid, gid)
+	ops.Write = func(f *os.File, b []byte) error {
+		if uid >= 0 || gid >= 0 {
+			if err := f.Chown(uid, gid); err != nil {
+				return err
+			}
+			if err := f.Chmod(0640); err != nil { // chown can clear mode bits
+				return err
+			}
+		}
+		return write(f, b)
 	}
-	if err := errors.Join(werr, cerr, f.Chmod(0640), f.Sync(), f.Close()); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return fsutil.SyncDir(dir)
+	return fsutil.WriteFileAtomicStrictOps(path, data, 0640, ops)
 }
 
 // socketCache is sockets.json: the last list of socket names, and the machine
@@ -135,7 +143,7 @@ type socketCache struct {
 // machine's) and whose they are. A cache that is missing, damaged or another
 // machine's is empty; note says which.
 func readSocketCache(path, machineID string) (names []string, id, note string) {
-	data, err := os.ReadFile(path)
+	data, err := readSmall(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, "", "no saved socket list"
 	}

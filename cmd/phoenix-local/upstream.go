@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"regexp"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/phoenixsec/phoenix/internal/localops"
@@ -94,15 +98,15 @@ func (c *credential) do(ctx context.Context, method, target string, body []byte,
 	if body != nil {
 		rd = bytes.NewReader(body)
 	}
-	fail := func(err error) (*answer, error) {
+	fail := func(why string) (*answer, error) {
 		if connected.Load() {
-			return nil, fmt.Errorf("%w: %v", errNoAnswer, err)
+			return nil, fmt.Errorf("%w: %s", errNoAnswer, why)
 		}
-		return nil, fmt.Errorf("%w: %v", errUnreachable, err)
+		return nil, fmt.Errorf("%w: %s", errUnreachable, why)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.file.Server+target, rd)
 	if err != nil {
-		return fail(err)
+		return fail("the request cannot be made")
 	}
 	req.Header = http.Header{"Accept-Encoding": {"identity"}, "User-Agent": {"phoenix-local/" + version.Version}}
 	if body != nil {
@@ -111,25 +115,47 @@ func (c *credential) do(ctx context.Context, method, target string, body []byte,
 	set(req.Header)
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return fail(err)
+		return fail(reason(err))
 	}
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
-		return fail(errors.New("the server answered with a redirect"))
+		return fail("the server answered with a redirect")
 	case len(resp.Header.Values("Content-Encoding")) > 0:
-		return fail(errors.New("the server's answer is encoded"))
+		return fail("the server's answer is encoded")
 	case resp.ContentLength > maxAnswer:
-		return fail(errors.New("the server's answer is too long"))
+		return fail("the server's answer is too long")
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	if err != nil {
-		return fail(err)
+		return fail(reason(err))
 	}
 	if len(data) > maxAnswer {
-		return fail(errors.New("the server's answer is too long"))
+		return fail("the server's answer is too long")
 	}
 	return &answer{status: resp.StatusCode, header: resp.Header, body: data}, nil
+}
+
+// reason says in our own words why a request failed. The error itself may quote
+// what the other side sent.
+func reason(err error) string {
+	var errno syscall.Errno
+	var ne net.Error
+	switch {
+	case errors.As(err, new(*tls.CertificateVerificationError)), errors.As(err, new(x509.UnknownAuthorityError)), errors.As(err, new(x509.HostnameError)), errors.As(err, new(x509.CertificateInvalidError)):
+		return "its certificate is not accepted"
+	case errors.As(err, new(*net.DNSError)):
+		return "its name cannot be looked up"
+	case errors.Is(err, context.Canceled):
+		return "the request was given up"
+	case errors.As(err, &ne) && ne.Timeout():
+		return "it took too long"
+	case errors.As(err, &errno):
+		return errno.Error()
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "the connection was closed early"
+	}
+	return "the exchange failed"
 }
 
 // authorize sets the machine's own credential.
@@ -138,15 +164,15 @@ func (c *credential) authorize(h http.Header) {
 }
 
 // forward sends one caller's request. target is the exact one from the table,
-// body its JSON (nil for none), seal what the caller sent or "".
-func (c *credential) forward(ctx context.Context, op localops.Op, target string, body []byte, seal, socket string, uid uint32) (*answer, error) {
+// body its JSON (nil for none), seal the seal header as the caller sent it.
+func (c *credential) forward(ctx context.Context, op localops.Op, target string, body []byte, seal []string, socket string, uid uint32) (*answer, error) {
 	facts := base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"v":1,"socket":%q,"uid":%d}`, socket, uid))
 	return c.do(ctx, op.Method, target, body, func(h http.Header) {
 		c.authorize(h)
 		h.Set("X-Phoenix-Caller", facts)
 		for _, name := range op.Headers {
-			if name == sealHeader && seal != "" {
-				h.Set(sealHeader, seal)
+			if name == sealHeader && len(seal) == 1 {
+				h[http.CanonicalHeaderKey(sealHeader)] = seal
 			}
 		}
 	})
@@ -156,11 +182,13 @@ func (c *credential) forward(ctx context.Context, op localops.Op, target string,
 type configState int
 
 const (
-	configOther    configState = iota // any other answer; nothing is known
-	configFailed                      // no answer
-	configActive                      // confirmed
-	configAwaiting                    // enrolled, not confirmed yet
-	configUnknown                     // the key is not (or no longer) known
+	configNonsense     configState = iota // an answer nobody can use, or a 5xx
+	configFailed                          // no answer
+	configRefused                         // another refusal, such as "too often" or "not from this address"
+	configActive                          // confirmed
+	configAwaiting                        // enrolled, not confirmed yet
+	configUnknown                         // the key is not (or no longer) known
+	configNotConfirmed                    // known, but the server takes no data for it
 )
 
 // config is one answer to "what am I".
@@ -179,29 +207,39 @@ func (c *credential) fetchConfig(ctx context.Context) config {
 	}
 	if a.status != http.StatusOK {
 		code, _, _ := a.denial()
-		if a.fromGate() && (code == "MACHINE_UNKNOWN" || code == "MACHINE_NOT_CONFIRMED") {
+		why := fmt.Sprintf("the server answered %d %s", a.status, cleanCode(code))
+		switch {
+		case !a.fromGate():
+			return config{state: configNonsense, why: why}
+		case code == "MACHINE_UNKNOWN":
 			return config{state: configUnknown, why: "the server does not know this machine's key"}
+		case code == "MACHINE_NOT_CONFIRMED":
+			return config{state: configNotConfirmed, why: "the machine is not confirmed yet"}
 		}
-		return config{state: configOther, why: fmt.Sprintf("the server answered %d %s", a.status, cleanCode(code))}
+		return config{state: configRefused, why: why}
 	}
 	var r struct {
 		Status  string   `json:"status"`
 		Name    string   `json:"name"`
 		Sockets []string `json:"sockets"`
 	}
+	nonsense := config{state: configNonsense, why: "the server's answer makes no sense"}
 	if json.Unmarshal(a.body, &r) != nil {
-		return config{state: configOther, why: "the server's answer makes no sense"}
+		return nonsense
 	}
 	if !machine.ValidName(r.Name) {
 		r.Name = ""
 	}
 	switch r.Status {
 	case "active":
+		if r.Sockets == nil {
+			return nonsense // not the same as none
+		}
 		return config{state: configActive, name: r.Name, sockets: r.Sockets}
 	case "awaiting_confirm":
 		return config{state: configAwaiting, name: r.Name, why: "the machine is not confirmed yet"}
 	}
-	return config{state: configOther, why: "the server's answer makes no sense"}
+	return nonsense
 }
 
 // enrolled is the answer to redeeming a code.
@@ -212,10 +250,27 @@ type enrolled struct {
 	Warning     string `json:"warning"`
 }
 
-// refusedError is a refusal by the server, with words for a person.
-type refusedError struct{ code, detail string }
+// refusedError is a refusal by the server.
+type refusedError struct {
+	status int
+	code   string
+}
 
-func (e *refusedError) Error() string { return e.code + ": " + e.detail }
+func (e *refusedError) Error() string {
+	if t := enrolRefusals[e.code]; t != "" {
+		return e.code + ": " + t
+	}
+	return fmt.Sprintf("the server answered %d %s", e.status, e.code)
+}
+
+// enrolRefusals are our words for what the server may say to a code.
+var enrolRefusals = map[string]string{
+	"ENROL_CODE_INVALID":      "the code is wrong or has expired; get a new one with 'phoenix machine add'",
+	"ENROL_CODE_USED":         "the code was already used with another key; if nobody here did that, somebody else has the code",
+	"MACHINE_RATE_LIMITED":    "too many wrong codes or keys from this address; wait a minute",
+	"MACHINE_REQUEST_INVALID": "the server did not understand this; are both the same version?",
+	"SAVE_FAILED":             "the server could not save it; try again when its disk is fixed",
+}
 
 // enroll redeems a code for this credential's key. Only the key's hash is sent.
 func (c *credential) enroll(ctx context.Context, code, keyHash, hostname string) (enrolled, error) {
@@ -228,37 +283,37 @@ func (c *credential) enroll(ctx context.Context, code, keyHash, hostname string)
 		return enrolled{}, err
 	}
 	if a.status != http.StatusOK {
-		code, _, detail := a.denial()
-		return enrolled{}, &refusedError{cleanCode(code), cleanText(detail)}
+		code, _, _ := a.denial()
+		return enrolled{}, &refusedError{a.status, cleanCode(code)}
 	}
 	var en enrolled
 	if json.Unmarshal(a.body, &en) != nil || !machine.ValidID(en.ID) || !machine.ValidName(en.Name) {
 		return enrolled{}, fmt.Errorf("%w: it makes no sense", errNoAnswer)
 	}
-	if _, _, ok := machine.SplitConfirmation(en.EnrolmentID + machine.Fingerprint(keyHash)); !ok {
+	if !enrolmentID.MatchString(en.EnrolmentID) {
 		return enrolled{}, fmt.Errorf("%w: it makes no sense", errNoAnswer)
 	}
-	en.Warning = cleanText(en.Warning)
 	return en, nil
 }
 
-// cleanCode keeps a code only if it looks like one.
-func cleanCode(s string) string {
-	for _, r := range s {
-		if !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
-			return ""
-		}
+var enrolmentID = regexp.MustCompile(`^[0-9a-f]{8}$`)
+
+// knownCodes are the codes a log line may name. Anything else the server says
+// stays out of it.
+var knownCodes = map[string]bool{}
+
+func init() {
+	for _, c := range strings.Fields(`MACHINE_TLS_REQUIRED MACHINE_REQUEST_INVALID CALLER_FACTS_INVALID MACHINE_UNKNOWN MACHINE_NOT_CONFIRMED
+		MACHINE_ADDRESS NOT_RECOGNIZED IDENTITY_CHANGED OPERATION_NOT_AVAILABLE MACHINE_RATE_LIMITED ENROL_CODE_INVALID ENROL_CODE_USED
+		ENROL_FINGERPRINT_MISMATCH ENROL_NOT_PENDING ENROL_ADDRESS_NEW SAVE_FAILED ACL_DENIED SEALED_REQUIRED ATTESTATION_REQUIRED INVALID_REF NOT_FOUND INTERNAL_ERROR`) {
+		knownCodes[c] = true
 	}
-	return s[:min(len(s), 64)]
 }
 
-// cleanText makes the server's words safe to print.
-func cleanText(s string) string {
-	var b bytes.Buffer
-	for _, r := range s {
-		if r >= ' ' && r <= '~' && b.Len() < 300 {
-			b.WriteRune(r)
-		}
+// cleanCode keeps a code only if it is one we know.
+func cleanCode(s string) string {
+	if knownCodes[s] {
+		return s
 	}
-	return b.String()
+	return "(no known code)"
 }

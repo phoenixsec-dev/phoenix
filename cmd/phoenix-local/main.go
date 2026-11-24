@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"syscall"
 	"time"
@@ -92,20 +91,24 @@ func command(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "phoenix-local %s takes no %q\n", name, "argument")
 		return exitUsage
 	}
-	var err error
-	switch name {
-	case "enroll":
-		if finish == (server != "" || ca != "" || codeStdin) {
-			fmt.Fprint(stderr, usageText)
-			return exitUsage
-		}
-		err = cmdEnroll(p, server, ca, codeStdin, finish, noReload, stdin, stdout)
-	case "run":
+	if name == "enroll" && finish == (server != "" || ca != "" || codeStdin) {
+		fmt.Fprint(stderr, usageText)
+		return exitUsage
+	}
+	err := error(nil)
+	if name != "run" {
+		err = needRoot(p)
+	}
+	switch {
+	case err != nil:
+	case name == "enroll":
+		err = cmdEnroll(p, systemAccounts, serviceOwners, server, ca, codeStdin, finish, noReload, stdin, stdout)
+	case name == "run":
 		err = cmdRun(p, poll, stderr)
-	case "status":
-		err = cmdStatus(p, stdout)
-	case "doctor":
-		err = cmdDoctor(p, systemAccounts, stdout)
+	case name == "status":
+		err = cmdStatus(p, serviceOwners, stdout)
+	case name == "doctor":
+		err = cmdDoctor(p, systemAccounts, serviceOwners, installedBinary, stdout)
 	}
 	if err == nil {
 		return 0
@@ -126,16 +129,13 @@ func needRoot(p paths) error {
 }
 
 // cmdEnroll is phoenix-local enroll.
-func cmdEnroll(p paths, server, ca string, codeStdin, finish, noReload bool, stdin io.Reader, stdout io.Writer) error {
-	if err := needRoot(p); err != nil {
-		return err
-	}
+func cmdEnroll(p paths, a accounts, lookup func() (owners, error), server, ca string, codeStdin, finish, noReload bool, stdin io.Reader, stdout io.Writer) error {
 	e := &enroller{paths: p, files: osFiles, out: stdout, now: time.Now, poll: enrolPoll, patient: stagedLife}
 	if !noReload {
 		e.reload = func() error { return exec.Command("systemctl", "reload", serviceName+".service").Run() }
 	}
 	var err error
-	if e.owners, err = enrollOwners(p, systemAccounts, serviceOwners); err != nil {
+	if e.owners, err = enrollOwners(p, a, lookup); err != nil {
 		return err
 	}
 	unlock, err := lockSettings(p)
@@ -143,10 +143,8 @@ func cmdEnroll(p paths, server, ca string, codeStdin, finish, noReload bool, std
 		return err
 	}
 	defer unlock()
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 	if finish {
-		return e.finish(ctx)
+		return e.finish(context.Background())
 	}
 	if server, err = checkServerURL(server); err != nil {
 		return err
@@ -170,6 +168,9 @@ func cmdEnroll(p paths, server, ca string, codeStdin, finish, noReload bool, std
 			return err
 		}
 	}
+	// From here on an interrupt ends the waiting. Before, it just ends the program.
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
 	return e.enroll(ctx, server, caPEM, code)
 }
 
@@ -198,30 +199,58 @@ func cmdRun(p paths, poll time.Duration, stderr io.Writer) error {
 	return k.run(signals)
 }
 
-// cmdDoctor prints every start-up check.
-func cmdDoctor(p paths, a accounts, stdout io.Writer) error {
-	if err := needRoot(p); err != nil {
-		return err
-	}
-	if !p.strict {
-		fmt.Fprintln(stdout, "ok: nothing to check with --strict-paths=false")
-		return nil
-	}
-	checks := []check{{"the group " + serviceName, checkGroup(a)}}
-	o, err := serviceOwners()
-	checks = append(checks, check{"the login " + serviceName, err})
-	if err == nil {
-		self, err := os.Executable()
+// cmdDoctor prints every start-up check, and whether each saved socket's folder
+// is right.
+func cmdDoctor(p paths, a accounts, lookup func() (owners, error), binary string, stdout io.Writer) error {
+	var checks []check
+	uid := os.Geteuid()
+	if p.strict {
+		checks = append(checks, check{"the group " + serviceName, checkGroup(a)})
+		o, err := lookup()
+		checks = append(checks, check{"the login " + serviceName, err})
 		if err != nil {
-			return err
+			return printChecks(checks, stdout)
 		}
-		checks = append(checks, startChecks(p, o, self)...)
+		uid = o.serviceUID
+		checks = append(checks, startChecks(p, o, binary)...)
 		checks = append(checks, check{"the staged machine file " + p.staged(), checkKeyFile(p.staged(), o)})
-		if _, err := os.Lstat(p.endpoints()); err == nil {
-			checks = append(checks, check{"the socket folders " + p.endpoints(), checkOwnDir(p.endpoints(), o.serviceUID, 0700)})
+		if fi, err := os.Lstat(p.machine); err == nil && fi.Mode().Perm()&0040 == 0 {
+			checks = append(checks, check{"reading the machine file", errors.New("its group cannot read it, so the service cannot either; make it mode 0640")})
 		}
+	}
+	id := ""
+	if m, err := readMachineFile(p.machine); err == nil {
+		id = m.MachineID
+	} else if !errors.Is(err, os.ErrNotExist) {
+		checks = append(checks, check{"what the machine file holds", err})
+	}
+	if _, err := os.Lstat(p.endpoints()); err == nil {
+		checks = append(checks, check{"the socket folders " + p.endpoints(), checkOwnDir(p.endpoints(), uid, 0700)})
+		names, _, _ := readSocketCache(p.cache(), id)
+		for _, n := range names {
+			if machine.ValidSocket(n) {
+				if why := folderProblem(p, n, uid); why != "" {
+					checks = append(checks, check{"socket " + n, errors.New(why)})
+				}
+			}
+		}
+	}
+	if len(checks) == 0 {
+		fmt.Fprintln(stdout, "ok: nothing to check yet")
 	}
 	return printChecks(checks, stdout)
+}
+
+// folderProblem says why a socket cannot be served, or "". A folder that is not
+// there yet is no problem.
+func folderProblem(p paths, name string, uid int) string {
+	if n := len(p.sock(name)); n > maxSocketLen {
+		return fmt.Sprintf("its path is %d bytes long; a socket's can be at most %d", n, maxSocketLen)
+	}
+	if _, err := os.Lstat(p.leaf(name)); errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	return leafProblem(p, name, uid)
 }
 
 // printChecks prints each check and fails if one did.
@@ -243,40 +272,35 @@ func printChecks(checks []check, stdout io.Writer) error {
 
 // cmdStatus says what this machine is, asks the server once, and shows each
 // socket. It never prints the key.
-func cmdStatus(p paths, stdout io.Writer) error {
-	if err := needRoot(p); err != nil {
+func cmdStatus(p paths, lookup func() (owners, error), stdout io.Writer) error {
+	live, liveCfg, err := statusOf(p, p.machine, lookup)
+	if err != nil {
 		return err
 	}
-	if _, err := os.Lstat(p.staged()); err == nil {
-		fmt.Fprintln(stdout, "staged:    an enrolment is under way; if it was confirmed, 'phoenix-local enroll --finish' puts it in place")
+	staged, stagedCfg, err := statusOf(p, p.staged(), lookup)
+	if err != nil {
+		fmt.Fprintf(stdout, "staged:    cannot be used: %v\n", err)
 	}
-	m, err := readMachineFile(p.machine)
-	if errors.Is(err, os.ErrNotExist) {
+	var names []string
+	id := ""
+	if live == nil {
 		fmt.Fprintln(stdout, "enrolled:  no")
-		return nil
+	} else {
+		id = live.MachineID
+		printEnrolment(stdout, "enrolled:  yes, as", live, liveCfg)
 	}
-	if err != nil {
-		return err
+	using := liveCfg
+	if staged != nil && staged.MachineID != "" {
+		printEnrolment(stdout, "staged:    as", staged, stagedCfg)
+		if stagedCfg.state == configActive && liveCfg.state != configActive && liveCfg.state != configRefused {
+			using, id = stagedCfg, staged.MachineID
+			fmt.Fprintln(stdout, "the service uses the staged enrolment; 'phoenix-local enroll --finish' makes it permanent")
+		}
 	}
-	cred, err := newCredential(m)
-	if err != nil {
-		return err
-	}
-	trust := "the system's"
-	if m.CAPEM != "system" {
-		trust = "its own (" + shortHash(m.CAPEM) + ")"
-	}
-	fmt.Fprintf(stdout, "enrolled:  yes, as %s\nserver:    %s\nCA:        %s\n", m.MachineID, m.Server, trust)
-	ctx, cancel := context.WithTimeout(context.Background(), upstreamTimeout)
-	defer cancel()
-	c := cred.fetchConfig(ctx)
-	names, _, _ := readSocketCache(p.cache(), m.MachineID)
-	switch c.state {
-	case configActive:
-		fmt.Fprintf(stdout, "confirmed: yes, as %s\n", c.name)
-		names = c.sockets
-	default:
-		fmt.Fprintf(stdout, "confirmed: %s\n", c.why)
+	if using.state == configActive {
+		names = using.sockets
+	} else {
+		names, _, _ = readSocketCache(p.cache(), id)
 	}
 	slices.Sort(names)
 	for _, n := range names {
@@ -287,25 +311,66 @@ func cmdStatus(p paths, stdout io.Writer) error {
 	return nil
 }
 
+// statusOf reads one machine file, after checking whose it is, and asks its
+// server. Both are zero when there is no file, or no machine id in it yet.
+func statusOf(p paths, path string, lookup func() (owners, error)) (*machineFile, config, error) {
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, config{}, nil
+	}
+	if p.strict {
+		o, err := lookup()
+		if err != nil {
+			return nil, config{}, err
+		}
+		if err := checkKeyFile(path, o); err != nil {
+			return nil, config{}, err
+		}
+	}
+	m, err := readMachineFile(path)
+	if err != nil || m.MachineID == "" {
+		return m, config{}, err
+	}
+	cred, err := newCredential(m)
+	if err != nil {
+		return nil, config{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), upstreamTimeout)
+	defer cancel()
+	return m, cred.fetchConfig(ctx), nil
+}
+
+// printEnrolment prints one enrolment and what its server says.
+func printEnrolment(w io.Writer, label string, m *machineFile, c config) {
+	trust := "the system's"
+	if m.CAPEM != "system" {
+		trust = "its own (" + shortHash(m.CAPEM) + ")"
+	}
+	confirmed := "confirmed: yes, as " + c.name
+	if c.state != configActive {
+		confirmed = "confirmed: " + c.why
+	}
+	fmt.Fprintf(w, "%s %s\nserver:    %s\nCA:        %s\n%s\n", label, m.MachineID, m.Server, trust, confirmed)
+}
+
 // socketStatus is "ok" when a socket's folder is right and something answers.
 func socketStatus(p paths, name string) string {
 	uid := os.Geteuid()
-	if fi, err := os.Stat(p.state); err == nil {
+	if fi, err := os.Lstat(p.state); err == nil {
 		uid, _ = ownerOf(fi)
 	}
-	if _, err := os.Lstat(p.leaf(name)); errors.Is(err, os.ErrNotExist) {
-		return "not there yet; the service makes it within 35 seconds, or at once after 'systemctl reload phoenix-local'"
-	}
-	if why := leafProblem(p, name, uid); why != "" {
+	if why := folderProblem(p, name, uid); why != "" {
 		return why
 	}
-	if len(p.sock(name)) > maxSocketLen {
-		return fmt.Sprintf("its path is longer than %d bytes", maxSocketLen)
+	fi, err := os.Lstat(p.sock(name))
+	if errors.Is(err, os.ErrNotExist) {
+		return "not there yet; the service makes it within 35 seconds, or at once after 'systemctl reload phoenix-local'"
 	}
-	c, err := net.DialTimeout("unix", filepath.Clean(p.sock(name)), time.Second)
-	if err != nil {
-		return "not served; is phoenix-local running? ('systemctl status phoenix-local')"
+	if err == nil && fi.Mode()&os.ModeSocket != 0 {
+		var c net.Conn
+		if c, err = net.DialTimeout("unix", p.sock(name), time.Second); err == nil {
+			c.Close()
+			return "ok"
+		}
 	}
-	c.Close()
-	return "ok"
+	return "not served; is phoenix-local running? ('systemctl status phoenix-local')"
 }
