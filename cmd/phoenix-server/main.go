@@ -90,7 +90,7 @@ func main() {
 		if len(sans) == 0 {
 			log.Fatal("--reissue-cert requires at least one --san value")
 		}
-		cfg, err := config.Load(resolveConfigPath(*configPath))
+		cfg, err := loadConfig(*configPath)
 		if err != nil {
 			log.Fatalf("loading config: %v", err)
 		}
@@ -121,7 +121,7 @@ func main() {
 	}
 
 	if *protectKey {
-		cfg, err := config.Load(resolveConfigPath(*configPath))
+		cfg, err := loadConfig(*configPath)
 		if err != nil {
 			log.Fatalf("loading config: %v", err)
 		}
@@ -140,7 +140,7 @@ func main() {
 	}
 
 	// Load config
-	cfg, err := config.Load(resolveConfigPath(*configPath))
+	cfg, err := loadConfig(*configPath)
 	if err != nil {
 		log.Fatalf("loading config: %v", err)
 	}
@@ -375,6 +375,24 @@ func resolveConfigPath(flagValue string) string {
 		return env
 	}
 	return "/data/config.json"
+}
+
+// loadConfig reads the config file resolveConfigPath picks. One that was named,
+// with --config or $PHOENIX_CONFIG, must exist. Only the usual path may be
+// missing, which means the defaults.
+func loadConfig(flagValue string) (*config.Config, error) {
+	path, named := resolveConfigPath(flagValue), ""
+	if flagValue != "" {
+		named = "--config"
+	} else if os.Getenv("PHOENIX_CONFIG") != "" {
+		named = "PHOENIX_CONFIG"
+	}
+	if named != "" {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%s names %s, which does not exist. Check the path; for a new install run phoenix-server --init %s first", named, path, filepath.Dir(path))
+		}
+	}
+	return config.Load(path)
 }
 
 // realConfigPath is the full path of the config file pages tell the owner to

@@ -3,6 +3,8 @@
 ## Configuration reference
 
 The server reads a JSON config file. `config.example.json` is a starter template.
+It is the one named with `--config`, else with `PHOENIX_CONFIG`, else
+`/data/config.json`. A named file must exist, or the server refuses to start.
 The example binds to loopback (`127.0.0.1`), where plaintext HTTP is the safe,
 supported default. `server.listen` always serves plain HTTP; anything that
 crosses a wire uses the HTTPS endpoint, `https_listener`. The server starts

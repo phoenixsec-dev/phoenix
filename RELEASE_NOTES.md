@@ -34,6 +34,16 @@ gets it, and under `PHOENIX_ROLE` it failed altogether. Both modes now send the
 seal key. A full verify also opens the answer without printing it, and a
 reference the server gave no value for now fails.
 
+### Fixed: a mistyped `--config` started a fresh-looking server
+
+A config file that did not exist meant the defaults. Now a file named with
+`--config` or `PHOENIX_CONFIG` must exist, or the server (and `--reissue-cert`
+and `--protect-key`) stops and says so. With neither, a missing
+`/data/config.json` still means the defaults. The Docker image names
+`/data/config.json`, so **a container that ran without a config file now stops:**
+run `--init /data` for a new install, or add the file to an old one (`{}` keeps
+the defaults).
+
 ## v0.25.0 (2026-11-24)
 
 In short: find and use secrets from a phone, answer agents' requests on one live
