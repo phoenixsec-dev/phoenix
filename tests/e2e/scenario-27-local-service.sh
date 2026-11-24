@@ -4,8 +4,12 @@
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 scenario_start 27 local-service
+require_local
 TMPDIR=/tmp
 init_scenario 27
+# Every log is kept, the ones a restart begins anew too. A harmless mark proves
+# that the search at the end reads all of them.
+keep_log() { echo "kept-log-$1" >>"$RUN_DIR/server.log"; cat "$RUN_DIR/server.log" >>"$RUN_DIR/server-all.log"; }
 enable_https
 cat >"$RUN_DIR/policy.json" <<'JSON'
 {"attestation":{"sealed/*":{"require_sealed":true}}}
@@ -16,7 +20,7 @@ start_server
 DUMMY=dummy-27a DUMMY2=dummy-27b
 for path in svc/app svc/wide svc/asked; do printf '%s' "$DUMMY" | phoenix_admin set "$path" -d synthetic --value-stdin >/dev/null; done
 for path in svc/other sealed/app; do printf '%s' "$DUMMY2" | phoenix_admin set "$path" -d synthetic --value-stdin >/dev/null; done
-stop_server
+stop_server; keep_log 1
 config_patch "d['policy']={'path':'$RUN_DIR/policy.json'}"
 start_server
 
@@ -125,14 +129,19 @@ PY
 # --- What the admin sees (T-E-5, T-E-6, T-E-9) ---
 phoenix_admin agent create reader -t synthetic-27-reader --acl 'svc/*:read_value' >/dev/null
 PHOENIX_TOKEN=synthetic-27-reader "$PHOENIX" get svc/app >/dev/null
-audit="$(api_admin GET '/v1/audit?limit=500')"
-line="$(jq -c '[.entries[] | select(.agent=="app" and .path=="svc/app" and .status=="allowed")][0] | [.host, .attested, .metadata.machine, .metadata.socket]' <<<"$audit")"
-assert_eq "$line" "[\"box\",true,\"$(jq -r .machine_id "$RUN_DIR/local/machine.json")\",\"app\"]" "audit line of a socket read"
-line="$(jq -c '[.entries[] | select(.agent=="reader" and .path=="svc/app")][0] | [.attested // false, .metadata.machine // null]' <<<"$audit")"
-assert_eq "$line" '[false,null]' "audit line of a token read"
-assert_contains "$(phoenix_admin audit -n 200)" box "phoenix audit"
-m="$(api_admin GET /v1/machines | jq -c '.machines[0] | [.name, .status, (.sockets[] | select(.name=="app") | .identity_ok), (.last_seen != null and .last_seen != "")]')"
-assert_eq "$m" '["box","active",true,true]' "machine list"
+id="$(jq -r .machine_id "$RUN_DIR/local/machine.json")"
+audit="$(phoenix_admin audit -n 500)"
+line="$(grep '  app  ' <<<"$audit" | grep ' svc/app ' | grep ' allowed ' | tail -1)"
+assert_contains "$line" "host=\"box\"  authority=-  attested=yes  machine=\"$id\"  socket=\"app\"" "phoenix audit, a socket read"
+line="$(grep '  reader  ' <<<"$audit" | grep ' svc/app ' | tail -1)"
+assert_contains "$line" "host=-  authority=-  attested=no" "phoenix audit, a token read"
+assert_not_contains "$line" "machine=" "phoenix audit, a token read"
+list="$(phoenix_admin machine list)"
+assert_contains "$list" "Machine:   box ($id)"
+assert_contains "$list" "Status:    active"
+assert_contains "$list" "Last seen: 20"
+grep -qx 'Socket:    app -> app' <<<"$list" || die "machine list: the socket is not shown as good"
+assert_eq "$(api_admin GET /v1/machines | jq -c '[.machines[0].sockets[] | select(.name=="app") | .identity_ok]')" '[true]' "identity_ok"
 phoenix_admin agent create half1 -t synthetic-27-half1 --acl 'machines:admin' >/dev/null
 phoenix_admin agent create half2 -t synthetic-27-half2 --acl 'agents:admin' >/dev/null
 for tok in synthetic-27-half1 synthetic-27-half2; do
@@ -165,6 +174,13 @@ assert_contains "$(grants --all | grep "$grant")" revoked "the grant is not show
 printf '%s' synthetic-27-svc2 | phoenix_admin agent set-token svc --token-stdin >/dev/null
 assert_secret "$(svc_token synthetic-27-svc2)" "$DUMMY" "the new token"
 resolves svc svc/app || die "socket read with a token again"
+# Back on its token as the guide says: the same consumer, its settings changed.
+consumer() { env "$@" PHOENIX_SOCKET="$(socket_path svc)" "$PHOENIX" exec --env X=phoenix://svc/app -- env WANT="$DUMMY" sh -c 'test "$X" = "$WANT"' 2>"$RUN_DIR/err"; }
+consumer -u PHOENIX_SERVER PHOENIX_AUTH=socket || die "the consumer on its socket"
+phoenix_admin machine disallow box --socket svc >/dev/null
+if consumer -u PHOENIX_SERVER PHOENIX_AUTH=socket; then die "the consumer still reads over its socket"; fi
+consumer PHOENIX_TOKEN=synthetic-27-svc2 || die "the consumer back on its token"
+phoenix_admin machine allow box --socket svc --as svc >/dev/null
 ok "a consumer moved off its token and back"
 
 # --- A new key (T-E-8) ---
@@ -174,6 +190,7 @@ begin_enrol box "$code"
 resolves app svc/app || die "the old key before confirm"
 phoenix_admin machine confirm box "$ENROL_STRING" >/dev/null
 wait "$ENROL_PID" || die "enroll --again"
+CHILDREN=()
 wait_socket app
 resolves app svc/app || die "the new key"
 old="$RUN_DIR/old"; mkdir -p "$old/state"; chmod 0700 "$old/state"
@@ -181,9 +198,11 @@ cp "$RUN_DIR/old-machine.json" "$old/machine.json"
 cp "$RUN_DIR/local/state/sockets.json" "$old/state/sockets.json"
 "$PHOENIX_LOCAL" run --strict-paths=false --machine-file "$old/machine.json" --state-dir "$old/state" >>"$RUN_DIR/keeper.log" 2>&1 &
 old_pid=$!
+CHILDREN+=("$old_pid")
 for _ in $(seq 1 50); do [[ ! -S "$old/state/endpoints/app/phoenix.sock" ]] || break; sleep 0.1; done
 out="$(env -u PHOENIX_SERVER PHOENIX_AUTH=socket PHOENIX_SOCKET="$old/state/endpoints/app/phoenix.sock" "$PHOENIX" whoami 2>&1 || true)"
 kill "$old_pid"; wait "$old_pid" || true
+CHILDREN=()
 assert_contains "$out" "is not set up for this" "the old key"
 ok "a replaced key is dead"
 
@@ -195,7 +214,7 @@ assert_contains "$out" "Phoenix's local service isn't answering on this machine"
 (sleep 2; exec "$PHOENIX_LOCAL" run "${LOCAL_FLAGS[@]}" --poll-interval 1h >>"$RUN_DIR/keeper.log" 2>&1) &
 KEEPER_PID=$!
 PHOENIX_SOCKET_WAIT=20 sock_phoenix app whoami >/dev/null || die "waiting for the service"
-stop_server
+stop_server; keep_log 2
 assert_contains "$(sock_phoenix app whoami 2>&1 || true)" "The Phoenix server can't be reached from this machine. Nothing was sent."
 start_server
 resolves app svc/app || die "after the server came back"
@@ -204,7 +223,7 @@ ok "down and up again"
 # --- A refused socket cannot starve another (A-ST-4, A-DOS-1) ---
 phoenix_admin machine disallow box --socket svc >/dev/null # the service does not know yet
 refused svc svc/app "doesn't recognize this caller"
-python3 - "$(socket_path svc)" <<'PY' || die "200 refused requests"
+python3 - "$(socket_path svc)" <<'PY' &
 import socket, sys, time
 start = time.time()
 for i in range(200):
@@ -213,11 +232,18 @@ for i in range(200):
     got = b''
     while chunk := c.recv(65536): got += chunk
     if b' 403 ' not in got.split(b'\r\n')[0] or b'NOT_RECOGNIZED' not in got: sys.exit(1)
+    time.sleep(max(0, start + i * 0.022 - time.time()))
 sys.exit(0 if time.time() - start < 5 else 1)
 PY
+flood=$!
+CHILDREN+=("$flood")
+sleep 1
 start="$(date +%s%N)"
 resolves other svc/other "$DUMMY2" || die "the other socket"
 (( $(date +%s%N) - start < 2000000000 )) || die "the other socket was slow"
+kill -0 "$flood" 2>/dev/null || die "the refused requests were over too soon to prove anything"
+wait "$flood" || die "200 refused requests in 5 s"
+CHILDREN=()
 if grep -q RATE_LIMITED "$RUN_DIR/keeper.log" "$RUN_DIR/audit.log"; then die "the machine was slowed down"; fi
 
 # --- Taken away (A-ST-1, A-ST-2) ---
@@ -231,7 +257,14 @@ ok "a swapped identity and a removed machine are refused"
 
 # --- Nothing secret in any log (A-CR-5) ---
 key="$(jq -r .key "$RUN_DIR/local/machine.json")"; oldkey="$(jq -r .key "$RUN_DIR/old-machine.json")"
+keep_log 3
+cat "$RUN_DIR/enroll.log" >>"$RUN_DIR/enroll-all.log"
+logs=("$RUN_DIR"/{keeper,server-all,audit,enroll-all}.log)
+# in_logs TEXT: 0 found, 1 not there; a log that cannot be read ends the run.
+in_logs() { local rc=0; grep -qF -- "$1" "${logs[@]}" || rc=$?; [[ $rc -le 1 ]] || die "a log cannot be read"; return "$rc"; }
+for mark in kept-log-1 kept-log-2 kept-log-3; do in_logs "$mark" || die "a log is missing from the search"; done
+assert_eq "$(grep -c '^Confirmation string: ' "$RUN_DIR/enroll-all.log")" 2 "enrolment logs"
 for s in "$key" "$oldkey" "$DUMMY" "$DUMMY2" "${ENROL_CODES[@]}" "${ENROL_CODES[@]//-/}"; do
-  if grep -qF -- "$s" "$RUN_DIR/keeper.log" "$RUN_DIR/server.log" "$RUN_DIR/audit.log" "$RUN_DIR/enroll.log"; then die "a secret is in a log"; fi
+  if in_logs "$s"; then die "a secret is in a log"; fi
 done
 ok "Scenario 27 PASS"

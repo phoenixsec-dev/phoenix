@@ -56,10 +56,17 @@ build_current() {
   [[ -n "$GO_BIN" && -x "$GO_BIN" ]] || die "Go is not available; set GO_BIN to the Go executable"
   mkdir -p "$BIN_DIR"
   [[ -n "${E2E_BIN_DIR:-}" || -O "$BIN_DIR" ]] || die "$BIN_DIR belongs to another user; its binaries cannot be trusted"
-  if [[ -z "${E2E_BIN_DIR:-}" || ! -x "$PHOENIX" || ! -x "$PHOENIX_SERVER_BIN" || ! -x "$PHOENIX_LOCAL" || "${E2E_REBUILD:-0}" == 1 ]]; then
+  if [[ -z "${E2E_BIN_DIR:-}" || ! -x "$PHOENIX" || ! -x "$PHOENIX_SERVER_BIN" || "${E2E_REBUILD:-0}" == 1 ]]; then
     log "Building current Phoenix binaries into $BIN_DIR"
     (cd "$REPO_ROOT" && "$GO_BIN" build -o "$BIN_DIR/" ./cmd/...)
   fi
+}
+
+# require_local: for scenarios of the per-machine service, before init_scenario.
+require_local() {
+  [[ "$(uname -s)" == Linux ]] || skip "phoenix-local runs on Linux only"
+  build_current
+  [[ -x "$PHOENIX_LOCAL" ]] || (cd "$REPO_ROOT" && "$GO_BIN" build -o "$PHOENIX_LOCAL" ./cmd/phoenix-local)
 }
 
 free_port() {
@@ -79,7 +86,7 @@ init_scenario() {
   [[ -n "$port" ]] || port="$(free_port)"
   build_current
   RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/phoenix-e2e-s${id}.XXXXXX")"
-  SERVER_PID=""
+  SERVER_PID="" KEEPER_PID="" CHILDREN=()
   "$PHOENIX_SERVER_BIN" --init "$RUN_DIR" >"$RUN_DIR/init.out" </dev/null
   ADMIN_TOKEN="$(token_from_init "$RUN_DIR/init.out")"
   [[ -n "$ADMIN_TOKEN" ]] || die "could not parse generated admin token"
@@ -171,8 +178,10 @@ reload_keeper() { kill -HUP "$KEEPER_PID"; }
 # begin_enrol NAME CODE: starts the enrolment; sets ENROL_PID and ENROL_STRING.
 begin_enrol() {
   local_flags
+  [[ ! -e "$RUN_DIR/enroll.log" ]] || cat "$RUN_DIR/enroll.log" >>"$RUN_DIR/enroll-all.log"
   printf '%s' "$2" | "$PHOENIX_LOCAL" enroll --server "$HTTPS_URL" --ca "$HTTPS_CA" --code-stdin --no-reload "${LOCAL_FLAGS[@]}" >"$RUN_DIR/enroll.log" 2>&1 &
   ENROL_PID=$!
+  CHILDREN+=("$ENROL_PID")
   local i
   for i in $(seq 1 100); do
     ENROL_STRING="$(sed -n 's/^Confirmation string: //p' "$RUN_DIR/enroll.log")"
@@ -191,6 +200,7 @@ enrol_machine() {
   begin_enrol "$1" "$code"
   phoenix_admin machine confirm "$1" "$ENROL_STRING" >/dev/null
   wait "$ENROL_PID" || { tail -5 "$RUN_DIR/enroll.log" >&2; die "enroll $1 failed"; }
+  CHILDREN=()
   reload_keeper
 }
 ENROL_CODES=()
@@ -215,7 +225,8 @@ wait_socket() {
 }
 
 cleanup_scenario() {
-  local rc=$?
+  local rc="${1:-$?}" pid # CHILDREN: background processes not waited for yet
+  for pid in ${CHILDREN[@]+"${CHILDREN[@]}"}; do kill "$pid" >/dev/null 2>&1 || true; done
   stop_keeper
   stop_server
   if [[ -n "${RUN_DIR:-}" && -d "$RUN_DIR" ]]; then

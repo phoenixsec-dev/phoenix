@@ -4,6 +4,8 @@
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 scenario_start 25 local-service-docker
+[[ "$(id -u)" != 0 ]] || skip "run this as a login that is not root: root owns every folder"
+require_local
 require_cmd docker
 docker version >/dev/null 2>&1 || skip "the Docker daemon cannot be used"
 IMAGE="${PHOENIX_E2E_IMAGE:-alpine:3.21}"
@@ -14,13 +16,13 @@ cleanup_docker() {
   local rc=$? ids
   ids="$(docker ps -aq --filter "label=$LABEL" 2>/dev/null)" || true
   [[ -z "$ids" ]] || docker rm -f $ids >/dev/null 2>&1 || true
-  (exit "$rc"); cleanup_scenario
+  cleanup_scenario "$rc"
 }
 trap cleanup_docker EXIT
 enable_https
 start_server
 (cd "$REPO_ROOT" && CGO_ENABLED=0 "$GO_BIN" build -o "$RUN_DIR/bin/phoenix" ./cmd/phoenix)
-chmod 0755 "$RUN_DIR" "$RUN_DIR/bin"
+assert_eq "$(stat -c %a "$RUN_DIR")" 700 "the scenario's own folder holds an admin token"
 
 DUMMY=dummy-25a DUMMY2=dummy-25b
 printf '%s' "$DUMMY" | phoenix_admin set svc/one -d synthetic --value-stdin >/dev/null
@@ -58,13 +60,16 @@ assert_contains "$out" "there is no such socket"
 ok "containers use the socket they were given"
 
 # --- Through /proc (A-ID-7, A-LIM-8) ---
-if [[ "$(id -u)" != 0 ]]; then
-  out="$(reach "/proc/$(pid_of long)/root/run/phoenix/phoenix.sock" || true)"
-  assert_contains "$out" "permission denied" "another number through /proc"
-  start same app --user "$(id -u):$(id -g)"
-  assert_contains "$(reach "/proc/$(pid_of same)/root/run/phoenix/phoenix.sock")" "socket:    app" "the same number through /proc"
-  ok "only the same user number gets in through /proc"
-fi
+out="$(reach "/proc/$(pid_of long)/root/run/phoenix/phoenix.sock" || true)"
+assert_contains "$out" "permission denied" "another number through /proc"
+start same app --user "$(id -u):$(id -g)"
+assert_contains "$(reach "/proc/$(pid_of same)/root/run/phoenix/phoenix.sock")" "socket:    app" "the same number through /proc"
+ok "only the same user number gets in through /proc"
+
+# --- A token wins over a socket at the default path (T-C-10) ---
+out="$(docker run --rm --network none --label "$LABEL" "${BIN[@]}" --mount "$(mount_of app)" -e PHOENIX_TOKEN=synthetic-25 "$IMAGE" phoenix whoami 2>&1 || true)"
+assert_contains "$out" "127.0.0.1:9090" "a token with a socket at the default path"
+assert_contains "$(docker run --rm --network none --label "$LABEL" "${BIN[@]}" --mount "$(mount_of app)" "$IMAGE" phoenix whoami)" "socket:    app" "no token with a socket at the default path"
 
 # --- The service restarts (T-E-12) ---
 inode="$(stat -c %i "$(leaf app)")"
@@ -111,7 +116,7 @@ YAML
   rmdir "$(leaf nope)"
   ok "Compose: the long form refuses, the short form makes a folder root owns"
 else
-  warn "no Compose here: that part was left out"
+  warn "no Compose here: T-E-11 was left out"
 fi
 "${RUN[@]}" -v "$(leaf early):/run/phoenix" "$IMAGE" true
 phoenix_admin machine allow box --socket early --as app >/dev/null
@@ -125,4 +130,5 @@ assert_contains "$status" "socket early: its folder is " "the folder root owns"
 assert_contains "$status" "stop that container, remove the folder as root, then run 'systemctl reload phoenix-local'" "the remedy"
 assert_contains "$(docker exec "$LABEL-long" phoenix whoami)" "identity:  other" "the other socket"
 rmdir "$(leaf early)"
+[[ ${#COMPOSE[@]} -gt 0 ]] || skip "everything else passed, but T-E-11 needs Compose"
 ok "Scenario 25 PASS"

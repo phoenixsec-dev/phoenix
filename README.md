@@ -54,7 +54,7 @@ Phoenix is built for the people actually running agents today — self-hosted, h
 - **Agent-native integrations** — built-in MCP server for Claude Code / Claude Desktop, Python/Go/TypeScript SDKs, OpenClaw SecretRef exec provider and [openclaw-phoenix](https://github.com/phoenixsec-dev/openclaw-phoenix) runtime plugin, direct HTTP API
 - **Emergency offline access** — break-glass secret retrieval directly from disk when the server is down
 
-Two binaries (`phoenix` client + `phoenix-server`), single codebase, no external runtime dependencies.
+Two binaries (`phoenix` client + `phoenix-server`) and, for Linux machines that want it, `phoenix-local`. Single codebase, no external runtime dependencies.
 
 **Sealed responses** mean one agent cannot read another agent's secrets, even on the same machine. The server encrypts each response to a specific agent's key pair, so intercepting the response is useless without the matching private key. In MCP mode, tool output contains opaque tokens instead of plaintext — the raw value never enters the model's context. Under the hood this is X25519 key agreement with per-response encryption. See [Sealed Responses](docs/sealed-responses.md).
 
@@ -181,7 +181,7 @@ See the full [Threat Model](docs/threat-model.md).
 
 ```bash
 go test ./... -count=1        # run all tests
-go build -o bin/ ./cmd/...    # build both binaries
+go build -o bin/ ./cmd/...    # build the binaries
 ```
 
 Dependencies: `golang.org/x/crypto`, `golang.org/x/term`.

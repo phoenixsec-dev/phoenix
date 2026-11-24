@@ -7,6 +7,7 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 scenario_start 26 local-service-root
 [[ "$(id -u)" == 0 && "${PHOENIX_E2E_ALLOW_ROOT:-}" == 1 ]] || skip "needs root and PHOENIX_E2E_ALLOW_ROOT=1 on a throwaway machine"
+require_local
 require_cmd systemctl
 require_cmd runuser
 require_cmd nsenter
@@ -14,11 +15,19 @@ SETTINGS=/etc/phoenix-local STATE=/var/lib/phoenix-local
 for path in "$SETTINGS" "$STATE" /etc/systemd/system/phoenix-local.service /usr/local/bin/phoenix-local /usr/local/bin/phoenix; do
   [[ ! -e "$path" ]] || die "$path is already here; this scenario needs a machine without Phoenix"
 done
+LOGIN_A=phx-e2e-a LOGIN_B=phx-e2e-b CONTAINER="phoenix-e2e-26-$$"
+UNITS=(phx-e2e-once phx-e2e-hold1 phx-e2e-hold2)
+for login in "$LOGIN_A" "$LOGIN_B" phoenix-local; do
+  ! getent passwd "$login" >/dev/null || die "there is already a login $login"
+  ! getent group "$login" >/dev/null || die "there is already a group $login"
+done
+for u in "${UNITS[@]}"; do
+  ! systemctl cat "$u.service" >/dev/null 2>&1 || die "there is already a unit $u"
+done
 IMAGE="${PHOENIX_E2E_IMAGE:-alpine:3.21}"
 TMPDIR=/tmp
 init_scenario 26
-LOGIN_A=phx-e2e-a LOGIN_B=phx-e2e-b CONTAINER="phoenix-e2e-26-$$"
-UNITS=(phx-e2e-once phx-e2e-hold1 phx-e2e-hold2)
+# Nothing of these was here when this began, so all of it is this run's.
 cleanup_root() {
   local rc=$? u
   docker rm -f "$CONTAINER" "$CONTAINER-same" >/dev/null 2>&1 || true
@@ -26,7 +35,7 @@ cleanup_root() {
   "$REPO_ROOT/scripts/install-local.sh" --uninstall >/dev/null 2>&1 || true
   rm -rf /var/lib/phoenix-local /usr/local/bin/phoenix
   for u in "$LOGIN_A" "$LOGIN_B" phoenix-local; do userdel "$u" >/dev/null 2>&1 || true; done
-  (exit "$rc"); cleanup_scenario
+  cleanup_scenario "$rc"
 }
 trap cleanup_root EXIT
 enable_https
@@ -49,6 +58,7 @@ phoenix-local doctor >/dev/null || die "doctor before enrolment"
 code="$(machine_code box)"
 printf '%s' "$code" | phoenix-local enroll --server "$HTTPS_URL" --ca "$HTTPS_CA" --code-stdin >"$RUN_DIR/enroll.log" 2>&1 &
 pid=$!; string=""
+CHILDREN+=("$pid")
 for _ in $(seq 1 100); do
   string="$(sed -n 's/^Confirmation string: //p' "$RUN_DIR/enroll.log")"
   [[ -z "$string" ]] || break
@@ -56,6 +66,7 @@ for _ in $(seq 1 100); do
 done
 phoenix_admin machine confirm box "$string" >/dev/null
 wait "$pid" || { tail -5 "$RUN_DIR/enroll.log" >&2; die "enroll"; }
+CHILDREN=()
 assert_eq "$(stat -c '%U:%G %a' "$SETTINGS/machine.json")" "root:phoenix-local 640" machine.json
 phoenix-local doctor >/dev/null || die "doctor after enrolment"
 # allow SOCKET: allowed and answering.
@@ -85,6 +96,7 @@ UNIT
 }
 unit phx-e2e-once app "/usr/local/bin/phoenix exec --env X=phoenix://svc/one -- /bin/sh -c 'test \"\$\$X\" = $DUMMY'" oneshot
 if systemctl start phx-e2e-once.service 2>/dev/null; then die "the unit started before its socket was allowed"; fi
+assert_eq "$(systemctl show -p ExecMainStatus --value phx-e2e-once)" 226 "why the unit did not start (226 is the missing folder)"
 systemctl reset-failed phx-e2e-once.service
 allow app
 systemctl start phx-e2e-once.service || die "the unit"
@@ -124,13 +136,13 @@ if docker version >/dev/null 2>&1; then
   systemctl restart phoenix-local
   assert_eq "$(stat -c %i "$STATE/endpoints/app")" "$inode" "the folder was replaced"
   docker exec "$CONTAINER" phoenix whoami >/dev/null || die "after a restart of the service"
-  "${run[@]}" --name "$CONTAINER-same" --user "$(id -u "$LOGIN_A")" "$IMAGE" sleep 600 >/dev/null
+  "${run[@]}" --name "$CONTAINER-same" --user "$(id -u "$LOGIN_A"):$(id -g "$LOGIN_A")" "$IMAGE" sleep 600 >/dev/null
   sock() { printf '/proc/%s/root/run/phoenix/phoenix.sock' "$(docker inspect -f '{{.State.Pid}}' "$1")"; }
   out="$(runuser -u "$LOGIN_A" -- env PHOENIX_AUTH=socket PHOENIX_SOCKET="$(sock "$CONTAINER-same")" phoenix whoami)"
   assert_contains "$out" "socket:    app" "the same number through /proc"
   denied "$LOGIN_A" "reach another number's container" env PHOENIX_AUTH=socket PHOENIX_SOCKET="$(sock "$CONTAINER")" phoenix whoami
   ok "containers: restart, and /proc by number"
 else
-  warn "no Docker here: T-E-16 and A-LIM-8 were left out"
+  skip "everything else passed, but T-E-16 and A-LIM-8 need Docker"
 fi
 ok "Scenario 26 PASS"

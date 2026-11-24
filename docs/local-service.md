@@ -3,8 +3,8 @@
 `phoenix-local` runs on each Linux machine and hands secrets to containers and
 services **without a token and without a `.env` file**. The machine has one key.
 Each container or service gets a socket (a file it can talk to) of its own, and
-an admin says which identity that socket is. Nothing in the container can be
-copied out and used elsewhere.
+an admin says which identity that socket is. There is no Phoenix login in the
+container that could be copied out and used elsewhere.
 
 ```
 container ──socket "app"──> phoenix-local ──machine key, HTTPS──> Phoenix server
@@ -49,10 +49,12 @@ old containers first.
 ## Install
 
 You need the server's `https_listener` ([LAN deployment](lan-deployment.md)) and
-systemd on the machine. From an unpacked Linux release archive, or a checkout
-after `go build ./cmd/phoenix-local`:
+systemd on the machine. From an unpacked Linux release archive, or in a checkout
+after these two lines:
 
 ```bash
+CGO_ENABLED=0 go build -o phoenix ./cmd/phoenix              # only in a checkout
+CGO_ENABLED=0 go build -o phoenix-local ./cmd/phoenix-local  # only in a checkout
 sudo install -m 0755 phoenix /usr/local/bin/phoenix
 sudo scripts/install-local.sh ./phoenix-local
 ```
@@ -158,13 +160,21 @@ unit does not start: do the allow-and-wait step first.
 1. `phoenix machine allow nas --socket app --as <its identity>`, and wait for `ok`.
 2. Give it the socket as above, and take `PHOENIX_TOKEN` out of its settings.
 3. Check that it runs: `phoenix audit -a <its identity>` shows its reads with the
-   machine as host and `attested: true`.
+   machine as host and `attested=yes`.
 4. `phoenix agent remove-token <its identity>`: its sessions, approvals and SSH
    logins end. **What a human answered with Always stays,** and so does its
    access list; the socket can use both. The command lists the Always paths.
 
-To go back: `phoenix agent set-token <its identity>` gives it a new token. The
-socket keeps working too, until `phoenix machine disallow`.
+To go back, in this order:
+
+1. `phoenix agent set-token <its identity>` gives the identity a new token. The
+   service does not have it yet, and its socket still works.
+2. In the service's settings take `PHOENIX_AUTH=socket` out and put back
+   `PHOENIX_TOKEN` (the new one), `PHOENIX_SERVER` and, where it was set,
+   `PHOENIX_CA_CERT`.
+3. Restart the service, and check in `phoenix audit` that it reads with
+   `attested=no`: that is the token.
+4. `phoenix machine disallow nas --socket app`.
 
 ## The client's settings
 
@@ -172,25 +182,30 @@ socket keeps working too, until `phoenix machine disallow`.
 |---|---|
 | `PHOENIX_AUTH` | `socket` or `token`. Unset: a token or a role if one is set, else the socket if there is one |
 | `PHOENIX_SOCKET` | The socket. Default `/run/phoenix/phoenix.sock`; keep it there |
-| `PHOENIX_SOCKET_WAIT` | Seconds to wait for the service and try again, at most `--timeout`. Default 10; 0 tries once |
+| `PHOENIX_SOCKET_WAIT` | Seconds in which to wait for the service and begin another try. Default 10; 0 is one try |
+
+One try may take up to 60 seconds, and never longer than `--timeout`. So the most a
+command, and a container's start with it, can be held up is the wait plus one try:
+70 seconds by default, when the service has fallen silent.
 
 Over a socket the client sends no token, uses no role and ignores
 `PHOENIX_SERVER` and `PHOENIX_CA_CERT`. `PHOENIX_SEAL_KEY` works as before.
-A command run by `phoenix exec` gets none of these settings. With the socket at
-the default path it can still use it; with another path it cannot find it.
+A command run by `phoenix exec` gets none of these settings, so it looks at the
+default path. With the parent's socket there it is the same identity. With the
+parent's socket elsewhere it finds nothing there, or **another** socket and so
+another identity: keep the socket at the default path.
 
 ## When something is wrong
 
 | What you see | What to do |
 |---|---|
 | `Phoenix's local service isn't answering on this machine (...)`. Exit 69 | The service is not running, or the socket is not there. `systemctl status phoenix-local`, then `phoenix-local status` |
-| `Phoenix's local service gave no complete answer (...)`. Exit 69 | It stopped in the middle, three times. Look at `journalctl -u phoenix-local` |
 | `Phoenix doesn't recognize this caller.` `NOT_RECOGNIZED` | The socket is not allowed (any more): `phoenix machine allow`. Find the `ref` in the audit log |
 | `This machine's Phoenix service is not set up for this.` `NOT_SET_UP` | Not enrolled, not confirmed, removed, used from a new address, or the identity was deleted or made again. `phoenix-local status` on the machine, and the `ref` in the audit log, say which |
 | `That isn't available through the local Phoenix service yet.` `OPERATION_NOT_AVAILABLE` | Use `phoenix exec`, or a token |
 | `` `phoenix get` is not available through the local Phoenix service yet.`` Exit 2 | The same, said before anything is sent |
 | `The Phoenix server can't be reached from this machine.` `SERVER_UNREACHABLE` | The server is down, or its certificate changed |
-| `No answer from the Phoenix server.` `NO_ANSWER` | Connected, but no usable answer. The client tried again already |
+| `No answer from the Phoenix server.` `NO_ANSWER` | No usable answer from the server, or the service itself stopped in the middle or fell silent. The client tried again if the wait allowed it. `journalctl -u phoenix-local` says which |
 | `The local Phoenix service is busy.` `BUSY` | More than 16 requests at once on the machine, or 8 from one user number |
 | `REQUEST_REFUSED` | Something other than `phoenix` talks to the socket; the text names the rule |
 | `phoenix-local status`: `its folder is ..., not a folder owned by phoenix-local` | A container was started before its socket existed. Stop it, remove the folder as root, `systemctl reload phoenix-local` |
@@ -203,7 +218,14 @@ The server's codes are in [denial codes](denial-codes.md#machines-and-their-sock
 ## Not supported yet
 
 - Rootless Docker and Podman: they run as an ordinary login, which cannot enter
-  the closed folder.
+  the closed folder. Use a token.
+- A process on the host with no unit and no container. Use a token.
+- Apps that need a secret as a file.
+- SELinux in enforcing mode (Fedora, RHEL): untested. A container needs the right
+  label to use a socket from a folder of the host.
+- AppArmor: Docker's default profile allowed it where it was tried; other profiles
+  are unverified.
+- Docker with user-namespace remapping: expected to work, untested.
 - macOS and Windows. Use a token there.
 - Agents, MCP, reading one secret, listing, writing, access requests, SSH.
 - Recognizing a caller by its login or its program. Only the socket counts.

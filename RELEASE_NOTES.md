@@ -19,12 +19,12 @@ without a token or a `.env` file.
   no session, no write, no list, no grant. Needs `admin` on `machines` and on
   `agents`.
 - **Audit lines of such reads** have the machine as `host`, the socket in the
-  metadata and `attested: true`. Refused machine keys are `machine.auth` lines.
+  metadata and `attested: true`; `phoenix audit` shows them. Refused machine keys are `machine.auth` lines.
 - **`phoenix` without a token.** With no token and no role set it uses the socket
   at `/run/phoenix/phoenix.sock` if there is one. `PHOENIX_AUTH` (`socket` or
   `token`) says which, `PHOENIX_SOCKET` where, `PHOENIX_SOCKET_WAIT` how long to
   wait. `exec`, `resolve`, `verify`, `whoami` and `openclaw-exec-provider` work over
-  it; the others exit 2 before anything is sent. With a token nothing changes,
+  it; other commands that ask the server exit 2 before anything is sent. With a token nothing changes,
   except that `PHOENIX_CA_CERT` is read, and a note about removed client
   certificates printed, by the first request and not before.
 - **Guide:** `docs/local-service.md`. Linux release archives hold `phoenix-local`

@@ -338,7 +338,7 @@ With no token and no role set, `phoenix` uses the socket of the machine's
 |---|---|
 | `PHOENIX_AUTH` | `socket` or `token` says which. A token or a role wins unless it is `socket` |
 | `PHOENIX_SOCKET` | The socket (default `/run/phoenix/phoenix.sock`) |
-| `PHOENIX_SOCKET_WAIT` | Seconds to wait for it (default 10, 0 tries once) |
+| `PHOENIX_SOCKET_WAIT` | Seconds in which to wait for it and begin another try (default 10; 0 is one try). One try takes at most 60 seconds |
 
 `exec`, `resolve`, `verify`, `openclaw-exec-provider` and `whoami` work over it.
 Every other command that asks the server exits 2 and says so, before anything is
