@@ -1904,6 +1904,9 @@ func (s *Server) validateSealHeader(r *http.Request, info *authInfo) (*[32]byte,
 	}
 
 	pubKey, err := crypto.DecodeSealKey(header)
+	if err == nil {
+		err = crypto.CheckSealPublicKey(pubKey)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("malformed seal key header: %w", err)
 	}

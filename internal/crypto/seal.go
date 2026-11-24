@@ -188,6 +188,12 @@ func OpenSealedEnvelope(env *SealedEnvelope, recipientPrivKey *[32]byte) (*Seale
 
 // LoadSealPrivateKey reads a base64-encoded 32-byte X25519 private key from a file.
 func LoadSealPrivateKey(path string) (*[32]byte, error) {
+	return LoadSealPrivateKeyIf(path, nil)
+}
+
+// LoadSealPrivateKeyIf is LoadSealPrivateKey with one more check, made on the
+// very file that is read.
+func LoadSealPrivateKeyIf(path string, ok func(os.FileInfo) error) (*[32]byte, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrSealKeyFileNotFound
@@ -203,6 +209,12 @@ func LoadSealPrivateKey(path string) (*[32]byte, error) {
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("%w: %s has mode %04o", ErrSealKeyInsecurePerm, path, info.Mode().Perm())
+	}
+
+	if ok != nil {
+		if err := ok(info); err != nil {
+			return nil, err
+		}
 	}
 
 	data, err := io.ReadAll(f)
