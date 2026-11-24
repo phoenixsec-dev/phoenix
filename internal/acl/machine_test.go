@@ -81,39 +81,38 @@ func TestRemoveAndSetToken(t *testing.T) {
 }
 
 // T-NT-3a: after a failed save the old token is dead and the new one is not
-// used. With only the sync failing, the file counts. Removing again retries.
+// used, also if the file was written and only the sync failed. Until that is
+// saved the token is not gone for certain, and removing it retries, however it
+// was replaced.
 func TestTokenChangeNotSaved(t *testing.T) {
-	for name, c := range map[string]struct {
-		err  error
-		kept bool
-	}{"disk full": {syscall.ENOSPC, false}, "not synced": {fsutil.ErrDirSyncFailed, true}} {
-		t.Run(name, func(t *testing.T) {
-			a, path := machineACL(t)
-			write := a.writeFile
-			a.writeFile = func(p string, d []byte, m os.FileMode) error {
-				if c.kept {
-					return errors.Join(write(p, d, m), c.err)
+	for fault, want := range map[string]error{"disk full": syscall.ENOSPC, "dir sync failed": fsutil.ErrDirSyncFailed} {
+		for how, replace := range map[string]func(*ACL) error{
+			"set":   func(a *ACL) error { return a.SetToken("svc", "fake-2") },
+			"force": func(a *ACL) error { return a.UpdateAgent("svc", "fake-2", nil) },
+		} {
+			t.Run(fault+", "+how, func(t *testing.T) {
+				a, path := machineACL(t)
+				write := a.writeFile
+				a.writeFile = diskFaults(write)[fault]
+				works := func(tok string) bool { _, err := a.Authenticate(tok); return err == nil }
+				if err := replace(a); !errors.Is(err, want) {
+					t.Fatal(err)
 				}
-				return c.err
-			}
-			works := func(tok string) bool { _, err := a.Authenticate(tok); return err == nil }
-			if err := a.SetToken("svc", "fake-2"); !errors.Is(err, c.err) {
-				t.Fatal(err)
-			}
-			if works("fake-1") || works("fake-2") != c.kept {
-				t.Errorf("old works %v, new works %v", works("fake-1"), works("fake-2"))
-			}
-			if _, err := a.RemoveToken("svc"); !errors.Is(err, c.err) || works("fake-2") {
-				t.Error("removed:", err)
-			}
-			a.writeFile = write
-			if had, err := a.RemoveToken("svc"); !had || err != nil {
-				t.Error("retry:", had, err)
-			}
-			if ag, _ := reload(t, path).GetAgent("svc"); ag.TokenHash != "" {
-				t.Error("the retry was not saved")
-			}
-		})
+				if works("fake-1") || works("fake-2") || a.HasToken("svc") || a.TokenGone("svc") {
+					t.Errorf("old works %v, new works %v, or the token is said to be gone for certain", works("fake-1"), works("fake-2"))
+				}
+				if _, err := a.RemoveToken("svc"); !errors.Is(err, want) {
+					t.Error("removed:", err)
+				}
+				a.writeFile = write
+				if had, err := a.RemoveToken("svc"); !had || err != nil || !a.TokenGone("svc") {
+					t.Error("retry:", had, err)
+				}
+				if ag, _ := reload(t, path).GetAgent("svc"); ag.TokenHash != "" {
+					t.Error("the retry was not saved")
+				}
+			})
+		}
 	}
 }
 

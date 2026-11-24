@@ -170,7 +170,7 @@ func (h *Handler) secretReaders(path string) []secretReader {
 		names := h.deps.ACL.ListAgents()
 		sort.Strings(names)
 		for _, n := range names {
-			if h.deps.ACL.Authorize(n, path, acl.ActionReadValue) == nil {
+			if h.canRead(n, path) {
 				out = append(out, secretReader{Agent: n})
 			}
 		}
@@ -178,12 +178,30 @@ func (h *Handler) secretReaders(path string) []secretReader {
 	if h.accessEnabled() && h.deps.Access.AccessRequestSettings().Enabled && !h.deps.Grants.Health().Degraded {
 		now := time.Now()
 		for _, g := range h.deps.Grants.ListGrants("", false) {
-			if g.Action == grant.ActionReadValue && g.State(now) == grant.GrantActive && g.UsesLeft(path) != 0 && slices.Contains(g.Paths, path) {
+			if g.Action == grant.ActionReadValue && g.State(now) == grant.GrantActive && g.UsesLeft(path) != 0 && slices.Contains(g.Paths, path) &&
+				h.deps.Access.GrantTokenCurrent(g) {
 				out = append(out, secretReader{Agent: g.Agent, Until: ttlRemain(g.ExpiresAt)})
 			}
 		}
 	}
 	return out
+}
+
+// canRead reports whether agent's own permissions let it read path now. Without
+// a token it can use them only through a machine's socket.
+func (h *Handler) canRead(agent, path string) bool {
+	if h.deps.ACL == nil {
+		return false
+	}
+	a, err := h.deps.ACL.GetAgent(agent)
+	if err != nil {
+		return false
+	}
+	if a.TokenHash == "" {
+		return h.deps.Machines != nil && h.deps.Machines.Serves(agent, a.Serial) &&
+			h.deps.ACL.AuthorizeSerial(agent, a.Serial, path, acl.ActionReadValue) == nil
+	}
+	return h.deps.ACL.Authorize(agent, path, acl.ActionReadValue) == nil
 }
 
 // secretRules describes the path's policy rule in plain words.

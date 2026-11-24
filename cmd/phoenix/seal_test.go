@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,7 +12,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/phoenixsec/phoenix/internal/acl"
+	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/crypto"
+	"github.com/phoenixsec/phoenix/internal/grant"
 )
 
 // --- Helper tests ---
@@ -308,6 +312,56 @@ func TestCmdExportRefusesMissingValue(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A one-use approval spent by export is spent on the value itself, and a second
+// export says why it stops. Against a real server, sealed as in use.
+func TestCmdExportSealedOneUse(t *testing.T) {
+	withNamesServer(t, func(e namesEnv) {
+		kp := useSealKey(t)
+		if err := errors.Join(
+			e.st.Set("vault/app-key", "fake-one-use", "test", "", nil),
+			e.acl.AddAgent("courier", "courier-token", []acl.Permission{{Path: "vault/*", Actions: []acl.Action{acl.ActionList}}}),
+			e.acl.SetAgentSealKey("courier", crypto.EncodeSealKey(&kp.PublicKey)),
+		); err != nil {
+			t.Fatal(err)
+		}
+		grants, err := grant.Open(grant.Options{Path: filepath.Join(t.TempDir(), "grants.json"), Logf: t.Logf})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.srv.SetGrantStore(grants)
+		e.srv.SetAccessRequests((&config.Config{AccessRequests: config.NewInstallAccessRequests()}).AccessRequestsSettings())
+		token = "courier-token" // withMockServer puts the old one back
+
+		resp, err := apiRequest("POST", "/v1/access-requests", strings.NewReader(`{"paths":["vault/app-key"],"reason":"one use"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		asked := grants.ListRequests("courier", grant.StatusPending)
+		if len(asked) != 1 {
+			t.Fatalf("status %d, %d requests waiting, want 1", resp.StatusCode, len(asked))
+		}
+		if _, _, err := e.srv.ApproveAccessRequestAs(asked[0].ID, "dashboard@127.0.0.1", "127.0.0.1", grant.Approval{Uses: 1}); err != nil {
+			t.Fatal(err)
+		}
+
+		out := captureStdout(t, func() { err = cmdExport([]string{"vault/"}) })
+		if err != nil {
+			t.Fatalf("cmdExport: %v", err)
+		}
+		if out != "APP_KEY=fake-one-use\n" {
+			t.Fatal("the one use was spent without printing the value")
+		}
+		if g := grants.ListGrants("courier", true); len(g) != 1 || g[0].UseCount != 1 {
+			t.Fatal("export did not cost exactly one use")
+		}
+		out = captureStdout(t, func() { err = cmdExport([]string{"vault/"}) })
+		if err == nil || !strings.Contains(err.Error(), "vault/app-key") || out != "" {
+			t.Fatalf("second export: err = %v, %d bytes printed; want an error naming the secret and no output", err, len(out))
+		}
+	})
 }
 
 // --- cmdResolve sealed tests ---

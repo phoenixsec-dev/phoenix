@@ -267,7 +267,9 @@ phoenix agent create deployer --token-stdin < deployer.token \
   --acl "myapp/**:list,read_value;staging/**:list,read_value,write"
 
 # Update an existing agent (re-create with --force). A different token ends
-# the agent's role sessions.
+# the agent's role sessions. If it answers that it could not be saved (full disk),
+# the old token has ended and the new one is not in force: fix that, run it again.
+# (Your own old token goes on working, so that you can.)
 (umask 077; set -C; openssl rand -hex 32 > deployer-new.token) &&
 phoenix agent create deployer --token-stdin < deployer-new.token \
   --acl "myapp/**:list,read_value,write" --force
@@ -301,6 +303,10 @@ under them, and any request still running with the token. It does **not** take
 the agent's access away: the access list stays, with what a human answered with
 **Always**, and a socket mapped to the agent can still use all of it. The
 command lists the Always paths. `agent list` shows `(no token)`.
+
+If `set-token` answers that it could not be saved (full disk), the same goes as for
+`create --force`: the old token has ended and the new one is not in force, except
+that your own old token goes on working.
 
 ## Machines
 

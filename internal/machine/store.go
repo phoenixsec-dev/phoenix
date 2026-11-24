@@ -23,11 +23,13 @@ import (
 // in the file, but the disk could not confirm it survives a power cut.
 const SyncWarning = "saved, but the disk reported a sync error; check `phoenix machine list` after any power cut"
 
-// Options configure Open. Everything but Path is for tests.
+// Options configure Open. Everything but Path and MustExist is for tests.
 type Options struct {
 	Path string
-	Now  func() time.Time
-	Ops  fsutil.AtomicOps
+	// MustExist makes a missing file an error. For a start that just saw it.
+	MustExist bool
+	Now       func() time.Time
+	Ops       fsutil.AtomicOps
 	// Observe is told every lookup and transition, under the store's lock.
 	Observe func(kind, name, enrolmentID, keyHash string)
 }
@@ -46,8 +48,9 @@ type file struct {
 	Machines map[string]*Machine `json:"machines"`
 }
 
-// Open loads the store. A missing file is an empty store; a file that is
-// anything but a machines file is an error, so it is never written over.
+// Open loads the store. A missing file is an empty store unless it must exist; a
+// file that is anything but a machines file is an error, so it is never written
+// over.
 func Open(opts Options) (*Store, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -57,7 +60,7 @@ func Open(opts Options) (*Store, error) {
 		return nil, fmt.Errorf("machines file %s: not a regular file", opts.Path)
 	}
 	data, err := os.ReadFile(opts.Path)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) && !opts.MustExist {
 		return s, nil
 	}
 	if err != nil {
@@ -87,6 +90,33 @@ func Open(opts Options) (*Store, error) {
 		s.machines[id] = m.clone()
 	}
 	return s, nil
+}
+
+// CreateEmpty writes a machines file without machines, where there is none.
+func CreateEmpty(path string) error {
+	data, err := json.MarshalIndent(file{Machines: map[string]*Machine{}}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFileNew(path, data, 0600)
+}
+
+// Serves reports whether a confirmed machine has a socket for exactly that
+// identity, so that it can be used without a token.
+func (s *Store) Serves(identity, serial string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.machines {
+		if m.Active == nil {
+			continue
+		}
+		for _, so := range m.Sockets {
+			if so.Identity == identity && so.Serial == serial {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // checkFields refuses a record with a field missing or null. A missing

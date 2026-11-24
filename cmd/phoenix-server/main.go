@@ -161,6 +161,13 @@ func main() {
 		log.Fatalf("invalid config: %v", err)
 	}
 
+	// Before anything is made, lock files included, where data is missing.
+	there, err := refuseMissingData(cfg)
+	if err != nil {
+		log.Fatalf("not starting: %v", err)
+	}
+	var read dataThere // what the opens below read
+
 	// Before anything is opened: opening a data file can already write to it.
 	locks, err := lockDataFiles(cfg, log.Printf)
 	if err != nil {
@@ -193,59 +200,29 @@ func main() {
 		log.Printf("  Backend: 1password (vault=%s, cache=%s)", cfg.OnePassword.Vault, cacheTTL)
 
 	default: // "file"
-		// Initialize key provider
-		var keyProvider crypto.KeyProvider
-		switch cfg.Crypto.Provider {
-		case "file", "":
-			key, err := crypto.LoadMasterKey(cfg.Store.MasterKey)
-			if err == crypto.ErrPassphraseRequired {
-				passphrase, ppErr := crypto.ReadPassphrase(*passphraseStdin)
-				if ppErr != nil {
-					log.Fatalf("master key is passphrase-protected: %v", ppErr)
-				}
-				key, err = crypto.LoadMasterKeyWithPassphrase(cfg.Store.MasterKey, passphrase)
-				if err != nil {
-					log.Fatalf("decrypting master key: %v", err)
-				}
-				p, provErr := crypto.NewFileKeyProvider(key)
-				if provErr != nil {
-					log.Fatalf("creating key provider: %v", provErr)
-				}
-				p.SetPassphrase(passphrase)
-				keyProvider = p
-			} else if err != nil {
-				log.Fatalf("loading master key: %v", err)
-			} else {
-				p, provErr := crypto.NewFileKeyProvider(key)
-				if provErr != nil {
-					log.Fatalf("creating key provider: %v", provErr)
-				}
-				keyProvider = p
-			}
-		default:
-			log.Fatalf("unknown crypto provider: %q (supported: file)", cfg.Crypto.Provider)
-		}
-		if fp, ok := keyProvider.(*crypto.FileKeyProvider); ok {
-			mk := fp.MasterKey()
-			sessionSigningKey, err = session.DeriveSigningKey(mk)
-			crypto.ZeroBytes(mk)
-			if err != nil {
-				log.Fatalf("%v", err)
-			}
-		}
-
-		s, err := store.NewWithProvider(cfg.Store.Path, keyProvider)
+		s, keyProvider, storeRead, err := openFileStore(cfg, there.store, func() (string, error) { return crypto.ReadPassphrase(*passphraseStdin) })
 		if err != nil {
-			log.Fatalf("initializing store: %v", err)
+			log.Fatalf("%v", err)
+		}
+		read.store = storeRead
+		mk := keyProvider.MasterKey()
+		sessionSigningKey, err = session.DeriveSigningKey(mk)
+		crypto.ZeroBytes(mk)
+		if err != nil {
+			log.Fatalf("%v", err)
 		}
 		backend = store.NewFileBackend(s)
 		log.Printf("  Backend: file (provider=%s)", keyProvider.Name())
 	}
 
-	// Initialize ACL
-	a, err := acl.New(cfg.ACL.Path)
+	// Initialize the ACL and the machine records
+	a, machines, machinesRead, err := openAccess(cfg, there)
 	if err != nil {
-		log.Fatalf("initializing ACL: %v", err)
+		log.Fatalf("%v", err)
+	}
+	read.machines = machinesRead
+	if err := recheckData(cfg, read); err != nil { // before anything is written
+		log.Fatalf("not starting: %v", err)
 	}
 
 	// Initialize audit logger
@@ -291,7 +268,8 @@ func main() {
 			log.Fatalf("initializing session store: %v", err)
 		}
 		if err := srv.SetSessionStore(sessionStore); err != nil {
-			log.Fatalf("initializing session store: %v", err)
+			// Ended in memory, and the ACL no longer has their credential.
+			log.Printf("WARNING: sessions that ended at start are not saved as ended yet, will retry: %v", err)
 		}
 		srv.SetSessionRoles(cfg.Session.Roles)
 		defer sessionStore.Stop()
@@ -316,25 +294,23 @@ func main() {
 	grantCtx, stopGrants := context.WithCancel(context.Background())
 	defer stopGrants()
 	go grantStore.Run(grantCtx, 30*time.Second)
+	go a.RetrySaves(grantCtx, 30*time.Second)
 	logAccessRequests(cfg, a)
-	// Machines that run the local service. Always on: the file is only made
-	// when an admin adds the first machine.
-	if err := cfg.ValidateMachineStorePath(); err != nil {
-		log.Fatalf("opening machine store: %v", err)
-	}
-	machines, err := machine.Open(machine.Options{Path: cfg.MachineStorePath()})
-	if err != nil {
-		log.Fatalf("opening machine store: %v", err)
-	}
+	// Machines that run the local service. Always on: where --init did not make
+	// the file, adding the first machine does.
 	srv.SetMachineStore(machines)
 	go machines.Run(grantCtx, time.Minute)
 	if cfg.SSHCAEnabled() {
 		ca, created, err := sshca.LoadOrCreate(cfg.SSHCAKeyPath())
-		if err != nil {
+		switch {
+		case fsutil.NoSpace(err):
+			log.Printf("WARNING: SSH certificates are off until the next start: the disk is full and the new CA key could not be saved: %v", err)
+		case err != nil:
 			log.Fatalf("loading SSH CA key: %v", err)
+		default:
+			srv.SetSSHCA(ca, cfg.SSHCAHosts())
+			log.Printf("SSH certificates: enabled for %d host(s), new key=%v, CA %s", len(cfg.SSHCA.Hosts), created, sshca.PublicKey(ca))
 		}
-		srv.SetSSHCA(ca, cfg.SSHCAHosts())
-		log.Printf("SSH certificates: enabled for %d host(s), new key=%v, CA %s", len(cfg.SSHCA.Hosts), created, sshca.PublicKey(ca))
 	}
 
 	// Initialize dashboard if enabled
@@ -350,6 +326,7 @@ func main() {
 			Policy:       pe,
 			Grants:       grantStore,
 			Access:       srv,
+			Machines:     machines,
 			Notify:       srv,
 			ConfigPath:   realConfigPath(resolveConfigPath(*configPath)),
 		}
@@ -381,6 +358,86 @@ func main() {
 	if err := serveListeners(httpSrv, optionalHTTPS, log.Printf); err != nil {
 		log.Fatalf("server error: %v", err)
 	}
+}
+
+// openFileStore loads the master key, asking passphrase for one if it is
+// protected, and opens the store with it. storeThere is whether the store file
+// was there before that: then it must still be when it is read, because the wait
+// for a passphrase can be long and a file gone by then is not an empty store.
+// read is false for a store that is empty because there was no file.
+func openFileStore(cfg *config.Config, storeThere bool, passphrase func() (string, error)) (s *store.Store, provider *crypto.FileKeyProvider, read bool, err error) {
+	if p := cfg.Crypto.Provider; p != "file" && p != "" {
+		return nil, nil, false, fmt.Errorf("unknown crypto provider: %q (supported: file)", p)
+	}
+	var pass string
+	key, err := crypto.LoadMasterKey(cfg.Store.MasterKey)
+	if err == crypto.ErrPassphraseRequired {
+		if pass, err = passphrase(); err != nil {
+			return nil, nil, false, fmt.Errorf("master key is passphrase-protected: %w", err)
+		}
+		if key, err = crypto.LoadMasterKeyWithPassphrase(cfg.Store.MasterKey, pass); err != nil {
+			return nil, nil, false, fmt.Errorf("decrypting master key: %w", err)
+		}
+	} else if err != nil {
+		return nil, nil, false, fmt.Errorf("loading master key: %w", err)
+	}
+	if provider, err = crypto.NewFileKeyProvider(key); err != nil {
+		return nil, nil, false, fmt.Errorf("creating key provider: %w", err)
+	}
+	if pass != "" {
+		provider.SetPassphrase(pass)
+	}
+	s, err = store.NewExisting(cfg.Store.Path, provider)
+	read = true
+	if !storeThere && errors.Is(err, os.ErrNotExist) {
+		s, err = store.NewWithProvider(cfg.Store.Path, provider)
+		read = false
+	}
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("initializing store: %w", err)
+	}
+	return s, provider, read, nil
+}
+
+// openAccess opens the access list and the machine records, which must still be
+// there if the first check saw them (there). read is false for records that are
+// empty because there was no file.
+func openAccess(cfg *config.Config, there dataThere) (a *acl.ACL, machines *machine.Store, read bool, err error) {
+	if a, err = acl.NewExisting(cfg.ACL.Path); err != nil {
+		return nil, nil, false, fmt.Errorf("initializing ACL: %w", err)
+	}
+	if err := cfg.ValidateMachineStorePath(); err != nil {
+		return nil, nil, false, fmt.Errorf("opening machine store: %w", err)
+	}
+	machines, err = machine.Open(machine.Options{Path: cfg.MachineStorePath(), MustExist: true})
+	read = true
+	if !there.machines && errors.Is(err, os.ErrNotExist) {
+		machines, err = machine.Open(machine.Options{Path: cfg.MachineStorePath()})
+		read = false
+	}
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("opening machine store: %w", err)
+	}
+	return a, machines, read, nil
+}
+
+// recheckData checks again for missing data once all of it is open, before
+// anything is written: a file that was not there is empty only if the audit log
+// still says so. The log may have come back since the first check, for example
+// during the wait for a passphrase. So may a file that was opened as empty (read
+// says which were not): the next write would take its place.
+func recheckData(cfg *config.Config, read dataThere) error {
+	if _, err := refuseMissingData(cfg); err != nil {
+		return err
+	}
+	// Looked at after that, not in it: reading the log can take long.
+	if cfg.Backend() == "file" && !read.store && !missing(cfg.Store.Path) {
+		return fmt.Errorf("store.path: %s was not there when it was read and now is. Start again", cfg.Store.Path)
+	}
+	if !read.machines && !missing(cfg.MachineStorePath()) {
+		return fmt.Errorf("machines file: %s was not there when it was read and now is. Start again", cfg.MachineStorePath())
+	}
+	return nil
 }
 
 // resolveConfigPath picks the config file: --config, then $PHOENIX_CONFIG,
@@ -454,15 +511,19 @@ func runCheckConfig(path string) error {
 			fmt.Printf("policy OK: %s (%d rules)\n", cfg.Policy.Path, len(pe.Rules()))
 		}
 	}
-	if cfg.ACL.Path != "" {
-		a, err := acl.New(cfg.ACL.Path)
+	there, err := refuseMissingData(cfg)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	if there.acl {
+		a, err := acl.NewExisting(cfg.ACL.Path)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("acl %s: %w", cfg.ACL.Path, err))
 		} else {
 			fmt.Printf("acl OK: %s (%d agents)\n", cfg.ACL.Path, len(a.ListAgents()))
 		}
 	}
-	if m, err := machine.Open(machine.Options{Path: cfg.MachineStorePath()}); err != nil {
+	if m, err := machine.Open(machine.Options{Path: cfg.MachineStorePath(), MustExist: there.machines}); err != nil {
 		errs = append(errs, err)
 	} else if list, _ := m.List(); len(list) > 0 {
 		fmt.Printf("machines OK: %s (%d machines)\n", cfg.MachineStorePath(), len(list))
@@ -509,10 +570,10 @@ type initOptions struct {
 }
 
 // refuseExisting stops --init on a directory that already has any file it would
-// write, or a store: a key, store, CA or config there is one nobody can make
-// again. Lstat, so a link that leads nowhere counts.
+// write, or a store: a key, store, machine records, CA or config there is one
+// nobody can make again. Lstat, so a link that leads nowhere counts.
 func refuseExisting(dir string) error {
-	for _, name := range []string{"master.key", "store.json", "acl.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key"} {
+	for _, name := range []string{"master.key", "store.json", "acl.json", "machines.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key"} {
 		path := filepath.Join(dir, name)
 		if _, err := os.Lstat(path); err == nil {
 			return fmt.Errorf("%s already exists — refusing to overwrite. --init is for a new directory; "+
@@ -592,6 +653,14 @@ func runInit(dir string, opts initOptions) error {
 		return fmt.Errorf("saving ACL: %w", err)
 	}
 	fmt.Printf("Created ACL: %s\n", aclPath)
+	// The store and the machine records too: a missing one then means it was lost
+	// (refuseMissingData).
+	if err := store.CreateEmpty(filepath.Join(dir, "store.json")); err != nil {
+		return fmt.Errorf("creating store: %w", err)
+	}
+	if err := machine.CreateEmpty(filepath.Join(dir, "machines.json")); err != nil {
+		return fmt.Errorf("creating machines file: %w", err)
+	}
 	fmt.Printf("\n*** ADMIN TOKEN (save this — it won't be shown again): ***\n%s\n\n", adminToken)
 
 	// Generate internal CA

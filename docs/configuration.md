@@ -41,7 +41,7 @@ phoenix-server --check-config --config /data/config.json
 | `session.roles` | Named role definitions (see below) | — |
 | `access_requests.*` | Request-use grants: agents ask a human for temporary use of exact secrets (see below) | block missing = off |
 | `ssh_ca.*` | Short-lived SSH login certificates, approved through grants. See [SSH certificates](ssh-certificates.md) | block missing = off |
-| `machines.path` | Records of machines that run the [local service](local-service.md): hashes of their keys and what their sockets are. Made when the first machine is added | `machines.json` next to the ACL file |
+| `machines.path` | Records of machines that run the [local service](local-service.md): hashes of their keys and what their sockets are. Made by `--init`, or when the first machine is added | `machines.json` next to the ACL file |
 | `onepassword.vault` | 1Password vault name | — |
 | `onepassword.service_account_token_env` | Token env var name | `OP_SERVICE_ACCOUNT_TOKEN` |
 | `onepassword.cache_ttl` | Runtime read/list cache duration | `60s` |
@@ -190,6 +190,36 @@ server its own copy of the key file first, because after a rotation the old key
 is the only one that opens its store.
 The lock ends with the process, however it ends; a leftover `.lock` file blocks
 nothing. On a filesystem without locks the server starts and logs a `WARNING`.
+
+**Upgrading and going back:** only v0.25.0 and newer lock. An older server neither
+makes nor checks a lock, so the two can run on the same files without an error and
+undo each other's writes. The same goes for an older server's `rotate-master` or
+`--protect-key`. Stop the old server before you start the new one on its files; to
+roll back, stop the new one before you start the old one.
+
+## A missing store, access list or machines file
+
+The server refuses to start, and `--check-config` fails, when `acl.path` is not
+there, or `store.path` or `machines.json` is not there although there was one
+before. That looks the same as an unmounted volume or a wrong path, and the next write would put an empty
+file in the place of the real one. Mount it, fix the path, or restore a backup; the
+message also says how to start empty on purpose. If the last check of a start finds
+`store.json` or `machines.json` after it was opened as missing, the server stops too:
+start it again.
+
+`phoenix-server --init` makes all three. Before v0.25.0 the first secret made the
+store, so an older install without secrets has none. The audit log and its archives
+tell that apart: a line about a secret that was written, handed over, changed or
+deleted means there was a store. Servers that share a log see each other's lines, so
+there an older one without secrets is refused until you make the empty store. If you
+delete audit archives, log to something that is not a file, or lose the log together
+with the store, the server cannot know and starts empty.
+
+`machines.json` goes by the same rule: a server from before v0.26.0 has none until
+its first machine is added, and a line about a machine that was added, enrolled,
+changed or removed, or about a request through its socket, means there was one. Until it exists every start reads the audit
+log and all its archives once more; if that takes long, or an archive cannot be
+read, make the file with `{"machines":{}}` in it.
 
 ## Audit log rotation
 

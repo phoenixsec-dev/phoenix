@@ -154,7 +154,7 @@ func TestTokenRoutesAndSlashNames(t *testing.T) {
 // T-NT-3a: a change that was not saved kills the old token all the same, drops
 // the new one, and says what a restart may do.
 func TestTokenRoutesFailedSave(t *testing.T) {
-	for _, c := range [][2]string{{"set", `{"name":"worker","token":"new-token"}`}, {"remove", `{"name":"worker"}`}} {
+	for _, c := range [][3]string{{"set", `{"name":"worker","token":"new-token"}`, "denied"}, {"remove", `{"name":"worker"}`, "allowed"}} {
 		e := newMachineEnv(t, false)
 		e.srv.grants = nil // its file is in the same folder
 		writable := breakDir(t, e.dir)
@@ -169,9 +169,29 @@ func TestTokenRoutesFailedSave(t *testing.T) {
 			}
 		}
 		lines := e.lines(audit.QueryOptions{Path: "worker"})
-		if l := lines[len(lines)-1]; !strings.HasPrefix(l.Action, "agent.token_") || l.Reason != "not_saved" {
+		if l := lines[len(lines)-1]; !strings.HasPrefix(l.Action, "agent.token_") || l.Reason != "not_saved" || l.Status != c[2] {
 			t.Errorf("%s: line %+v", c[0], l)
 		}
+	}
+}
+
+// An admin whose own new token could not be saved is not locked out: the old
+// one goes on working, and the answer and the audit line say so.
+func TestSetOwnTokenFailedSave(t *testing.T) {
+	e := newMachineEnv(t, false)
+	writable := breakDir(t, e.dir)
+	code, body := e.do("POST", "/v1/agent-tokens/set", "admin-token", `{"name":"admin","token":"new-token"}`)
+	writable()
+	if code != 500 || !strings.Contains(body, "your old token still works and the new one does not") {
+		t.Errorf("%d", code)
+	}
+	for tok, want := range map[string]int{"admin-token": 200, "new-token": 401} {
+		if code, _ := e.do("GET", "/v1/whoami", tok, ""); code != want {
+			t.Errorf("whoami = %d, want %d", code, want)
+		}
+	}
+	if l := e.lines(audit.QueryOptions{Path: "admin", Limit: 1})[0]; l.Action != "agent.token_set" || l.Status != "denied" || l.Reason != "not_saved" {
+		t.Errorf("line %+v", l)
 	}
 }
 

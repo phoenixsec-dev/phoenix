@@ -116,7 +116,7 @@ func (s *Server) handleAgentTokenRemove(w http.ResponseWriter, r *http.Request) 
 		writeGrantError(w, err)
 		return
 	case err != nil:
-		s.tokenNotSaved(w, r, actor, "agent.token_removed", target, err)
+		s.tokenRemovalNotSaved(w, r, actor, target, err)
 		return
 	}
 	if had {
@@ -142,6 +142,9 @@ func (s *Server) handleAgentTokenSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.changeAgentCredential(r, actor, body.Name, "token_replaced", func() error {
+		if body.Name == actor {
+			return s.acl.SetOwnToken(body.Name, body.Token)
+		}
 		return s.acl.SetToken(body.Name, body.Token)
 	})
 	switch {
@@ -150,7 +153,13 @@ func (s *Server) handleAgentTokenSet(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, acl.ErrTokenInUse):
 		jsonError(w, "another identity already has that token", http.StatusConflict)
 	case err != nil:
-		s.tokenNotSaved(w, r, actor, "agent.token_set", body.Name, err)
+		log.Printf("error saving agent.token_set of %q: %v", body.Name, err)
+		s.auditDenied(r, info, "agent.token_set", body.Name, clientIP(r), "not_saved")
+		msg := "this could not be saved: the old token no longer works and the new one is not in force. Free the disk and run this again; after a restart before that the last saved token may work again"
+		if errors.Is(err, acl.ErrOwnNotSaved) {
+			msg = "this could not be saved: your old token still works and the new one does not. Free the disk and run this again"
+		}
+		jsonError(w, msg, http.StatusInternalServerError)
 	default:
 		s.auditLogAllowed(r, actor, "agent.token_set", body.Name, clientIP(r))
 		jsonOK(w, map[string]any{"status": "ok", "agent": body.Name})
@@ -171,11 +180,12 @@ func unusableToken(tok string) string {
 	return ""
 }
 
-// tokenNotSaved answers and audits a token change that was not saved for
-// certain. The old token is dead all the same.
-func (s *Server) tokenNotSaved(w http.ResponseWriter, r *http.Request, actor, action, target string, err error) {
+// tokenRemovalNotSaved answers and audits the removal of a token that was not
+// saved for certain. The token is dead all the same.
+func (s *Server) tokenRemovalNotSaved(w http.ResponseWriter, r *http.Request, actor, target string, err error) {
+	const action = "agent.token_removed"
 	log.Printf("error saving %s of %q: %v", action, target, err)
-	reason, msg := "not_saved", "the old token no longer works, but that was not saved: after a restart the last saved token may work again. A new token was not set. Fix the disk and run this again"
+	reason, msg := "not_saved", "the old token no longer works, but that was not saved: after a restart the last saved token may work again. Fix the disk and run this again"
 	if errors.Is(err, fsutil.ErrDirSyncFailed) {
 		reason, msg = "saved_not_synced", "the change is in use and in the file, but the disk could not confirm it: after a power cut the old token may work again. Fix the disk and run this again"
 	}

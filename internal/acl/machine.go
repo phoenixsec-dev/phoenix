@@ -2,9 +2,9 @@ package acl
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/phoenixsec/phoenix/internal/crypto"
-	"github.com/phoenixsec/phoenix/internal/fsutil"
 )
 
 // Identities without a token, and checks tied to an identity's serial. A
@@ -55,13 +55,26 @@ func (a *ACL) RemoveToken(name string) (bool, error) {
 	}
 	agent.TokenHash, agent.CredentialID = "", ""
 	a.config.Agents[name] = agent
-	return true, a.saveTokenLocked(name)
+	if a.path == "" {
+		return true, nil
+	}
+	err := a.saveLocked() // clears a.unsavedTokens on success
+	if err != nil {
+		a.tokenUnsavedLocked(name)
+	}
+	return true, err
 }
 
 // SetToken gives an identity a token, replacing any it has, and changes
 // nothing else. Even the same token counts as newly issued. When the save
 // fails the old token stays dead and the new one is dropped.
-func (a *ACL) SetToken(name, token string) error {
+func (a *ACL) SetToken(name, token string) error { return a.setToken(name, token, false) }
+
+// SetOwnToken is SetToken for an identity replacing its own token. When the
+// save fails the old token goes on working, as in UpdateOwnAgent.
+func (a *ACL) SetOwnToken(name, token string) error { return a.setToken(name, token, true) }
+
+func (a *ACL) setToken(name, token string, own bool) error {
 	if token == "" {
 		return errors.New("empty token")
 	}
@@ -77,31 +90,36 @@ func (a *ACL) SetToken(name, token string) error {
 			return ErrTokenInUse
 		}
 	}
+	old := agent
 	agent.TokenHash, agent.CredentialID = hash, newRandomID()
 	a.config.Agents[name] = agent
-	err := a.saveTokenLocked(name)
-	if err != nil && !errors.Is(err, fsutil.ErrDirSyncFailed) {
+	err := a.saveOrUndo(func() {
 		agent = a.config.Agents[name] // keeps the serial the save gave it
-		agent.TokenHash, agent.CredentialID = "", ""
+		if own {
+			agent.TokenHash, agent.CredentialID = old.TokenHash, old.CredentialID
+		} else {
+			agent.TokenHash, agent.CredentialID = "", ""
+			a.tokenUnsavedLocked(name)
+		}
 		a.config.Agents[name] = agent
+	})
+	switch {
+	case err == nil:
+		return nil
+	case own:
+		return fmt.Errorf("%w: %w", ErrOwnNotSaved, err)
 	}
-	return err
+	return fmt.Errorf("%w: %w", ErrReplacedNotSaved, err)
 }
 
-// saveTokenLocked saves a token change. It remembers a failure, so that
-// removing the token again retries the save. Caller holds a.mu.
-func (a *ACL) saveTokenLocked(name string) error {
-	if a.path == "" {
-		return nil
+// tokenUnsavedLocked remembers that name lost its token in memory while the
+// file may still have one, so that removing the token again retries the save.
+// Caller holds a.mu.
+func (a *ACL) tokenUnsavedLocked(name string) {
+	if a.unsavedTokens == nil {
+		a.unsavedTokens = map[string]bool{}
 	}
-	err := a.saveLocked() // clears a.unsavedTokens on success
-	if err != nil {
-		if a.unsavedTokens == nil {
-			a.unsavedTokens = map[string]bool{}
-		}
-		a.unsavedTokens[name] = true
-	}
-	return err
+	a.unsavedTokens[name] = true
 }
 
 // HasToken reports whether the identity has a token to log in with.

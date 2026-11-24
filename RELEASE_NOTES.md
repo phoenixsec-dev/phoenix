@@ -36,23 +36,19 @@ without a token or a `.env` file.
   `GET /v1/agents` gains `has_token`, `phoenix agent list` shows `(no token)`.
 - **A token taken away or replaced while its request is reading a secret** gets
   nothing: the login is checked again after the read.
+- **What v0.25.0 does on a full disk goes for all of this too.** A machine's
+  socket goes on serving; `machine` and `agent set-token` changes that cannot be
+  saved give nobody anything. A lost `machines.json` is refused at the start like
+  a lost store: where the audit log says there were machines, the server says so
+  and stops, and `--check-config` fails. **The dashboard lists an identity without
+  a token as a reader** if a confirmed machine has a socket for it.
 
-**Upgrading:** nothing to change and nothing to switch on. `machines.json`
-appears next to the ACL file when the first machine is added (`machines.path`
-moves it). **Going back:** an older server ignores it and refuses machine keys;
+**Upgrading:** nothing to change and nothing to switch on, unless
+`--check-config` finds an audit archive that cannot be read: then make
+`machines.json` with `{"machines":{}}` in it. `--init` makes that file; an older
+install gets it next to the ACL file when the first machine is added
+(`machines.path` moves it). **Going back:** an older server ignores it and refuses machine keys;
 it never logs anyone in as an identity without a token.
-
-### Fixed: `phoenix export` wrote empty values when a seal key was set
-
-With `PHOENIX_SEAL_KEY` (or `PHOENIX_ROLE`, which has its own seal key) the
-server answers sealed. `export` sent the key but looked for a plain value, so it
-printed `NAME=` for every secret and exited 0. It now opens sealed answers. If
-one can't be opened, or an answer holds no value, it stops with an error that
-names the secret and a non-zero exit. The same now goes for output that could not
-be written (a full disk), an unknown format, and a single secret's name instead
-of a folder (`export` takes `app/`, with the slash): each gave an empty or cut
-file and exit 0. `-f json` is now always valid JSON, one object per line. **A
-backup made with `export` while a seal key was set is empty: make it again.**
 
 ### Fixed: `import --skip-existing` could overwrite
 
@@ -135,8 +131,12 @@ crashes, full disks and mistakes. Also five security fixes.
 **Before upgrading:** run the new `phoenix-server --check-config` on your config,
 since it now refuses settings that name one file twice. If the dashboard is behind
 a reverse proxy, set `dashboard.trusted_proxies`. The server needs to write small
-`.lock` files next to its data files and the master key. Update the server first,
-then every CLI. Showing secret values in the dashboard is off until you turn it on.
+`.lock` files next to its data files and the master key. **Stop the old server
+before you start the new one on its files,** and the new one before you go back to
+an older one: servers before v0.25.0 don't see these locks, so nothing stops both
+from running and undoing each other's writes. Update the server first, then every
+CLI. Scripts that run `phoenix export app` must say `phoenix export app/`: without
+the slash it is now refused (it exported nothing and looked like a success). Showing secret values in the dashboard is off until you turn it on.
 
 ### Security: a request already running could use a replacement token's permissions
 
@@ -231,7 +231,9 @@ that dies halfway can do to it. Nothing to configure; what changed:
   audit log only if neither rotates it. Two servers with their own stores may
   share a master key, but then neither can rotate it (409) until the other has
   its own copy. Where locking does
-  not work the server starts and logs a `WARNING`.
+  not work the server starts and logs a `WARNING`. This protects only servers
+  that lock, v0.25.0 and newer: an older one neither makes nor checks a lock, so
+  stop it before an upgrade, and stop the new one before a rollback.
 - **`--protect-key` and `rotate-master` could overwrite each other's key
   file.** Adding a passphrase and then rotating without a restart saved the new
   key with no passphrase again; rotating while `--protect-key` waited for a
@@ -275,13 +277,30 @@ that dies halfway can do to it. Nothing to configure; what changed:
 - **An audit line cut off by a full disk or a power cut swallowed the next
   one:** that entry was written and reported as written, but no search could
   read it. It now starts on its own line.
-- **A new agent or seal key whose save failed** was likewise kept in memory and
-  saved later, although the caller was told it failed; a kept seal key no longer
-  matched the private key the agent uses. The same went for `--force` with the
-  token unchanged: wider permissions took effect although the save failed. All
-  three are undone now. Replacing a token or deleting an agent still takes
-  effect at once even if the save fails, so the old token stays dead at least
-  until a restart; the answer to a failed `--force` now says so.
+- **An access change that failed to save could still give access.** A new agent,
+  a seal key, or `agent create --force` with wider permissions or a new token was
+  kept in memory, and the next save kept it for good, although the caller was told it
+  failed. Now a change answered with an error may take access away but never gives
+  any, at once or later. If replacing a token can't be saved, the old token stays
+  dead and its sessions end, and the new one isn't in force: free the disk and run
+  it again (a restart before that may bring the old token back). Replacing your own
+  token is undone instead, or nobody could run it again: the answer says the old
+  token still works. Access that was taken away
+  but not saved, such as a removed Always, is saved by itself once the disk works.
+- **A missing `store.json` or `acl.json` looked like a healthy start** with no
+  secrets or no agents, and the next write made an empty file in its place. The server
+  (and `--check-config`) now refuses, names the file and says what to do. `--init`
+  makes both. An older install that never held a secret has no `store.json` and
+  still starts: its audit log has no line about a secret that was written or handed
+  over. If it shares its log with another server, make an empty store first; the
+  message says how.
+- **The server did not start on a full disk** (since v0.23.0), because it rewrote
+  `role-sessions.json` at every start. It now writes only what changed, and starts
+  with a `WARNING` if that fails: ended sessions stay ended, and the save is
+  retried. A missing audit log or SSH signing key that can't be made on a full disk
+  is also only a warning. Reads, the dashboard login and role sessions work on a
+  full disk: minting and renewing a session no longer fails, it goes on from memory
+  until it can be saved (a restart before that only means minting another).
 
 ### One live Requests page: No, Once, 15 minutes or Always
 
@@ -297,8 +316,10 @@ and a request could expire while you looked at the page.
   Optional browser notification. A choice you are making is never wiped, and
   an expired request stays, marked expired.
 - **Once** and "N uses or M minutes": grants can have a use limit, counted per
-  secret. Counting is exact and survives a restart; only a value that is handed
-  over costs a use. `phoenix approve --uses N` for CLI approvers.
+  secret. Counting is exact and survives a restart; only a value the server sends
+  costs a use (also if the connection drops right then), with one exception: if
+  saving the use fails and so does undoing that save, nothing is sent but the use
+  may count as spent after a restart. `phoenix approve --uses N` for CLI approvers.
 - **Always** puts `read_value` on exactly that path on the agent's own access
   list, marked with the request, removable on the page at once. Never a
   wildcard, never for SSH logins, only from the dashboard.
@@ -333,6 +354,7 @@ and they decide nothing about access.
   show [name]` prints them, `phoenix agent create` takes the same options, and
   `phoenix whoami` and MCP `phoenix_whoami` show the caller's own. API:
   `PATCH /v1/agents/{name}/identity`, and `identities` in `GET /v1/agents`.
+  A change is audited as `set-identity`, also when the caller may not make it.
 - Audit lines gain `who`, `host`, `authority` and `attested`. No field was
   renamed or removed. They come from the identity's record, never from a
   caller. A line about a refused credential, the dashboard or Phoenix itself
@@ -394,6 +416,18 @@ the Phoenix host to `NO_PROXY`. If the proxy's own address is `https://`, add it
 CA to the `PHOENIX_CA_CERT` file, but only if you trust that CA to vouch for the
 Phoenix server itself: both connections are checked against the same file.
 
+### Fixed: `phoenix export` wrote empty values when a seal key was set
+
+With `PHOENIX_SEAL_KEY` (or `PHOENIX_ROLE`, which has its own seal key) the
+server answers sealed. `export` sent the key but looked for a plain value, so it
+printed `NAME=` for every secret and exited 0. It now opens sealed answers. If
+one can't be opened, or an answer holds no value, it stops with an error that
+names the secret and a non-zero exit. The same now goes for output that could not
+be written (a full disk), an unknown format, and a single secret's name instead
+of a folder (`export` takes `app/`, with the slash): each gave an empty or cut
+file and exit 0. `-f json` is now always valid JSON, one object per line. **A
+backup made with `export` while a seal key was set is empty: make it again.**
+
 ### Fixed: a name with `?`, `#` or `%` reached another secret
 
 The CLI and MCP put names into web addresses as they were, so
@@ -436,8 +470,9 @@ description, tag or username, open one and copy the username. With showing turne
 on you can show or copy the password, or copy it and open the page in one tap. You can add a secret (paste,
 type or generate), give one a new value, and edit its description, tags,
 username and link. The dashboard is laid out for a phone first, with one
-navigation, and can be installed as an app. Nothing is stored offline except
-its static files.
+navigation, and can be installed as an app. Its offline cache (the
+service worker's) holds only static files. The browser also remembers the IDs of
+requests it has already shown, so it does not announce them twice.
 
 **Showing and copying secrets is off until you turn it on**, after an upgrade and
 on a new install. The dashboard password could only approve access until now; with

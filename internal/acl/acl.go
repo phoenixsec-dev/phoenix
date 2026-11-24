@@ -6,17 +6,20 @@
 package acl
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/fsutil"
@@ -38,9 +41,13 @@ var (
 	ErrAccessDenied  = errors.New("access denied: insufficient permissions")
 	ErrAgentNotFound = errors.New("agent not found")
 	ErrAgentExists   = errors.New("agent already exists")
-	// ErrReplacedNotSaved means a token was replaced (and the old one no longer
-	// works) but that was not saved for certain, so a restart may undo it.
-	ErrReplacedNotSaved = errors.New("token replaced but not saved for certain")
+	// ErrReplacedNotSaved means replacing a token could not be saved: the old
+	// token no longer works until a restart, and the new one is not in force.
+	ErrReplacedNotSaved = errors.New("old token ended, new one not saved and not in force")
+
+	// ErrOwnNotSaved means an agent replacing its own token could not be saved:
+	// the old token still works and the new one is not in force.
+	ErrOwnNotSaved = errors.New("own token not replaced, the change could not be saved")
 
 	// ValidActions is the set of recognized action strings.
 	ValidActions = map[Action]bool{
@@ -120,16 +127,23 @@ type ACL struct {
 	// replaced token must not come back after a power cut.
 	writeFile func(path string, data []byte, perm os.FileMode) error
 	unsaved   []AlwaysRule // taken back but not saved yet (always.go)
+	dirty     bool         // the last save failed; RetrySaves tries again
 
 	unsavedSerials bool            // a serial was given out since the last good save
-	unsavedTokens  map[string]bool // identities whose token change is not saved (machine.go)
+	unsavedTokens  map[string]bool // identities whose lost token may still be in the file (machine.go)
 }
 
 // New creates a new ACL from a config file.
-func New(path string) (*ACL, error) {
+func New(path string) (*ACL, error) { return open(path, false) }
+
+// NewExisting is New for a config file that must be there: one that is missing
+// when it is read is an error, not an empty access list.
+func NewExisting(path string) (*ACL, error) { return open(path, true) }
+
+func open(path string, mustExist bool) (*ACL, error) {
 	// The real file, so that saving does not replace a symlink to it.
 	a := &ACL{path: fsutil.RealPath(path), linked: fsutil.RealPath(path) != path, writeFile: fsutil.WriteFileAtomicStrict}
-	if err := a.load(); err != nil {
+	if err := a.load(mustExist); err != nil {
 		return nil, err
 	}
 	return a, nil
@@ -140,9 +154,9 @@ func NewFromConfig(config *ACLConfig) *ACL {
 	return &ACL{config: config}
 }
 
-func (a *ACL) load() error {
+func (a *ACL) load(mustExist bool) error {
 	data, err := os.ReadFile(a.path)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) && !mustExist {
 		a.config = &ACLConfig{Agents: make(map[string]Agent)}
 		return nil
 	}
@@ -183,6 +197,7 @@ func (a *ACL) saveLocked() error {
 	}
 
 	a.fillSerialsLocked()
+	a.dirty = true
 	data, err := json.MarshalIndent(a.config, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling ACL: %w", err)
@@ -197,10 +212,37 @@ func (a *ACL) saveLocked() error {
 	if err := a.writeFile(a.path, data, 0600); err != nil {
 		return fmt.Errorf("writing ACL file: %w", err)
 	}
-	a.unsaved = nil
+	a.unsaved, a.dirty = nil, false
 	a.unsavedSerials, a.unsavedTokens = false, nil
 
 	return nil
+}
+
+// RetrySaves saves again, every interval until ctx ends, what could not be
+// saved: access taken away on a full disk must not come back at a restart.
+func (a *ACL) RetrySaves(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			a.retrySave()
+		}
+	}
+}
+
+// retrySave is one try of RetrySaves.
+func (a *ACL) retrySave() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.dirty {
+		return
+	}
+	if err := a.saveLocked(); err != nil {
+		log.Printf("WARNING: access list changes are still not saved, will retry: %v", err)
+	}
 }
 
 // Authenticate verifies a bearer token and returns the agent name.
@@ -279,17 +321,23 @@ func (a *ACL) AddAgentLabeled(name, token string, permissions []Permission, labe
 	return a.saveOrUndo(func() { delete(a.config.Agents, name) })
 }
 
-// saveOrUndo saves a change, and undoes it in memory if the file still holds
-// the old content, so the next save does not carry what the caller was told
-// failed. undo must not bring back a token: one that was replaced or removed
-// must stay dead even if the save failed.
+// saveOrUndo saves a change, and undoes it if that fails: a change answered
+// with an error may take access away but never gives any, now or with a later
+// save. undo must not bring back a token: one that was replaced must stay dead
+// even if the save failed.
 func (a *ACL) saveOrUndo(undo func()) error {
 	if a.path == "" {
 		return nil
 	}
 	err := a.saveLocked()
-	if err != nil && !errors.Is(err, fsutil.ErrDirSyncFailed) {
-		undo()
+	if err == nil {
+		return nil
+	}
+	undo()
+	if errors.Is(err, fsutil.ErrDirSyncFailed) { // the file has the change
+		if uerr := a.saveLocked(); uerr != nil && !errors.Is(uerr, fsutil.ErrDirSyncFailed) {
+			log.Printf("WARNING: %s still holds a change that was refused, will retry: %v", a.path, uerr)
+		}
 	}
 	return err
 }
@@ -310,6 +358,17 @@ func (a *ACL) UpdateAgent(name, token string, permissions []Permission) error {
 
 // UpdateAgentLabeled is UpdateAgent that also changes the labels it is given.
 func (a *ACL) UpdateAgentLabeled(name, token string, permissions []Permission, labels LabelChange) error {
+	return a.updateAgent(name, token, permissions, labels, false)
+}
+
+// UpdateOwnAgent is UpdateAgentLabeled for an agent replacing its own token. If
+// that cannot be saved the old token goes on working: without it nobody might
+// be left who can try again.
+func (a *ACL) UpdateOwnAgent(name, token string, permissions []Permission, labels LabelChange) error {
+	return a.updateAgent(name, token, permissions, labels, true)
+}
+
+func (a *ACL) updateAgent(name, token string, permissions []Permission, labels LabelChange, own bool) error {
 	labels, err := labels.Normalized(name)
 	if err != nil {
 		return err
@@ -336,15 +395,21 @@ func (a *ACL) UpdateAgentLabeled(name, token string, permissions []Permission, l
 		SealPublicKey: existing.SealPublicKey,
 	}
 
+	newToken := hash != existing.TokenHash
+	replaced := newToken && !own
 	err = a.saveOrUndo(func() {
-		// A replaced token stays dead even if the save failed. With the same
-		// token there is none to kill, only permissions nobody was told about.
-		if hash == existing.TokenHash {
-			existing.Serial = a.config.Agents[name].Serial // the save may have given it one
-			a.config.Agents[name] = existing
+		undone := existing
+		undone.Serial = a.config.Agents[name].Serial // the save may have given it one
+		if replaced {
+			undone.TokenHash, undone.CredentialID = "", "" // no token matches this
+			a.tokenUnsavedLocked(name)
 		}
+		a.config.Agents[name] = undone
 	})
-	if err != nil && hash != existing.TokenHash {
+	if err != nil && newToken && own {
+		return fmt.Errorf("%w: %w", ErrOwnNotSaved, err)
+	}
+	if err != nil && replaced {
 		return fmt.Errorf("%w: %w", ErrReplacedNotSaved, err)
 	}
 	return err

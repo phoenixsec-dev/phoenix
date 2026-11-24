@@ -3,15 +3,15 @@
 # itself runs as this login in a temporary folder, as in scenario 27.
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
-scenario_start 25 local-service-docker
+scenario_start 28 local-service-docker
 [[ "$(id -u)" != 0 ]] || skip "run this as a login that is not root: root owns every folder"
 require_local
 require_cmd docker
 docker version >/dev/null 2>&1 || skip "the Docker daemon cannot be used"
 IMAGE="${PHOENIX_E2E_IMAGE:-alpine:3.21}"
 TMPDIR=/tmp
-init_scenario 25
-LABEL="phoenix-e2e-25-$$"
+init_scenario 28
+LABEL="phoenix-e2e-28-$$"
 cleanup_docker() {
   local rc=$? ids
   ids="$(docker ps -aq --filter "label=$LABEL" 2>/dev/null)" || true
@@ -150,4 +150,4 @@ assert_contains "$status" "stop that container, remove the folder as root, then 
 assert_contains "$(docker exec "$LABEL-long" phoenix whoami)" "identity:  other" "the other socket"
 rmdir "$(leaf early)"
 [[ ${#COMPOSE[@]} -gt 0 ]] || skip "everything else passed, but T-E-11 needs Compose"
-ok "Scenario 25 PASS"
+ok "Scenario 28 PASS"

@@ -823,6 +823,7 @@ func TestMachineCallerSecondLock(t *testing.T) {
 	info := &authInfo{Agent: "app", UsedMachine: true}
 	for path, h := range map[string]http.HandlerFunc{
 		"/v1/agents": e.srv.handleListAgents, "/v1/session/mint": e.srv.handleSessionMint, "/v1/session/renew": e.srv.handleSessionRenew,
+		"/v1/agents/app/identity": e.srv.handleSetIdentity,
 	} {
 		r := httptest.NewRequest("POST", path, strings.NewReader(`{"role":"local"}`))
 		r.RemoteAddr = localAddr + ":1"
