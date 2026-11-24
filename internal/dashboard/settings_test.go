@@ -157,7 +157,7 @@ func TestAlertAboutAChange(t *testing.T) {
 		if offDuring == text.alert {
 			t.Errorf("%s: already off when the alert went out: %v", sw, offDuring)
 		}
-		if text.alert && !strings.Contains(e.n.changes[len(e.n.changes)-1].Text, "last one") {
+		if text.alert && !strings.Contains(e.n.changes[len(e.n.changes)-1].Text, "last alert") {
 			t.Errorf("%s: the last alert does not say so", sw)
 		}
 	}

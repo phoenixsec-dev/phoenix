@@ -18,6 +18,7 @@
             !can ? 'This browser has no notifications.' :
             Notification.permission === 'denied' ? "They are blocked in this browser's own settings." : 'Not turned on in this browser yet.';
         why.hidden = on;
+        row.classList.toggle('st-missing', !on);
     }
 
     function say(text, problem) {

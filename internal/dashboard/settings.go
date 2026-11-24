@@ -121,7 +121,7 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 	last := text.alert && !on
 	alert := ""
 	if last {
-		alert = h.alertSetting(r, text.name+" are being turned off in the dashboard. This is the last one about them.")
+		alert = h.alertSetting(r, text.name+" are being turned off in the dashboard. This is the last alert before they stop.")
 		if !h.stillSignedIn(r) { // sending takes time
 			h.denySecret(w, r, action, string(sw), "signed_out", "Your sign-in changed. Nothing was changed. Reload the page.", "to", to)
 			return
