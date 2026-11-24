@@ -4,121 +4,149 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/phoenixsec/phoenix/internal/fsutil"
 )
 
-// Saving a server certificate and its key writes two files in place. A save
-// that is cut off in between leaves files that do not match, and HTTPS would
-// not start. So both are first staged together in one file next to the key,
-// which is removed once the two files are written.
-
-// StagedSuffix is added to the key's path for the staged pair.
-const StagedSuffix = ".new"
+// The server certificate and its key are two files written in place, one after
+// the other. So that a cut-off between them does not stop HTTPS, the new key and
+// certificate are first added at the end of the key file, where the first key
+// is the one that counts and whoever may read the key may read them. Then the
+// certificate is written, then the key over the old one, and last the end of the
+// key file is cut off again. At every point either the first key matches the
+// certificate file, or the new pair is whole at the end of the key file.
 
 // LoadServerPair loads the server certificate and key. If they do not load
-// because a save was cut off, it returns the pair that save staged, and
-// recovered is true. Any other problem with the files is an error.
+// because a save was cut off, it returns the pair that save left in the key
+// file, and recovered is true. Any other problem with the files is an error.
 func LoadServerPair(certPath, keyPath string) (pair tls.Certificate, recovered bool, err error) {
 	pair, err = tls.LoadX509KeyPair(certPath, keyPath)
 	if err == nil {
 		return pair, false, nil
 	}
-	staged, stagedErr := readStaged(certPath, keyPath)
-	if stagedErr != nil {
-		return tls.Certificate{}, false, err
-	}
-	pair, stagedErr = tls.X509KeyPair(staged.CertPEM, staged.KeyPEM)
-	if stagedErr != nil {
-		return tls.Certificate{}, false, err
-	}
-	return pair, true, nil
-}
-
-// readStaged returns the staged pair, if the certificate file holds its
-// certificate or the beginning of it, as a cut-off save leaves it. With any
-// other certificate there, what is staged has nothing to do with the files.
-func readStaged(certPath, keyPath string) (*CertBundle, error) {
-	data, err := os.ReadFile(keyPath + StagedSuffix)
-	if err != nil {
-		return nil, err
-	}
-	b := &CertBundle{}
-	for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
-		if block.Type == "CERTIFICATE" {
-			b.CertPEM = append(b.CertPEM, pem.EncodeToMemory(block)...)
-		} else {
-			b.KeyPEM = append(b.KeyPEM, pem.EncodeToMemory(block)...)
+	certNow, certErr := os.ReadFile(certPath)
+	keyNow, keyErr := os.ReadFile(keyPath)
+	if certErr == nil && keyErr == nil {
+		if pair, ok := pairInKeyFile(certNow, keyNow); ok {
+			return pair, true, nil
 		}
 	}
-	now, err := os.ReadFile(certPath)
+	return tls.Certificate{}, false, err
+}
+
+// pairInKeyFile finds a matching certificate and key in the key file, if the
+// certificate file holds that certificate or the beginning of it, as a cut-off
+// save leaves it. With any other certificate there, what is in the key file is
+// not what the owner asked for.
+func pairInKeyFile(certNow, keyNow []byte) (tls.Certificate, bool) {
+	var certs, keys [][]byte
+	for block, rest := pem.Decode(keyNow); block != nil; block, rest = pem.Decode(rest) {
+		p := pem.EncodeToMemory(block)
+		switch {
+		case block.Type == "CERTIFICATE" && bytes.HasPrefix(p, certNow):
+			certs = append(certs, p)
+		case strings.HasSuffix(block.Type, "PRIVATE KEY"):
+			keys = append(keys, p)
+		}
+	}
+	for _, c := range certs {
+		for _, k := range keys {
+			if pair, err := tls.X509KeyPair(c, k); err == nil {
+				return pair, true
+			}
+		}
+	}
+	return tls.Certificate{}, false
+}
+
+// savePair writes the certificate and key. Both files are opened before either
+// is changed, and the key file is locked so that two saves cannot mix.
+func (b *CertBundle) savePair(certPath, keyPath string) error {
+	key, err := openInPlace(keyPath, 0600)
+	if err != nil {
+		return fmt.Errorf("writing key: %w", err)
+	}
+	defer key.Close()
+	if err := fsutil.LockOpen(key); errors.Is(err, fsutil.ErrLocked) {
+		return fmt.Errorf("%s is being written by another --reissue-cert", keyPath)
+	} else if err != nil {
+		log.Printf("WARNING: cannot lock %s (%v): make sure no other --reissue-cert is running", keyPath, err)
+	}
+	cert, err := openInPlace(certPath, 0644)
+	if err != nil {
+		return fmt.Errorf("writing cert: %w", err)
+	}
+	defer cert.Close()
+	size, err := key.Seek(0, io.SeekEnd)
+	if err != nil {
+		return fmt.Errorf("writing key: %w", err)
+	}
+	return b.writePair(cert, key, size)
+}
+
+// openInPlace opens a regular file for writing without changing it.
+func openInPlace(path string, perm os.FileMode) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, perm)
 	if err != nil {
 		return nil, err
 	}
-	if !bytes.HasPrefix(b.CertPEM, now) {
-		return nil, fmt.Errorf("%s is not the staged certificate", certPath)
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, errors.Join(err, fmt.Errorf("%s is not a regular file", path))
 	}
-	return b, nil
+	return f, nil
 }
 
-// stage writes the pair next to the key, readable by the key's owner only.
-func (b *CertBundle) stage(keyPath string) error {
-	staged := keyPath + StagedSuffix
-	if err := fsutil.WriteFileAtomicStrict(staged, append(bytes.Clone(b.CertPEM), b.KeyPEM...), 0600); err != nil {
-		return fmt.Errorf("writing %s: %w", staged, err)
-	}
-	fsutil.CopyOwner(keyPath, staged)
-	return nil
+// pairFile is what writePair needs of a file. Tests cut it off.
+type pairFile interface {
+	io.WriterAt
+	Truncate(size int64) error
+	Sync() error
 }
 
-// unstage removes the staged pair. A failure is only logged: the files are
-// written, and what is left behind is not used while they load.
-func unstage(keyPath string) {
-	if err := os.Remove(keyPath + StagedSuffix); err != nil {
-		log.Printf("WARNING: %v: it holds a copy of the server's private key; remove it", err)
+// writePair does the steps described at the top, each on disk before the next.
+// size is the key file's.
+func (b *CertBundle) writePair(cert, key pairFile, size int64) error {
+	// The new key will be written over the beginning of the file, so it must not
+	// reach what is added now. The line break ends whatever is there.
+	pad := max(int64(len(b.KeyPEM))-size, 0) + 1
+	added := slices.Concat(bytes.Repeat([]byte{'\n'}, int(pad)), b.KeyPEM, b.CertPEM)
+	if _, err := key.WriteAt(added, size); err != nil {
+		// Nothing is changed yet; take back the part that was added.
+		return errors.Join(fmt.Errorf("writing key: %w", err), key.Truncate(size))
 	}
-}
-
-// finishSave writes the files a cut-off save left half done.
-func finishSave(certPath, keyPath string) error {
-	_, recovered, err := LoadServerPair(certPath, keyPath)
-	if err != nil || !recovered {
-		return nil // not there yet, or nothing to finish
+	if err := key.Sync(); err != nil {
+		return errors.Join(fmt.Errorf("writing key: %w", err), key.Truncate(size))
 	}
-	b, err := readStaged(certPath, keyPath)
-	if err != nil {
-		return err
-	}
-	return b.writePair(certPath, keyPath)
-}
-
-// writePair writes the certificate and then the key in place.
-func (b *CertBundle) writePair(certPath, keyPath string) error {
-	if err := writeInPlace(certPath, b.CertPEM, 0644); err != nil {
+	if err := replaceIn(cert, b.CertPEM); err != nil {
 		return fmt.Errorf("writing cert: %w", err)
 	}
-	if err := writeInPlace(keyPath, b.KeyPEM, 0600); err != nil {
+	if _, err := key.WriteAt(b.KeyPEM, 0); err != nil {
 		return fmt.Errorf("writing key: %w", err)
 	}
-	return nil
+	if err := key.Sync(); err != nil {
+		return fmt.Errorf("writing key: %w", err)
+	}
+	if err := key.Truncate(int64(len(b.KeyPEM))); err != nil {
+		return fmt.Errorf("writing key: %w", err)
+	}
+	return key.Sync()
 }
 
-// writeInPlace is os.WriteFile that also waits until the content is on disk.
-func writeInPlace(path string, data []byte, perm os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
-	if err != nil {
+// replaceIn gives f new content, in place, and waits until it is on disk.
+func replaceIn(f pairFile, data []byte) error {
+	if err := f.Truncate(0); err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
+	if _, err := f.WriteAt(data, 0); err != nil {
 		return err
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
+	return f.Sync()
 }

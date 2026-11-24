@@ -59,9 +59,10 @@ now has its own request, and the human sees both.
 The certificate and its key are two files, written one after the other, so that
 who may read them stays as it is. A crash or a full disk in between left a pair
 that did not match, and the server did not start with it. The new pair is now
-first saved in `<key>.new`, readable by the key's owner only, and removed at the
-end. After an interruption the server uses that and logs a warning; running
-`--reissue-cert` again repairs the files.
+first added at the end of the key file, and cut off again once both files are
+written. After an interruption the server uses it and logs a warning; running
+`--reissue-cert` again repairs the files. Two runs at once, or files that cannot
+both be written, are refused before anything is changed.
 
 ### Fixed: a revoked session looked merely invalid after `rotate-master`
 

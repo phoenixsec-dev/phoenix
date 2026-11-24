@@ -16,13 +16,10 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io/fs"
-	"log"
 	"math/big"
 	"net"
 	"os"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/phoenixsec/phoenix/internal/fsutil"
@@ -261,28 +258,12 @@ func randomSerial() (*big.Int, error) {
 
 // Save writes a CertBundle to the given files. The server certificate and key
 // are written in place, so that whoever the owner lets read them (mode, owner,
-// ACL) still can, and nobody else. Two files cannot be written in place in one
-// step, so the pair is staged first (see pair.go): if this is cut off, HTTPS
-// uses the staged one.
+// ACL) still can, and nobody else. Wherever that is cut off, LoadServerPair
+// still finds a pair (see pair.go). An error before the files are opened and
+// locked leaves them as they were.
 func (b *CertBundle) Save(certPath, keyPath, caPath string) error {
-	// Staging replaces what an earlier, cut-off save staged, so its files are
-	// made whole first.
-	if err := finishSave(certPath, keyPath); err != nil {
+	if err := b.savePair(certPath, keyPath); err != nil {
 		return err
-	}
-	staged := true
-	if err := b.stage(keyPath); errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS) {
-		// Only the files themselves may be written. They still can be.
-		log.Printf("WARNING: %v; if this is cut off, HTTPS does not start until it is run again", err)
-		staged = false
-	} else if err != nil {
-		return err
-	}
-	if err := b.writePair(certPath, keyPath); err != nil {
-		return err
-	}
-	if staged {
-		unstage(keyPath)
 	}
 	// The CA certificate cannot be made again and --reissue-cert just read it
 	// from there, so it is only written where it is missing or differs.

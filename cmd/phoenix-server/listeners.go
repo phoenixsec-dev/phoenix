@@ -46,8 +46,8 @@ func loadHTTPSListener(cfg config.HTTPSListenerConfig) (*httpsListener, error) {
 		return nil, fmt.Errorf("https_listener: loading certificate: %w", err)
 	}
 	if recovered {
-		log.Printf("WARNING: https_listener: a --reissue-cert was cut off, so %s and %s do not match; using the new pair it left in %s. Run --reissue-cert again",
-			cfg.Cert, cfg.Key, cfg.Key+ca.StagedSuffix)
+		log.Printf("WARNING: https_listener: a --reissue-cert was cut off, so %s and %s do not match; using the new pair it left in the key file. Run --reissue-cert again",
+			cfg.Cert, cfg.Key)
 	}
 	return &httpsListener{addr: cfg.Listen, cert: cert}, nil
 }

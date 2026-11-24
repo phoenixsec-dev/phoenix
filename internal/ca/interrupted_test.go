@@ -2,136 +2,270 @@ package ca
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/phoenixsec/phoenix/internal/fsutil"
 )
 
-// savedPair makes a CA and an old server pair in a new directory. It returns
-// their paths and a function that issues another bundle.
-func savedPair(t *testing.T) (cert, key, caPath string, issue func() *CertBundle) {
+// pairEnv is a CA and an old server pair in a new directory.
+type pairEnv struct {
+	t             *testing.T
+	authority     *CA
+	cert, key, ca string
+}
+
+func newPairEnv(t *testing.T) *pairEnv {
 	t.Helper()
 	authority, err := GenerateCA("Test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	issue = func() *CertBundle {
-		b, err := authority.IssueServerCert([]string{"localhost"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
 	dir := t.TempDir()
-	cert, key, caPath = filepath.Join(dir, "s.crt"), filepath.Join(dir, "s.key"), filepath.Join(dir, "ca.crt")
-	if err := issue().Save(cert, key, caPath); err != nil {
+	e := &pairEnv{t, authority, filepath.Join(dir, "s.crt"), filepath.Join(dir, "s.key"), filepath.Join(dir, "ca.crt")}
+	e.save(e.issue())
+	return e
+}
+
+func (e *pairEnv) issue() *CertBundle {
+	e.t.Helper()
+	b, err := e.authority.IssueServerCert([]string{"localhost"})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return b
+}
+
+func (e *pairEnv) save(b *CertBundle) {
+	e.t.Helper()
+	if err := b.Save(e.cert, e.key, e.ca); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// put and get are the two files' contents.
+func (e *pairEnv) put(cert, key []byte) {
+	e.t.Helper()
+	if err := errors.Join(os.WriteFile(e.cert, cert, 0600), os.WriteFile(e.key, key, 0600)); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *pairEnv) get() (cert, key []byte) {
+	e.t.Helper()
+	cert, err1 := os.ReadFile(e.cert)
+	key, err2 := os.ReadFile(e.key)
+	if err := errors.Join(err1, err2); err != nil {
+		e.t.Fatal(err)
+	}
+	return cert, key
+}
+
+// cutOff saves b but stops, as a crash would, after budget steps: each byte
+// written and each truncation is one. It reports whether the save got done.
+func (e *pairEnv) cutOff(b *CertBundle, budget int) (done bool) {
+	e.t.Helper()
+	open := func(p string) *os.File {
+		f, err := os.OpenFile(p, os.O_WRONLY, 0)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		return f
+	}
+	cert, key := open(e.cert), open(e.key)
+	defer cert.Close()
+	defer key.Close()
+	fi, err := key.Stat()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return b.writePair(cutFile{cert, &budget}, cutFile{key, &budget}, fi.Size()) == nil
+}
+
+type cutFile struct {
+	f      *os.File
+	budget *int
+}
+
+var errCut = errors.New("cut off")
+
+func (c cutFile) WriteAt(p []byte, off int64) (int, error) {
+	n := min(len(p), *c.budget)
+	*c.budget -= n
+	if _, err := c.f.WriteAt(p[:n], off); err != nil {
+		return 0, err
+	}
+	if n < len(p) {
+		return n, errCut
+	}
+	return n, nil
+}
+
+func (c cutFile) Truncate(size int64) error {
+	if *c.budget == 0 {
+		return errCut
+	}
+	*c.budget--
+	return c.f.Truncate(size)
+}
+
+func (c cutFile) Sync() error { return nil }
+
+// rsaPair is an owner's own pair, whose key is longer than ours.
+func rsaPair(t *testing.T) (cert, key []byte) {
+	t.Helper()
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return cert, key, caPath, issue
-}
-
-// loads fails the test unless the pair loads and recovered is as wanted. It
-// returns the certificate.
-func loads(t *testing.T, cert, key string, recovered bool) tls.Certificate {
-	t.Helper()
-	pair, got, err := LoadServerPair(cert, key)
-	if err != nil || got != recovered {
-		t.Fatalf("LoadServerPair: recovered=%v err=%v, want recovered=%v", got, err, recovered)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "own"}, NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return pair
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)})
 }
 
-// Wherever a save is cut off, the server still has a pair that works, and the
-// next save, also when that one is cut off, leaves one again.
+// Cut off after any byte, the server still finds a pair that works, and a save
+// cut off after another one does too. Saved again, the files hold that pair only.
 func TestSaveCutOffKeepsAPair(t *testing.T) {
-	half := func(b []byte) []byte { return b[:len(b)/2] }
-	for name, tc := range map[string]struct {
-		cert, key func(b *CertBundle) []byte // what was written; nil = not reached
-		recovered bool
-	}{
-		"before the certificate":      {nil, nil, false},
-		"certificate emptied":         {func(*CertBundle) []byte { return nil }, nil, true},
-		"half the certificate":        {func(b *CertBundle) []byte { return half(b.CertPEM) }, nil, true},
-		"between certificate and key": {func(b *CertBundle) []byte { return b.CertPEM }, nil, true},
-		"half the key":                {func(b *CertBundle) []byte { return b.CertPEM }, func(b *CertBundle) []byte { return half(b.KeyPEM) }, true},
-		"before it was cleaned up":    {func(b *CertBundle) []byte { return b.CertPEM }, func(b *CertBundle) []byte { return b.KeyPEM }, false},
+	ownCert, ownKey := rsaPair(t)
+	for name, old := range map[string]func(e *pairEnv) (cert, key []byte){
+		"our own pair":     func(e *pairEnv) (cert, key []byte) { return e.get() },
+		"a longer RSA key": func(*pairEnv) (cert, key []byte) { return ownCert, ownKey },
+		"no line break at the end": func(e *pairEnv) (cert, key []byte) {
+			cert, key = e.get()
+			return cert, bytes.TrimSpace(key)
+		},
+		"key and certificate in the key file": func(*pairEnv) (cert, key []byte) {
+			return ownCert, append(bytes.Clone(ownKey), ownCert...)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cert, key, caPath, issue := savedPair(t)
-			cutOff := func(b *CertBundle) {
+			e := newPairEnv(t)
+			oldCert, oldKey := old(e)
+			first, second := e.issue(), e.issue()
+			check := func(where string, i, j int) {
 				t.Helper()
-				if err := b.stage(key); err != nil {
-					t.Fatal(err)
-				}
-				for path, f := range map[string]func(*CertBundle) []byte{cert: tc.cert, key: tc.key} {
-					if f == nil {
-						continue
-					}
-					if err := os.WriteFile(path, f(b), 0600); err != nil {
-						t.Fatal(err)
-					}
+				if _, _, err := LoadServerPair(e.cert, e.key); err != nil {
+					t.Fatalf("%s, cut off after %d and %d: %v", where, i, j, err)
 				}
 			}
-			cutOff(issue())
-			loads(t, cert, key, tc.recovered)
-
-			// Started again and cut off again, right after staging: the first
-			// staged pair must not be lost with files still half written.
-			again := issue()
-			if err := finishSave(cert, key); err != nil {
-				t.Fatal(err)
+			// Every byte once; a prime step for the other files keeps this quick.
+			step := 17
+			if name == "our own pair" {
+				step = 1
 			}
-			loads(t, cert, key, false)
-			cutOff(again)
-			loads(t, cert, key, tc.recovered)
-
-			last := issue()
-			if err := last.Save(cert, key, caPath); err != nil {
-				t.Fatal(err)
-			}
-			loads(t, cert, key, false)
-			if now, _ := os.ReadFile(cert); !bytes.Equal(now, last.CertPEM) {
-				t.Error("the last certificate was not saved")
-			}
-			if _, err := os.Stat(key + ".new"); !os.IsNotExist(err) {
-				t.Errorf("the staged pair was left behind: %v", err)
+			for i, done := 0, false; !done; i += step {
+				e.put(oldCert, oldKey)
+				done = e.cutOff(first, i)
+				check("one save", i, 0)
+				if i%119 != 0 && !done {
+					continue
+				}
+				cert, key := e.get()
+				for j, done := 0, false; !done; j += 43 {
+					e.put(cert, key)
+					done = e.cutOff(second, j)
+					check("two saves", i, j)
+				}
+				e.put(cert, key)
+				e.save(second)
+				cert, key = e.get()
+				if !bytes.Equal(cert, second.CertPEM) || !bytes.Equal(key, second.KeyPEM) {
+					t.Fatalf("saved again after a cut-off at %d: the files do not hold exactly the new pair", i)
+				}
+				if _, recovered, err := LoadServerPair(e.cert, e.key); err != nil || recovered {
+					t.Fatalf("saved again after a cut-off at %d: recovered=%v %v", i, recovered, err)
+				}
 			}
 		})
 	}
 }
 
-// A pair that is wrong for another reason is an error, whatever is staged: the
-// staged one is not what the owner put there.
-func TestStagedPairIsNotUsedForOtherCertificates(t *testing.T) {
-	cert, key, _, issue := savedPair(t)
-	if err := issue().stage(key); err != nil {
+// A pair that is wrong for another reason is an error, whatever a save left: it
+// is not what the owner put there.
+func TestLeftPairIsNotUsedForOtherCertificates(t *testing.T) {
+	e := newPairEnv(t)
+	b := e.issue()
+	cert, key := e.get()
+	left := append(bytes.Clone(key), append(bytes.Clone(b.KeyPEM), b.CertPEM...)...)
+	e.put(cert, left)
+	if pair, recovered, err := LoadServerPair(e.cert, e.key); err != nil || recovered || !sameCert(pair, cert) {
+		t.Errorf("the pair still in use: recovered=%v %v", recovered, err)
+	}
+	e.put(e.issue().CertPEM, left)
+	if _, recovered, err := LoadServerPair(e.cert, e.key); err == nil || recovered {
+		t.Errorf("another certificate: recovered=%v err=%v, want an error", recovered, err)
+	}
+	if err := os.Remove(e.cert); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cert, issue().CertPEM, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, recovered, err := LoadServerPair(cert, key); err == nil || recovered {
-		t.Errorf("recovered=%v err=%v, want an error", recovered, err)
-	}
-	if err := os.Remove(cert); err != nil {
-		t.Fatal(err)
-	}
-	if _, recovered, err := LoadServerPair(cert, key); err == nil || recovered {
-		t.Errorf("missing certificate: recovered=%v err=%v, want an error", recovered, err)
+	if _, recovered, err := LoadServerPair(e.cert, e.key); err == nil || recovered {
+		t.Errorf("no certificate: recovered=%v err=%v, want an error", recovered, err)
 	}
 }
 
-// The staged pair holds the private key: the owner's eyes only.
-func TestStagedPairIsPrivate(t *testing.T) {
-	_, key, _, issue := savedPair(t)
-	if err := os.Chmod(key, 0644); err != nil {
+func sameCert(pair tls.Certificate, certPEM []byte) bool {
+	block, _ := pem.Decode(certPEM)
+	return bytes.Equal(pair.Certificate[0], block.Bytes)
+}
+
+// A save that cannot write both files, or that another one is in the middle of,
+// changes neither, and no save leaves a file of its own.
+func TestRefusedSaveChangesNothing(t *testing.T) {
+	e := newPairEnv(t)
+	cert, key := e.get()
+	unchanged := func(what string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Errorf("%s: no error", what)
+		}
+		if c, k := e.get(); !bytes.Equal(c, cert) || !bytes.Equal(k, key) {
+			t.Errorf("%s: a file was changed", what)
+		}
+	}
+	f, err := os.Open(e.key)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := issue().stage(key); err != nil {
+	if err := fsutil.LockOpen(f); err != nil {
+		t.Skip(err)
+	}
+	unchanged("locked", e.issue().Save(e.cert, e.key, e.ca))
+	f.Close()
+	unchanged("a directory", e.issue().Save(filepath.Dir(e.cert), e.key, e.ca))
+	for _, p := range []string{e.cert, e.key} {
+		if os.Geteuid() == 0 {
+			break
+		}
+		if err := os.Chmod(p, 0400); err != nil {
+			t.Fatal(err)
+		}
+		unchanged("read-only "+filepath.Base(p), e.issue().Save(e.cert, e.key, e.ca))
+		if err := os.Chmod(p, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A directory that takes no new file is no obstacle.
+	dir := filepath.Dir(e.key)
+	if err := os.Chmod(dir, 0500); err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Stat(key + ".new"); err != nil || fi.Mode().Perm() != 0600 {
-		t.Errorf("mode: %v %v, want 0600", fi.Mode(), err)
+	defer os.Chmod(dir, 0700)
+	e.save(e.issue())
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 3 {
+		t.Errorf("%d files, want the certificate, the key and the CA certificate (%v)", len(files), err)
 	}
 }

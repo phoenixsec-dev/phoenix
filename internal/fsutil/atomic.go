@@ -165,12 +165,3 @@ func SyncDir(dir string) error {
 	defer d.Close()
 	return d.Sync()
 }
-
-// CopyOwner gives path the owner of the file like, so that a command run as root
-// does not leave a file the server cannot read. Best effort: only root may give
-// files away. Permissions are not changed.
-func CopyOwner(like, path string) {
-	if uid, gid, ok := owner(RealPath(like)); ok {
-		_ = os.Lchown(path, uid, gid)
-	}
-}

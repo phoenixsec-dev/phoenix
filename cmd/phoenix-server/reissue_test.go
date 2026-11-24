@@ -17,7 +17,6 @@ func TestReissueCertRefusesSharedPaths(t *testing.T) {
 		"cert is the CA key":        func(c *config.Config) { c.HTTPSListener.Cert = c.HTTPSListener.CAKey },
 		"cert and key are one file": func(c *config.Config) { c.HTTPSListener.Key = c.HTTPSListener.Cert },
 		"cert is the store":         func(c *config.Config) { c.HTTPSListener.Cert = c.Store.Path },
-		"cert is the staged pair":   func(c *config.Config) { c.HTTPSListener.Cert = c.HTTPSListener.Key + ".new" },
 		"cert is the CA cert":       func(c *config.Config) { c.HTTPSListener.Cert = c.HTTPSListener.CACert },
 	} {
 		t.Run(name, func(t *testing.T) {
