@@ -9,7 +9,11 @@ TMPDIR=/tmp
 init_scenario 27
 # Every log is kept, the ones a restart begins anew too. A harmless mark proves
 # that the search at the end reads all of them.
-keep_log() { echo "kept-log-$1" >>"$RUN_DIR/server.log"; cat "$RUN_DIR/server.log" >>"$RUN_DIR/server-all.log"; }
+keep_log() {
+  [[ -s "$RUN_DIR/server.log" ]] || die "the server's log is missing"
+  { cat "$RUN_DIR/server.log"; echo "kept-log-$1"; } >>"$RUN_DIR/server-all.log"
+  rm "$RUN_DIR/server.log"
+}
 enable_https
 cat >"$RUN_DIR/policy.json" <<'JSON'
 {"attestation":{"sealed/*":{"require_sealed":true}}}
@@ -177,9 +181,11 @@ resolves svc svc/app || die "socket read with a token again"
 # Back on its token as the guide says: the same consumer, its settings changed.
 consumer() { env "$@" PHOENIX_SOCKET="$(socket_path svc)" "$PHOENIX" exec --env X=phoenix://svc/app -- env WANT="$DUMMY" sh -c 'test "$X" = "$WANT"' 2>"$RUN_DIR/err"; }
 consumer -u PHOENIX_SERVER PHOENIX_AUTH=socket || die "the consumer on its socket"
-phoenix_admin machine disallow box --socket svc >/dev/null
-if consumer -u PHOENIX_SERVER PHOENIX_AUTH=socket; then die "the consumer still reads over its socket"; fi
 consumer PHOENIX_TOKEN=synthetic-27-svc2 || die "the consumer back on its token"
+assert_contains "$(phoenix_admin audit -n 1 -a svc)" "attested=no" "the consumer's read with its token"
+phoenix_admin machine disallow box --socket svc >/dev/null
+consumer PHOENIX_TOKEN=synthetic-27-svc2 || die "the consumer on its token after the disallow"
+if consumer -u PHOENIX_SERVER PHOENIX_AUTH=socket; then die "the disallowed socket still reads"; fi
 phoenix_admin machine allow box --socket svc --as svc >/dev/null
 ok "a consumer moved off its token and back"
 
@@ -257,9 +263,10 @@ ok "a swapped identity and a removed machine are refused"
 
 # --- Nothing secret in any log (A-CR-5) ---
 key="$(jq -r .key "$RUN_DIR/local/machine.json")"; oldkey="$(jq -r .key "$RUN_DIR/old-machine.json")"
-keep_log 3
+stop_keeper; stop_server; keep_log 3 # whatever they say at the end counts too
 cat "$RUN_DIR/enroll.log" >>"$RUN_DIR/enroll-all.log"
 logs=("$RUN_DIR"/{keeper,server-all,audit,enroll-all}.log)
+for log in "${logs[@]}"; do [[ -s "$log" ]] || die "$(basename "$log") is missing"; done
 # in_logs TEXT: 0 found, 1 not there; a log that cannot be read ends the run.
 in_logs() { local rc=0; grep -qF -- "$1" "${logs[@]}" || rc=$?; [[ $rc -le 1 ]] || die "a log cannot be read"; return "$rc"; }
 for mark in kept-log-1 kept-log-2 kept-log-3; do in_logs "$mark" || die "a log is missing from the search"; done

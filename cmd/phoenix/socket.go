@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -282,14 +283,16 @@ func whoamiOverSocket() error {
 	if _, err := apiJSON("GET", "/v1/whoami", nil, &w); err != nil {
 		return err
 	}
-	if w.Agent == "" || w.Machine == "" || w.Socket == "" {
+	clean := func(s string) string { return strings.TrimSpace(cleanServerText(s)) }
+	agent, machine, socket := clean(w.Agent), clean(w.Machine), clean(w.Socket)
+	if agent == "" || machine == "" || socket == "" {
 		return errors.New("the answer does not say who this is; is that a socket of the local Phoenix service?")
 	}
-	identity := cleanServerText(w.Agent)
+	identity := agent
 	if w.Authority != "" {
 		identity += "   (authority " + cleanServerText(w.Authority) + ")"
 	}
-	fmt.Printf("auth:      local service\nmachine:   %s\nsocket:    %s\nidentity:  %s\n", cleanServerText(w.Machine), cleanServerText(w.Socket), identity)
+	fmt.Printf("auth:      local service\nmachine:   %s\nsocket:    %s\nidentity:  %s\n", machine, socket, identity)
 	for _, r := range w.ACL {
 		fmt.Printf("access:    %s  %s\n", cleanPath(r.Path), cleanList(r.Actions, ","))
 	}

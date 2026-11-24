@@ -13,7 +13,7 @@ require_cmd runuser
 require_cmd nsenter
 SETTINGS=/etc/phoenix-local STATE=/var/lib/phoenix-local
 for path in "$SETTINGS" "$STATE" /etc/systemd/system/phoenix-local.service /usr/local/bin/phoenix-local /usr/local/bin/phoenix; do
-  [[ ! -e "$path" ]] || die "$path is already here; this scenario needs a machine without Phoenix"
+  [[ ! -e "$path" && ! -L "$path" ]] || die "$path is already here; this scenario needs a machine without Phoenix"
 done
 LOGIN_A=phx-e2e-a LOGIN_B=phx-e2e-b CONTAINER="phoenix-e2e-26-$$"
 UNITS=(phx-e2e-once phx-e2e-hold1 phx-e2e-hold2)
@@ -21,7 +21,7 @@ for login in "$LOGIN_A" "$LOGIN_B" phoenix-local; do
   ! getent passwd "$login" >/dev/null || die "there is already a login $login"
   ! getent group "$login" >/dev/null || die "there is already a group $login"
 done
-for u in "${UNITS[@]}"; do
+for u in "${UNITS[@]}" phoenix-local; do
   ! systemctl cat "$u.service" >/dev/null 2>&1 || die "there is already a unit $u"
 done
 IMAGE="${PHOENIX_E2E_IMAGE:-alpine:3.21}"

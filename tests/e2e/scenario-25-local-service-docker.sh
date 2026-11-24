@@ -85,6 +85,23 @@ wait_socket app
 assert_contains "$(docker exec "$LABEL-long" phoenix whoami)" "identity:  other" "the name's new identity"
 ok "the folder is the grant"
 
+# --- Back to a token, as the guide says: without the folder (T-E-7) ---
+phoenix_admin machine allow box --socket back --as app >/dev/null
+wait_socket back
+start back back
+inside back || die "before going back"
+printf '%s' synthetic-25-app | phoenix_admin agent set-token app --token-stdin >/dev/null
+docker rm -f "$LABEL-back" >/dev/null # recreated: a restart would keep the old settings and the folder
+docker run -d --rm --network host --label "$LABEL" --name "$LABEL-back" "${BIN[@]}" -e PHOENIX_TOKEN=synthetic-25-app -e PHOENIX_SERVER="$PHOENIX_SERVER" "$IMAGE" sleep 600 >/dev/null
+inside back || die "on its token"
+assert_contains "$(phoenix_admin audit -n 1 -a app)" "attested=no" "its read with the token"
+phoenix_admin machine disallow box --socket back >/dev/null
+phoenix_admin machine allow box --socket back --as other >/dev/null
+wait_socket back
+inside back || die "on its token after the name was used again"
+if docker exec "$LABEL-back" ls /run/phoenix >/dev/null 2>&1; then die "the folder is still there"; fi
+ok "a container went back to its token and has no socket left"
+
 # --- A folder that is not there yet (T-E-11, T-E-13) ---
 if docker compose version >/dev/null 2>&1; then COMPOSE=(docker compose); elif command -v docker-compose >/dev/null; then COMPOSE=(docker-compose); else COMPOSE=(); fi
 if [[ ${#COMPOSE[@]} -gt 0 ]]; then

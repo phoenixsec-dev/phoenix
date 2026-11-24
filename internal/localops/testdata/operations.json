@@ -45,7 +45,7 @@
       {"command": "describe", "call": "PATCH /v1/metadata/<path>", "at": "describe.go:124", "note": "added after the pre-check"},
       {"command": "info", "call": "GET /v1/metadata/<path>", "at": "list.go:132"},
       {"command": "export", "call": "GET /v1/secrets/<prefix> then GET each", "at": "main.go:823, 840"},
-      {"command": "import", "call": "PUT /v1/secrets/<path> (and GET for 1Password)", "at": "main.go:972, import_1password.go:81, 97"},
+      {"command": "import", "call": "PUT /v1/secrets/<path> (and POST, create-only, since c57a945, for 1Password --skip-existing)", "at": "main.go:972, import_1password.go:81, 97"},
       {"command": "audit", "call": "GET /v1/audit", "at": "main.go:1024"},
       {"command": "agent create|list|delete|set|show|remove-token|set-token", "call": "/v1/agents..., /v1/agent-tokens/remove, /v1/agent-tokens/set", "at": "main.go:1139, 1162, 1193; slice 1's agent set/show; this slice's remove-token and set-token"},
       {"command": "rotate-master", "call": "POST /v1/rotate-master", "at": "main.go:1672"},
@@ -61,7 +61,7 @@
     ],
     "never_sent_by_the_client_in_socket_mode": ["POST /v1/session/mint (main.go:2180)", "POST /v1/session/renew (main.go:2289)"],
     "server_routes_refused_for_a_machine_key_at_6ab429a_plus_slice_1": [
-      "GET|PUT|DELETE /v1/secrets/", "GET /v1/metadata/", "GET /v1/policy/check",
+      "GET|PUT|POST|DELETE /v1/secrets/", "GET /v1/metadata/", "GET /v1/policy/check",
       "POST /v1/session/mint", "POST /v1/session/renew", "GET /v1/sessions", "/v1/sessions/",
       "POST /v1/agents", "GET /v1/agents", "DELETE /v1/agents/", "GET /v1/agents/", "PATCH /v1/agents/{name}/identity", "POST /v1/agent-tokens/remove", "POST /v1/agent-tokens/set",
       "POST /v1/keypair", "POST /v1/rotate-master", "GET /v1/audit", "GET /v1/status",

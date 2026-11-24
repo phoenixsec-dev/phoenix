@@ -11,6 +11,8 @@ GO_BIN="${GO_BIN:-$(command -v go 2>/dev/null || true)}"
 PHOENIX="$BIN_DIR/phoenix"
 PHOENIX_SERVER_BIN="$BIN_DIR/phoenix-server"
 PHOENIX_LOCAL="$BIN_DIR/phoenix-local"
+# Never a process of whoever started this.
+SERVER_PID="" KEEPER_PID="" ENROL_PID="" NEED_LOCAL="" CHILDREN=() ENROL_CODES=()
 
 # Scenarios opt into auth inputs explicitly. Never inherit a developer's live
 # Phoenix role, token, certificate, seal key, or policy configuration.
@@ -59,14 +61,15 @@ build_current() {
   if [[ -z "${E2E_BIN_DIR:-}" || ! -x "$PHOENIX" || ! -x "$PHOENIX_SERVER_BIN" || "${E2E_REBUILD:-0}" == 1 ]]; then
     log "Building current Phoenix binaries into $BIN_DIR"
     (cd "$REPO_ROOT" && "$GO_BIN" build -o "$BIN_DIR/" ./cmd/...)
+  elif [[ -n "$NEED_LOCAL" && ! -x "$PHOENIX_LOCAL" ]]; then
+    (cd "$REPO_ROOT" && "$GO_BIN" build -o "$PHOENIX_LOCAL" ./cmd/phoenix-local)
   fi
 }
 
 # require_local: for scenarios of the per-machine service, before init_scenario.
 require_local() {
   [[ "$(uname -s)" == Linux ]] || skip "phoenix-local runs on Linux only"
-  build_current
-  [[ -x "$PHOENIX_LOCAL" ]] || (cd "$REPO_ROOT" && "$GO_BIN" build -o "$PHOENIX_LOCAL" ./cmd/phoenix-local)
+  NEED_LOCAL=1
 }
 
 free_port() {
@@ -86,7 +89,7 @@ init_scenario() {
   [[ -n "$port" ]] || port="$(free_port)"
   build_current
   RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/phoenix-e2e-s${id}.XXXXXX")"
-  SERVER_PID="" KEEPER_PID="" CHILDREN=()
+  SERVER_PID=""
   "$PHOENIX_SERVER_BIN" --init "$RUN_DIR" >"$RUN_DIR/init.out" </dev/null
   ADMIN_TOKEN="$(token_from_init "$RUN_DIR/init.out")"
   [[ -n "$ADMIN_TOKEN" ]] || die "could not parse generated admin token"
@@ -203,7 +206,6 @@ enrol_machine() {
   CHILDREN=()
   reload_keeper
 }
-ENROL_CODES=()
 socket_path() { printf '%s' "$RUN_DIR/local/state/endpoints/$1/phoenix.sock"; }
 # sock_phoenix SOCKET ARGS: phoenix with that socket and nothing else.
 sock_phoenix() {
@@ -214,10 +216,10 @@ sock_phoenix() {
 # wait_socket SOCKET: until the service itself answers on it, whatever it says.
 wait_socket() {
   reload_keeper
-  local i rc
-  for i in $(seq 1 50); do
-    rc=0; PHOENIX_SOCKET_WAIT=0 sock_phoenix "$1" whoami >/dev/null 2>&1 || rc=$?
-    [[ $rc == 69 ]] || return 0
+  local end=$((SECONDS + 10))
+  while (( SECONDS < end )); do
+    # A whole HTTP answer, whatever it says; curl fails for anything less.
+    if curl -sS --max-time 2 -o /dev/null --unix-socket "$(socket_path "$1")" http://phoenix-local/v1/whoami 2>/dev/null; then return 0; fi
     sleep 0.2
   done
   tail -5 "$RUN_DIR/keeper.log" >&2

@@ -169,11 +169,13 @@ To go back, in this order:
 
 1. `phoenix agent set-token <its identity>` gives the identity a new token. The
    service does not have it yet, and its socket still works.
-2. In the service's settings take `PHOENIX_AUTH=socket` out and put back
-   `PHOENIX_TOKEN` (the new one), `PHOENIX_SERVER` and, where it was set,
-   `PHOENIX_CA_CERT`.
-3. Restart the service, and check in `phoenix audit` that it reads with
-   `attested=no`: that is the token.
+2. In the service's settings take out `PHOENIX_AUTH=socket` **and the socket's
+   mount** (`volumes:` entry or `BindReadOnlyPaths=`), and put back `PHOENIX_TOKEN`
+   (the new one), `PHOENIX_SERVER` and, where it was set, `PHOENIX_CA_CERT`. A mount
+   that stays would open for whatever the name is used for next.
+3. Start it anew: `docker compose up -d` makes a new container (`restart` keeps the
+   old settings and mount), or `systemctl daemon-reload` and restart the unit.
+   Check in `phoenix audit` that it reads with `attested=no`: that is the token.
 4. `phoenix machine disallow nas --socket app`.
 
 ## The client's settings
