@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Machines and identities without a token (server side)
+
+The server's half of a small per-machine service that will hand secrets to
+containers and services without a token or a `.env` file. The service itself
+follows.
+
+- **Machines.** `phoenix machine add`, `confirm`, `list`, `allow`, `disallow`,
+  `addresses`, `remove`. A machine enrols with a one-time code and counts only
+  once an admin confirmed what its own screen shows. Its key works over HTTPS
+  only, from its own address, and only to resolve references and ask who it is:
+  no session, no write, no list, no grant. Needs `admin` on `machines` and on
+  `agents`.
+- **Audit lines of such reads** have the machine as `host`, the socket in the
+  metadata and `attested: true`. Refused machine keys are `machine.auth` lines.
+- **An identity can exist without a token:** `phoenix agent create --no-token`.
+  `phoenix agent remove-token` takes one away (its sessions, approvals and SSH
+  logins end, requests still running with it are refused; its access list and
+  anything answered with Always stay), `phoenix agent set-token` gives one.
+  `GET /v1/agents` gains `has_token`, `phoenix agent list` shows `(no token)`.
+
+**Upgrading:** nothing to change and nothing to switch on. `machines.json`
+appears next to the ACL file when the first machine is added (`machines.path`
+moves it). **Going back:** an older server ignores it and refuses machine keys;
+it never logs anyone in as an identity without a token.
+
 ### Security: a request already running could use a replacement token's permissions
 
 A request logs in with its bearer token, then looks up permissions by agent
@@ -201,10 +226,9 @@ and they decide nothing about access.
   caller. A line about a refused credential, the dashboard or Phoenix itself
   has an empty `who` and `authority`. Grant events keep the actor's labels in
   `grants.json` until their line is written, so a delayed line stays right.
-- `attested` is `false` on every line for now: a token doesn't prove who holds
+- `attested` is `false` on every line about a token: it doesn't prove who holds
   it. The dashboard calls such a `who` "declared". `host` is recorded only when
-  Phoenix has established it, so it is empty until the per-machine service
-  exists.
+  Phoenix has established it, so only for reads through a machine's socket.
 - The dashboard Audit page has the four columns and filters by who, host and
   authority. `phoenix audit` takes `--who`, `--host` and `--authority`, and adds
   the fields at the end of a line. Searching for an identity by name also finds

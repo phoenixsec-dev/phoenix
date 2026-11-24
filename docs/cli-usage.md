@@ -273,7 +273,44 @@ phoenix agent list
 
 # Delete an agent (admin only)
 phoenix agent delete deployer
+
+# An identity that no token logs in as, for a machine's socket (admin only)
+phoenix agent create app --no-token --acl "services/app/*:read_value"
+
+# Take an agent's token away. Nothing else about it changes.
+phoenix agent remove-token app
+
+# Give it a token (back). Asks for it, or reads it from stdin.
+phoenix agent set-token app
+phoenix agent set-token app --token-stdin < token-file
 ```
+
+`agent remove-token` ends the agent's sessions and approvals, any SSH login
+under them, and any request still running with the token. It does **not** take
+the agent's access away: the access list stays, with what a human answered with
+**Always**, and a socket mapped to the agent can still use all of it. The
+command lists the Always paths. `agent list` shows `(no token)`.
+
+## Machines
+
+A machine that runs Phoenix's local service has a key of its own, and each of
+its sockets is one identity. Every command here needs `admin` on `machines`
+**and** on `agents`: it is the same power as issuing tokens.
+
+```bash
+phoenix machine add nas              # prints a code for phoenix-local enroll; once, for 10 minutes
+phoenix machine confirm nas e7c1-90ab-4f2a-91c3-07be   # what the machine's own screen shows
+phoenix machine allow nas --socket app --as app        # the socket "app" on nas is the identity "app"
+phoenix machine list
+phoenix machine disallow nas --socket app              # off at the next request
+phoenix machine add nas --again      # a new key; the old one works until the confirm
+phoenix machine addresses nas 192.0.2.7                # where its key may be used from (any = anywhere)
+phoenix machine remove nas           # refused from the next request on
+```
+
+A key works only from the address the machine enrolled from, unless you set
+others. `confirm` stops when a replacement came from a new address; add
+`--new-address` if that is right.
 
 ACL paths are glob patterns: `ns/*` matches one level, `ns/**` matches
 recursively. `agent create` takes the `agent set` options too. What they mean:

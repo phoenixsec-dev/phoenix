@@ -39,6 +39,7 @@ phoenix-server --check-config --config /data/config.json
 | `session.roles` | Named role definitions (see below) | — |
 | `access_requests.*` | Request-use grants: agents ask a human for temporary use of exact secrets (see below) | block missing = off |
 | `ssh_ca.*` | Short-lived SSH login certificates, approved through grants. See [SSH certificates](ssh-certificates.md) | block missing = off |
+| `machines.path` | Records of machines that run the local service: hashes of their keys and what their sockets are. Made when the first machine is added | `machines.json` next to the ACL file |
 | `onepassword.vault` | 1Password vault name | — |
 | `onepassword.service_account_token_env` | Token env var name | `OP_SERVICE_ACCOUNT_TOKEN` |
 | `onepassword.cache_ttl` | Runtime read/list cache duration | `60s` |
@@ -172,10 +173,10 @@ the server logs a loud startup warning if you do.
 
 ## One server per set of files
 
-`phoenix-server` keeps its store, ACL, grants and sessions in memory and
+`phoenix-server` keeps its store, ACL, grants, sessions and machines in memory and
 rewrites each file whole, so two servers on the same files would undo each
 other's writes. At start it locks every file it rewrites (store, ACL, grants
-file, sessions file, audit log) through an empty `<file>.lock` next to it, and
+file, sessions file, machines file, audit log) through an empty `<file>.lock` next to it, and
 refuses to start while another server holds one. Two servers may share an audit
 log if both have a negative `rotate_mb`, and a master key if their stores are
 separate. A shared key cannot be rotated (409) while both run: give the other
