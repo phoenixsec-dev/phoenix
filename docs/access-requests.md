@@ -156,7 +156,7 @@ to set that up:
 
 | The agent runs | Private half |
 |---|---|
-| CLI (`phoenix request`, `phoenix exec`) | `~/.config/phoenix/keys/<agent>.seal.key`, mode `0600`, in a folder made `0700` |
+| CLI (`phoenix request`, `phoenix exec`) | `~/.config/phoenix/keys/<agent>-seal.key`, mode `0600`, in a folder made `0700` |
 | MCP server (`phoenix mcp-server`) | The same file, for the account the MCP server runs as. It asks; `phoenix exec` under the same account and token uses the answer. The MCP tools themselves do not use it |
 | A host whose home folder is read-only or not kept (plugin hosts, services, containers) | `PHOENIX_KEY_DIR=<folder>` moves it. Set it for the part that asks and for `phoenix exec`, to a folder that survives restarts and that only this agent can write. A folder others can write to is refused |
 | `PHOENIX_SEAL_KEY` is set | That file. Nothing is made; its public half is what a request brings |
@@ -166,8 +166,9 @@ server then refuses it with `SEAL_KEY_NOT_REGISTERED` when it needs one.
 
 The file is never replaced. Its name is the agent's when that is a plain lower-case
 name; any other is hashed, so that agents sharing an account keep separate keys
-also where file names ignore case. Go by the path that `phoenix request` and
-`phoenix keypair generate` print. Two machines that share one token must use the same
+also where file names ignore case. Go by the path that `phoenix request` prints.
+It is never a file `phoenix keypair generate` wrote (`<name>.seal.key`): point
+`PHOENIX_SEAL_KEY` at that one. Two machines that share one token must use the same
 file: copy it, or give each its own identity. The file and folder must belong to
 the account (or root).
 
@@ -182,11 +183,11 @@ out, the command fails; it does not fall back to reading plain.
 - **A request never replaces a key.** When the agent has another one, the request
   is refused with `SEAL_KEY_EXISTS`. Replacing is an admin act:
   `phoenix keypair generate <agent> --force`. That is also the way out when the
-  private half is lost.
+  private half is lost: set `PHOENIX_SEAL_KEY` to the file it writes.
 - **One new key at a time.** While a request waits, the same token asking with a
   different key is refused (`SEAL_KEY_CONFLICT`) and noted on the card (if the
-  grants file cannot be saved right then: later, or not at all after a restart;
-  the refusal says the human may not see it), with the
+  grants file cannot be saved right then, the refusal says the human may not see
+  it; it is tried again while that request waits, until a restart), with the
   address it came from. Two copies of the agent, or somebody else with its token.
 - **The answer says what it saw.** An API approver sends back `seal_public_key`
   and, when another key was refused, `other_key_seen`; `phoenix approve` shows

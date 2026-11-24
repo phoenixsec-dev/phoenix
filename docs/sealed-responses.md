@@ -50,7 +50,7 @@ The server never sees or returns the private key.
 
 This writes one file:
 - `myagent.seal.key` (private key, base64-encoded 32 bytes, mode `0600`),
-  by default under `~/.config/phoenix/keys/` (or `PHOENIX_KEY_DIR`)
+  by default under `~/.config/phoenix/keys/`
 
 The public key is printed to stdout for reference. It is not written to a
 file.
