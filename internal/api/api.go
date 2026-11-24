@@ -29,6 +29,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/policy"
 	"github.com/phoenixsec/phoenix/internal/ref"
 	"github.com/phoenixsec/phoenix/internal/session"
+	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/store"
 )
 
@@ -172,6 +173,9 @@ type Server struct {
 	// notifyTimeout limits one access-request notification (notify.go).
 	notifyTimeout time.Duration
 	reveals       revealPings // notify_reveal.go
+
+	switches    *settings.Store      // settings.go; nil = nothing switched off
+	featureList func() settings.List // nil = not in /v1/status
 }
 
 // NewServer creates a new API server with all dependencies.
@@ -1832,6 +1836,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if ar := s.accessStatus(); ar != nil {
 		status["access_requests"] = ar
 		status["audit"] = s.grantAuditStatus()
+	}
+
+	if s.featureList != nil {
+		status["settings"] = s.featureList()
 	}
 
 	// Recent audit

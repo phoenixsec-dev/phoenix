@@ -14,6 +14,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/grant"
 	"github.com/phoenixsec/phoenix/internal/ref"
+	"github.com/phoenixsec/phoenix/internal/settings"
 )
 
 // Notify hook for access requests (plan section 12, "Notification leaks"
@@ -49,7 +50,7 @@ func notifyClient(timeout time.Duration) *http.Client {
 // notifyAccessRequest starts the notification for a new request in the
 // background. cfg is the settings snapshot the request was created under.
 func (s *Server) notifyAccessRequest(cfg config.AccessRequestsSettings, rq grant.Request) {
-	if cfg.NotifyURL == "" {
+	if cfg.NotifyURL == "" || s.switches.Off(settings.RequestAlerts) {
 		return
 	}
 	go func() {

@@ -18,6 +18,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/grant"
 	"github.com/phoenixsec/phoenix/internal/session"
+	"github.com/phoenixsec/phoenix/internal/settings"
 )
 
 // Request-use grants: the API on top of internal/grant (plan sections 7, 8).
@@ -43,12 +44,16 @@ func (s *Server) SetAccessRequests(cfg config.AccessRequestsSettings) {
 	s.accessCfg.Store(&c)
 }
 
-// accessSettings returns the current settings (Enabled=false when unset).
+// accessSettings returns the current settings (Enabled=false when unset, or
+// while access requests are switched off on the Settings page).
 func (s *Server) accessSettings() config.AccessRequestsSettings {
-	if c := s.accessCfg.Load(); c != nil {
-		return *c
+	c := s.accessCfg.Load()
+	if c == nil {
+		return config.AccessRequestsSettings{}
 	}
-	return config.AccessRequestsSettings{}
+	set := *c
+	set.Enabled = set.Enabled && !s.switches.Off(settings.Requests)
+	return set
 }
 
 // grantsOn reports whether grant-backed authorization is switched on.
@@ -205,9 +210,19 @@ func grantAuditMetadata(r *http.Request, g *grant.Grant) map[string]string {
 // one use of each grant that has a use limit, all or none of them when
 // allOrNone is set. The result has one entry per path, "" meaning deliver;
 // anything else is the denial reason. A nil grant (the ACL allows the path)
-// needs nothing.
+// needs nothing. A request already under way when access requests were switched
+// off ends here too.
 func (s *Server) useGrants(info *authInfo, ip, action string, paths []string, gs []*grant.Grant, allOrNone bool) []string {
 	reasons := make([]string, len(paths))
+	defer s.switches.Hold()()
+	if !s.grantsOn() {
+		for i, g := range gs {
+			if g != nil {
+				reasons[i] = reasonRequestsOff
+			}
+		}
+		return reasons
+	}
 	var items []grant.SpendItem
 	var at []int
 	for i, g := range gs {
@@ -230,6 +245,10 @@ func (s *Server) useGrants(info *authInfo, ip, action string, paths []string, gs
 // reasonUseNotSaved is useGrants' reason when the store could not record the
 // use, so nothing was delivered.
 const reasonUseNotSaved = "grant_use_not_saved"
+
+// reasonRequestsOff is useGrants' reason when access requests were switched off
+// after the grant was matched.
+const reasonRequestsOff = "requests_off"
 
 // spend calls the store only when there is something to spend, so a
 // server without a grant store never needs one.
@@ -719,12 +738,16 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	c := s.grantCaller(info, ip)
-	rq, created, err := s.grants.Create(grant.CreateInput{
+	rq, created, on, err := s.createRequest(grant.CreateInput{
 		Labels: grantLabels(info.Caller),
 		Agent:  info.Agent, Paths: paths, Action: body.Action, Reason: body.Reason, TTL: ttl,
 		SourceIP: ip, AuthMethod: c.AuthMethod, CredentialFP: c.CredentialFP, IssueFP: c.IssueFP,
 		Current: func() bool { return s.sessionCredentialCurrent(info.Agent, info.SessionFP) },
 	})
+	if !on { // switched off while the body was on its way
+		writeAccessError(w, CodeRequestsDisabled, "access requests are turned off on this server", http.StatusNotImplemented)
+		return
+	}
 	if err != nil {
 		s.auditRequestRejected(r, info, "access_request.create", paths, ip, string(grant.CodeOf(err)))
 		writeGrantError(w, err)
@@ -737,6 +760,16 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 		s.notifyAccessRequest(cfg, rq)
 	}
 	jsonStatus(w, status, s.requestView(rq, false))
+}
+
+// createRequest files a request, unless access requests are off now (on=false).
+func (s *Server) createRequest(in grant.CreateInput) (rq grant.Request, created, on bool, err error) {
+	defer s.switches.Hold()()
+	if !s.grantsOn() {
+		return rq, false, false, nil
+	}
+	rq, created, err = s.grants.Create(in)
+	return rq, created, true, err
 }
 
 // hasSealKey reports whether the agent has a registered seal key.
@@ -959,6 +992,9 @@ func (e *ApprovalError) ErrorCode() string { return e.Code }
 // It does NOT decide who may approve: the API checks the approvers list
 // first, the dashboard checks its login.
 func (s *Server) approveRequest(id, approver, ip string, labels grant.Labels, how grant.Approval, onReject func(paths []string, code string)) (grant.Request, grant.Grant, error) {
+	// Nobody can switch access requests or Always off between this check and the
+	// answer being saved.
+	defer s.switches.Hold()()
 	cfg := s.accessSettings()
 	if s.grants == nil || !cfg.Enabled {
 		return grant.Request{}, grant.Grant{}, &ApprovalError{CodeRequestsDisabled, "access requests are turned off; approvals are paused", http.StatusNotImplemented}
@@ -973,6 +1009,9 @@ func (s *Server) approveRequest(id, approver, ip string, labels grant.Labels, ho
 	}
 	if rq.Agent == approver {
 		return reject(CodeSelfApproval, "an agent cannot approve its own request", http.StatusForbidden)
+	}
+	if how.Always && s.switches.Off(settings.Always) {
+		return reject(CodeAlwaysNotAllowed, "Always is switched off on this server", http.StatusBadRequest)
 	}
 	sshLogin := rq.Action == grant.ActionSSHLogin
 	if !sshLogin && !actionGrantable(cfg, rq.Action) {

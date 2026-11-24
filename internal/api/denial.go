@@ -214,6 +214,9 @@ func (s *Server) writeDataDenial(w http.ResponseWriter, r *http.Request, info *a
 			"a human revoked your temporary grant for this path",
 			"ask the user before requesting again",
 			NextAskUser, http.StatusForbidden)
+	case reasonRequestsOff: // as if the grant had not been there
+		s.auditDenied(r, info, action, path, ip, reason)
+		s.writeACLDenied(w, action, path)
 	default:
 		s.auditDenied(r, info, action, path, ip, "acl")
 		s.writeACLDenied(w, action, path)
