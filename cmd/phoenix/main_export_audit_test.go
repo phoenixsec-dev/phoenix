@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -67,6 +69,108 @@ func TestCmdExportFailsOnSecretGetNon200(t *testing.T) {
 			t.Fatalf("error = %v, want HTTP 403", err)
 		}
 	})
+}
+
+// Export never asks for, or reports success about, something it cannot export:
+// a single secret (whose one-time use the read would spend) or an unknown format.
+func TestCmdExportRefusesBeforeAsking(t *testing.T) {
+	t.Setenv("PHOENIX_SEAL_KEY", "")
+	for _, args := range [][]string{{"app/key"}, {"app"}, {"app/", "-f", "yaml"}, {"app/", "-f", ""}} {
+		withMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("%q: asked the server", args)
+			w.Write([]byte(`{"value":"fake"}`))
+		}, func() {
+			if err := cmdExport(args); err == nil {
+				t.Errorf("%q: no error", args)
+			}
+		})
+	}
+}
+
+// A backup that could not be written is an error.
+func TestCmdExportReportsWriteErrors(t *testing.T) {
+	t.Setenv("PHOENIX_SEAL_KEY", "")
+	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+	if err != nil {
+		t.Skip(err)
+	}
+	defer full.Close()
+	for _, format := range []string{"env", "json"} {
+		withMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/") {
+				w.Write([]byte(`{"paths":["app/key"]}`))
+				return
+			}
+			w.Write([]byte(`{"value":"fake"}`))
+		}, func() {
+			old := os.Stdout
+			os.Stdout = full
+			err := cmdExport([]string{"app/", "-f", format})
+			os.Stdout = old
+			if err == nil {
+				t.Errorf("%s: no error", format)
+			}
+		})
+	}
+}
+
+// Every line of a JSON export is JSON and holds exactly the name and the value.
+func TestCmdExportJSONIsJSON(t *testing.T) {
+	t.Setenv("PHOENIX_SEAL_KEY", "")
+	path, value := "app/A\a\vB=\"é<", "fake\a\v\n\x00\"\\<é"
+	withMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/") {
+			json.NewEncoder(w).Encode(map[string]any{"paths": []string{path}})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"value": value})
+	}, func() {
+		var err error
+		out := captureStdout(t, func() { err = cmdExport([]string{"app/", "-f", "json"}) })
+		var rec map[string]string
+		if err != nil || json.Unmarshal([]byte(out), &rec) != nil || strings.Count(out, "\n") != 1 {
+			t.Fatalf("not one line of JSON (%v)", err)
+		}
+		if len(rec) != 1 || rec["A\a\vB=\"É<"] != value {
+			t.Error("wrong name or value")
+		}
+	})
+}
+
+// A name that a .env line cannot hold would come back as another name, or as a
+// comment. Export says so before it reads a value; -f json still works.
+func TestCmdExportRefusesNamesEnvCannotHold(t *testing.T) {
+	t.Setenv("PHOENIX_SEAL_KEY", "")
+	const collides = "app/FIRST" // with app/first, in either format
+	for path, refused := range map[string]bool{
+		"app/a=b": true, "app/#old": true, "app/two words": true, "app/a\nb": true, "app/a\tb": true, "app/sub/a=b": true,
+		collides: true, "app/fi-rst": false,
+		"app/key": false, "app/key#old": false, "app/server.crt": false, "app/2fa": false, "a=b/key": false,
+	} {
+		reads := 0
+		withMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/") {
+				json.NewEncoder(w).Encode(map[string]any{"paths": []string{"app/first", path}})
+				return
+			}
+			reads++
+			w.Write([]byte(`{"value":"fake"}`))
+		}, func() {
+			var err error
+			out := captureStdout(t, func() { err = cmdExport([]string{"app/"}) })
+			if (err != nil) != refused {
+				t.Errorf("%q: err = %v, want refused %v", path, err, refused)
+			}
+			if refused && (out != "" || reads > 0 || (path != collides) != strings.Contains(err.Error(), "-f json")) {
+				t.Errorf("%q: %d bytes printed, %d values read, err = %v", path, len(out), reads, err)
+			}
+			reads = 0
+			out = captureStdout(t, func() { err = cmdExport([]string{"app/", "-f", "json"}) })
+			if (err != nil) != (path == collides) || (err != nil && (out != "" || reads > 0)) {
+				t.Errorf("%q as JSON: %d bytes printed, %d values read, err = %v", path, len(out), reads, err)
+			}
+		})
+	}
 }
 
 func TestCmdAuditUsesURLEncoding(t *testing.T) {

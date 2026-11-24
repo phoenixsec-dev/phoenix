@@ -102,7 +102,7 @@ func TestMaskedPreview(t *testing.T) {
 	}
 	for in, want := range cases {
 		if got := maskedPreview(in); got != want {
-			t.Errorf("maskedPreview(%q) = %q, want %q", in, got, want)
+			t.Error("wrong preview")
 		}
 	}
 }

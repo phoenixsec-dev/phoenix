@@ -88,7 +88,7 @@ When set, `phoenix get`, `phoenix resolve`, and `phoenix exec` automatically:
       "command": "phoenix",
       "args": ["mcp-server"],
       "env": {
-        "PHOENIX_SERVER": "https://phoenix:9090",
+        "PHOENIX_SERVER": "https://phoenix:9443",
         "PHOENIX_CA_CERT": "/etc/phoenix/certs/ca.crt",
         "PHOENIX_TOKEN": "...",
         "PHOENIX_SEAL_KEY": "/etc/phoenix/keys/myagent.seal.key"
@@ -108,7 +108,7 @@ When `PHOENIX_SEAL_KEY` is set in MCP mode:
 
 **Go:**
 ```go
-client := phoenix.New("https://phoenix:9090", "token")
+client := phoenix.New("https://phoenix:9443", "token")
 client.SetSealKey("/path/to/agent.seal.key")
 
 // Transparent — returns plaintext after local decryption

@@ -23,6 +23,7 @@ This index is a concise map of currently implemented endpoints in `internal/api/
 | GET | `/v1/metadata/{path}` | Same for one secret (`phoenix info`). Never the value |
 | PATCH | `/v1/metadata/{path}` | Change description, tags, username or link of an existing secret (`phoenix describe`). Never the value |
 | PUT | `/v1/secrets/{path}` | Create/update secret; optional `username` and `url` |
+| POST | `/v1/secrets/{path}` | Create only, same body: `409` if the secret exists, which is left as it is. Needs `write`, not `read_value` |
 | DELETE | `/v1/secrets/{path}` | Delete secret |
 | POST | `/v1/resolve` | Batch resolve `phoenix://` refs |
 | POST | `/v1/resolve-approved` | The same, but only what a human approved for the calling agent (a matching grant or an exact Always); never its other access, never a session |

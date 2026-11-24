@@ -3,6 +3,8 @@
 ## Configuration reference
 
 The server reads a JSON config file. `config.example.json` is a starter template.
+It is the one named with `--config`, else with `PHOENIX_CONFIG`, else
+`/data/config.json`. A named file must exist, or the server refuses to start.
 The example binds to loopback (`127.0.0.1`), where plaintext HTTP is the safe,
 supported default. `server.listen` always serves plain HTTP; anything that
 crosses a wire uses the HTTPS endpoint, `https_listener`. The server starts
@@ -273,7 +275,8 @@ Set `"enabled": true` and point clients at `https://<host>:9443` with
 `PHOENIX_CA_CERT` set to `ca.crt`. Keep `server.listen` on loopback for local
 tools and health checks. `ca_cert` and `ca_key` are only read by
 `phoenix-server --reissue-cert`, which signs a new server certificate with
-extra names (SANs).
+extra names (SANs). If that is cut off, the server finds the new pair at the
+end of the key file, uses it and logs a warning: run `--reissue-cert` again.
 
 If you bind `server.listen` to a non-loopback address, the server still
 starts but logs a prominent `INSECURE TRANSPORT` warning: bearer tokens and

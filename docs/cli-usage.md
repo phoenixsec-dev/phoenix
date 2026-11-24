@@ -211,13 +211,20 @@ phoenix import --from 1password --vault Engineering --prefix myapp/
 Options:
 - `--item <name>` import a single 1Password item
 - `--dry-run` preview mappings without writing
-- `--skip-existing` skip paths that already exist in Phoenix
+- `--skip-existing` skip paths that already exist in Phoenix, whether or not you
+  may read them (needs a server from v0.26.0 on; an older one is refused)
 
 ### Export as `.env`
 
 ```bash
 phoenix export myapp/ --format env > .env
 ```
+
+With a seal key set, sealed answers are opened before they are written. If a
+secret can't be read or opened, `export` stops with an error and a non-zero exit:
+do not keep that file as a backup. A name that `.env` cannot hold (`=`, a leading
+`#`, spaces or line breaks) is refused too; use `--format json` for those. Two names
+that become one (`db-key` and `db_key`) are refused in both formats.
 
 ## Session management
 

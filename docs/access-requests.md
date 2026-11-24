@@ -461,7 +461,8 @@ Each denial has a `code` and a `next_step`. Full table:
 Other things to check:
 
 - **Grant approved but reads still fail:** same IP as the request
-  (`bind_source_ip`)? Same credential (a rotated token ends grants)?
+  (`bind_source_ip`)? Asked from two addresses, there are two requests: was the
+  right one approved? Same credential (a rotated token ends grants)?
   `PHOENIX_SEAL_KEY` set? Any uses left (`phoenix whoami`)?
 - **No notification:** look for `access requests: notify for req_... failed`
   in the server log. Check `notify_url`, the token reference and that the
@@ -477,7 +478,7 @@ except `GET /v1/whoami`, which answers for a session too, showing its scope and 
 
 | Method + path | Does |
 |---|---|
-| `POST /v1/access-requests` | `{"paths":[...],"action":"read_value","reason":"...","ttl":"30m"}` -> `201` new, `200` identical one already pending |
+| `POST /v1/access-requests` | `{"paths":[...],"action":"read_value","reason":"...","ttl":"30m"}` -> `201` new, `200` identical one already pending (same paths, action and address) |
 | `GET /v1/access-requests[?status=pending]` | Your own requests |
 | `GET /v1/access-requests/{id}` | One of yours (anything else is `404`), with `next_step` and `message` |
 | `GET /v1/grants[?include=inactive]` | Your own grants |

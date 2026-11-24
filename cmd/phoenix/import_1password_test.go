@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -201,85 +200,75 @@ fi
 	}
 }
 
-func TestImport1PasswordSkipExisting(t *testing.T) {
-	// Set up a test Phoenix server that responds to GET and PUT
-	existingSecrets := map[string]bool{
-		"myapp/db/username": true,
-	}
+// importOneItem runs a --skip-existing import of one fake item, DB, with the
+// fields username and password, against handler. It returns the error.
+func importOneItem(t *testing.T, handler http.HandlerFunc) error {
+	t.Helper()
+	fakeOP := writeFakeOP(t, `
+echo '{"id":"i1","title":"DB","category":"LOGIN","vault":{"id":"v1"},"fields":[
+  {"id":"f1","type":"STRING","label":"username","value":"fake-user"},
+  {"id":"f2","type":"CONCEALED","label":"password","value":"fake-pass"}
+]}'
+`)
+	t.Setenv("PATH", filepath.Dir(fakeOP)+":"+os.Getenv("PATH"))
+	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "fake-op-token")
+	t.Setenv("PHOENIX_OP_TOKEN_ENV", "")
+	var err error
+	withMockServer(t, handler, func() {
+		captureStdout(t, func() {
+			captureStderr(t, func() { err = import1Password("Vault", "DB", "myapp/", false, true) })
+		})
+	})
+	return err
+}
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// --skip-existing never replaces a secret, also when the caller may write but
+// not read it. The server decides, in one create-only write.
+func TestImport1PasswordSkipExistingNeverOverwrites(t *testing.T) {
+	secrets := map[string]string{"myapp/db/username": "kept"}
+	err := importOneItem(t, func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/v1/secrets/")
-		if r.Method == "GET" {
-			if existingSecrets[path] {
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(map[string]string{"path": path, "value": "existing"})
+		var req struct{ Value string }
+		json.NewDecoder(r.Body).Decode(&req)
+		switch r.Method {
+		case "GET": // no read_value
+			http.Error(w, `{"error":"access_denied","code":"ACL_DENIED"}`, http.StatusForbidden)
+			return
+		case "POST":
+			if _, ok := secrets[path]; ok {
+				http.Error(w, `{"error":"secret already exists"}`, http.StatusConflict)
 				return
 			}
-			http.Error(w, `{"error":"not found"}`, 404)
-			return
 		}
-		if r.Method == "PUT" {
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-			return
-		}
-	}))
-	defer ts.Close()
-
-	// Override globals for the test
-	oldURL := serverURL
-	oldToken := token
-	oldClient := httpClient
-	serverURL = ts.URL
-	token = "test-token"
-	httpClient = ts.Client()
-	defer func() {
-		serverURL = oldURL
-		token = oldToken
-		httpClient = oldClient
-	}()
-
-	fakeOP := writeFakeOP(t, `
-if [ "$1" = "item" ] && [ "$2" = "get" ]; then
-  echo '{"id":"i1","title":"DB","category":"LOGIN","vault":{"id":"v1"},"fields":[
-    {"id":"f1","type":"STRING","label":"username","value":"admin"},
-    {"id":"f2","type":"CONCEALED","label":"password","value":"secret"}
-  ]}'
-else
-  echo "unexpected" >&2; exit 1
-fi
-`)
-	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "test-token")
-	t.Setenv("PHOENIX_OP_TOKEN_ENV", "OP_SERVICE_ACCOUNT_TOKEN")
-
-	// Temporarily override op path — we need to set it via env since
-	// import1Password creates its own client. Instead, let's test the
-	// skip-existing logic more directly.
-	client := op.New("", op.WithOPPath(fakeOP))
-	item, err := client.GetItem("Vault", "DB")
+		secrets[path] = req.Value
+		w.Write([]byte(`{"status":"ok"}`))
+	})
 	if err != nil {
-		t.Fatalf("GetItem failed: %v", err)
+		t.Fatal(err)
 	}
+	if secrets["myapp/db/username"] != "kept" {
+		t.Error("an existing secret was overwritten")
+	}
+	if secrets["myapp/db/password"] != "fake-pass" {
+		t.Error("the new secret was not imported")
+	}
+}
 
-	// Simulate skip-existing check
-	for _, field := range item.Fields {
-		if !isImportableField(field.Type) {
-			continue
+// An older server has no create-only write. The import stops; it never falls
+// back to a write that could overwrite.
+func TestImport1PasswordSkipExistingOldServer(t *testing.T) {
+	err := importOneItem(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case "POST":
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		case "PUT":
+			t.Error("fell back to a write that overwrites")
+		default:
+			http.Error(w, `{"error":"secret not found"}`, http.StatusNotFound)
 		}
-		secretPath := "myapp/" + slugify(item.Title) + "/" + slugify(field.Label)
-
-		resp, err := apiRequest("GET", "/v1/secrets/"+secretPath, nil)
-		if err != nil {
-			t.Fatalf("apiRequest failed: %v", err)
-		}
-		resp.Body.Close()
-
-		if secretPath == "myapp/db/username" && resp.StatusCode != 200 {
-			t.Errorf("expected existing secret %s to return 200, got %d", secretPath, resp.StatusCode)
-		}
-		if secretPath == "myapp/db/password" && resp.StatusCode != 404 {
-			t.Errorf("expected non-existing secret %s to return 404, got %d", secretPath, resp.StatusCode)
-		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "too old") {
+		t.Fatalf("err = %v, want one saying the server is too old", err)
 	}
 }
 
@@ -309,6 +298,27 @@ func TestImport1PasswordFieldFiltering(t *testing.T) {
 	for i, name := range imported {
 		if name != expected[i] {
 			t.Errorf("imported[%d] = %q, want %q", i, name, expected[i])
+		}
+	}
+}
+
+// The .env import has neither option. Ignoring them would overwrite secrets in
+// what was asked to be a preview.
+func TestImportEnvRefusesOptionsItLacks(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "app.env")
+	if err := os.WriteFile(file, []byte("KEY=fake\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range [][]string{nil, {"--from", "env"}} {
+		for _, option := range []string{"--dry-run", "--skip-existing"} {
+			withMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("%v %s: %s sent", source, option, r.Method)
+			}, func() {
+				err := cmdImport(append([]string{file, "-p", "app/", option}, source...))
+				if err == nil || !strings.Contains(err.Error(), option) {
+					t.Errorf("%v %s: err = %v", source, option, err)
+				}
+			})
 		}
 	}
 }

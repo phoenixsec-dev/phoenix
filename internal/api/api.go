@@ -357,6 +357,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/health", s.handleHealth)
 	s.mux.HandleFunc("GET /v1/secrets/", s.handleGetSecret)
 	s.mux.HandleFunc("PUT /v1/secrets/", s.handleSetSecret)
+	s.mux.HandleFunc("POST /v1/secrets/", s.handleCreateSecret)
 	s.mux.HandleFunc("DELETE /v1/secrets/", s.handleDeleteSecret)
 	s.mux.HandleFunc("GET /v1/audit", s.handleAuditQuery)
 	s.mux.HandleFunc("POST /v1/agents", s.handleCreateAgent)
@@ -956,7 +957,7 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 	// Go routes HEAD here too, and would run the whole read (spending a
 	// one-time use) only to throw the value away.
 	if r.Method == http.MethodHead && path != "" && !strings.HasSuffix(path, "/") {
-		w.Header().Set("Allow", "GET, PUT, DELETE")
+		w.Header().Set("Allow", "GET, PUT, POST, DELETE")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -1121,7 +1122,20 @@ func (req setSecretRequest) metadataChange() store.MetadataChange {
 	return ch
 }
 
+// handleSetSecret: PUT /v1/secrets/<path> creates or replaces a secret.
 func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request) {
+	s.writeSecret(w, r, store.WriteAny)
+}
+
+// handleCreateSecret: POST /v1/secrets/<path> only creates: 409 if the secret
+// is there. A separate method, not a flag on PUT, so a server too old to know
+// it refuses instead of overwriting.
+func (s *Server) handleCreateSecret(w http.ResponseWriter, r *http.Request) {
+	s.writeSecret(w, r, store.WriteNew)
+}
+
+// writeSecret stores the secret in the request body, as far as mode allows.
+func (s *Server) writeSecret(w http.ResponseWriter, r *http.Request, mode store.WriteMode) {
 	info, err := s.authenticateInfo(r)
 	if err != nil {
 		handleAuthError(w, err)
@@ -1175,7 +1189,12 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.backend.Write(path, req.Value, info.Agent, ch, store.WriteAny); err != nil {
+	if err := s.backend.Write(path, req.Value, info.Agent, ch, mode); err != nil {
+		if errors.Is(err, store.ErrSecretExists) {
+			s.auditDenied(r, info, "write", path, ip, "exists")
+			jsonError(w, "secret already exists", http.StatusConflict)
+			return
+		}
 		if err == store.ErrInvalidPath {
 			jsonError(w, "invalid secret path", http.StatusBadRequest)
 			return
@@ -1341,6 +1360,12 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name == "" || (req.Token == "" && !req.NoToken) {
 		jsonError(w, "name and token are required", http.StatusBadRequest)
+		return
+	}
+	// Checked as a session wherever sessions are on, so it could never log in;
+	// where they are off it would outlive the session it was made for.
+	if strings.HasPrefix(req.Token, session.TokenPrefix) {
+		jsonError(w, "an agent's token cannot start with "+session.TokenPrefix+": that is a session token, which expires and is never an agent's own. Give the agent a new token, for example from: openssl rand -hex 32", http.StatusBadRequest)
 		return
 	}
 

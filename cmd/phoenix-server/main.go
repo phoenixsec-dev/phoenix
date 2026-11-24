@@ -70,6 +70,12 @@ func main() {
 		os.Exit(2)
 	}
 
+	// A variable that was not set, and not the same as leaving --config out.
+	if flagSet("config") && *configPath == "" {
+		fmt.Fprintln(os.Stderr, "phoenix-server --config is empty: give it a path, or leave it out for PHOENIX_CONFIG or /data/config.json.")
+		os.Exit(2)
+	}
+
 	if *initHTTPS && *initDir == "" {
 		fmt.Fprintln(os.Stderr, "phoenix-server --https only works together with --init; for an existing install set https_listener.enabled to true in its config.")
 		os.Exit(2)
@@ -91,7 +97,7 @@ func main() {
 		if len(sans) == 0 {
 			log.Fatal("--reissue-cert requires at least one --san value")
 		}
-		cfg, err := config.Load(resolveConfigPath(*configPath))
+		cfg, err := loadConfig(*configPath)
 		if err != nil {
 			log.Fatalf("loading config: %v", err)
 		}
@@ -122,7 +128,7 @@ func main() {
 	}
 
 	if *protectKey {
-		cfg, err := config.Load(resolveConfigPath(*configPath))
+		cfg, err := loadConfig(*configPath)
 		if err != nil {
 			log.Fatalf("loading config: %v", err)
 		}
@@ -141,7 +147,7 @@ func main() {
 	}
 
 	// Load config
-	cfg, err := config.Load(resolveConfigPath(*configPath))
+	cfg, err := loadConfig(*configPath)
 	if err != nil {
 		log.Fatalf("loading config: %v", err)
 	}
@@ -389,6 +395,26 @@ func resolveConfigPath(flagValue string) string {
 	return "/data/config.json"
 }
 
+// loadConfig reads the config file resolveConfigPath picks. One that was named,
+// with --config or $PHOENIX_CONFIG, must exist. Only the usual path may be
+// missing, which means the defaults.
+func loadConfig(flagValue string) (*config.Config, error) {
+	path, named := resolveConfigPath(flagValue), ""
+	if flagValue != "" {
+		named = "--config"
+	} else if os.Getenv("PHOENIX_CONFIG") != "" {
+		named = "PHOENIX_CONFIG"
+	}
+	if named == "" {
+		return config.Load(path)
+	}
+	cfg, err := config.LoadExisting(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%s names %s, which does not exist. Check the path; for a new install run phoenix-server --init %s first", named, path, filepath.Dir(path))
+	}
+	return cfg, err
+}
+
 // realConfigPath is the full path of the config file pages tell the owner to
 // edit. Links are followed first: "link/../x" is not always "x".
 func realConfigPath(path string) string {
@@ -412,10 +438,7 @@ func realConfigPath(path string) string {
 // config (including one with removed settings) before deploying a new
 // version. Every file is checked, so one run lists every problem.
 func runCheckConfig(path string) error {
-	if _, err := os.Stat(path); err != nil {
-		return err
-	}
-	cfg, err := config.Load(path)
+	cfg, err := config.LoadExisting(path)
 	if err != nil {
 		return err
 	}

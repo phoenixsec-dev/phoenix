@@ -346,13 +346,22 @@ func ExampleConfig() *Config {
 
 // Load reads a config file from disk. Missing file returns defaults.
 func Load(path string) (*Config, error) {
-	cfg := DefaultConfig()
-	cfg.file = path // also when missing: nothing else may be written there
-
-	data, err := os.ReadFile(path)
+	cfg, err := LoadExisting(path)
 	if errors.Is(err, os.ErrNotExist) {
+		cfg = DefaultConfig()
+		cfg.file = path // also when missing: nothing else may be written there
 		return cfg, nil
 	}
+	return cfg, err
+}
+
+// LoadExisting is Load, but a file that does not exist is an error
+// (os.ErrNotExist).
+func LoadExisting(path string) (*Config, error) {
+	cfg := DefaultConfig()
+	cfg.file = path
+
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading config: %w", err)
 	}

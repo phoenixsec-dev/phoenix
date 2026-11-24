@@ -34,7 +34,7 @@ func TestOPBackendGet(t *testing.T) {
 		t.Fatalf("Get() failed: %v", err)
 	}
 	if secret.Value != "secret-value-123" {
-		t.Fatalf("expected 'secret-value-123', got %q", secret.Value)
+		t.Fatal("wrong value")
 	}
 	if secret.Path != "myapp/api-key" {
 		t.Fatalf("expected path 'myapp/api-key', got %q", secret.Path)
@@ -94,7 +94,7 @@ fi
 		t.Fatalf("first Get() failed: %v", err)
 	}
 	if s1.Value != "cached-value" {
-		t.Fatalf("expected 'cached-value', got %q", s1.Value)
+		t.Fatal("wrong value")
 	}
 
 	// Second call — should come from cache
@@ -103,7 +103,7 @@ fi
 		t.Fatalf("second Get() failed (should hit cache): %v", err)
 	}
 	if s2.Value != "cached-value" {
-		t.Fatalf("expected 'cached-value' from cache, got %q", s2.Value)
+		t.Fatal("wrong value")
 	}
 
 	// Verify op was only called once
@@ -136,7 +136,7 @@ echo "value-$COUNT"
 		t.Fatalf("first Get() failed: %v", err)
 	}
 	if s1.Value != "value-1" {
-		t.Fatalf("expected 'value-1', got %q", s1.Value)
+		t.Fatal("wrong value")
 	}
 
 	// Wait for cache to expire
@@ -148,7 +148,7 @@ echo "value-$COUNT"
 		t.Fatalf("second Get() failed: %v", err)
 	}
 	if s2.Value != "value-2" {
-		t.Fatalf("expected 'value-2' after cache expiry, got %q", s2.Value)
+		t.Fatal("wrong value")
 	}
 }
 

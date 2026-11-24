@@ -33,6 +33,90 @@ appears next to the ACL file when the first machine is added (`machines.path`
 moves it). **Going back:** an older server ignores it and refuses machine keys;
 it never logs anyone in as an identity without a token.
 
+### Fixed: `phoenix export` wrote empty values when a seal key was set
+
+With `PHOENIX_SEAL_KEY` (or `PHOENIX_ROLE`, which has its own seal key) the
+server answers sealed. `export` sent the key but looked for a plain value, so it
+printed `NAME=` for every secret and exited 0. It now opens sealed answers. If
+one can't be opened, or an answer holds no value, it stops with an error that
+names the secret and a non-zero exit. The same now goes for output that could not
+be written (a full disk), an unknown format, and a single secret's name instead
+of a folder (`export` takes `app/`, with the slash): each gave an empty or cut
+file and exit 0. `-f json` is now always valid JSON, one object per line. **A
+backup made with `export` while a seal key was set is empty: make it again.**
+
+### Fixed: `import --skip-existing` could overwrite
+
+The 1Password import read each secret to see if it was there. A caller who may
+write but not read got a denial, taken for "not there", and the secret was
+replaced. It now uses a create-only write, `POST /v1/secrets/{path}`, which
+answers 409 if the secret exists. That needs the new server; against an older
+one `--skip-existing` stops and says so. The `.env` import has neither
+`--skip-existing` nor `--dry-run` and silently ignored both; it now refuses them.
+
+### Fixed: a session token was accepted as an agent's token
+
+`agent create` took a token starting with `phxs_`. With session roles set up, such
+an agent could never log in (`SESSION_INVALID`). Without them it could, so a
+session token kept by somebody worked again and no longer expired. The server
+now refuses it. An agent that has one already is left alone: replace its token
+with `agent create --force`.
+
+### Fixed: `phoenix verify` sent no seal key
+
+It reported a secret that is only served sealed as denied, though `phoenix exec`
+gets it, and under `PHOENIX_ROLE` it failed altogether. Both modes now send the
+seal key. A full verify also opens the answer without printing it, and a
+reference the server gave no value for, or another one's, now fails.
+
+### Fixed: a mistyped `--config` started a fresh-looking server
+
+A config file that did not exist meant the defaults. Now a file named with
+`--config` or `PHOENIX_CONFIG` must exist, or the server (and `--reissue-cert`
+and `--protect-key`) stops and says so. So does an empty `--config`, as an unset
+variable gives. With neither, a missing
+`/data/config.json` still means the defaults. The Docker image names
+`/data/config.json`, so **a container that ran without a config file now stops:**
+run `--init /data` for a new install, or add the file to an old one (`{}` keeps
+the defaults).
+
+### Fixed: asking again from another address returned the first request
+
+A waiting request was matched by agent, paths and action. The same question from
+another address got the first one back, so its yes was bound to the first
+address (`bind_source_ip`) and did not work where it was needed. Each address
+now has its own request, and the human sees both.
+
+### Fixed: an interrupted `--reissue-cert` stopped HTTPS
+
+The certificate and its key are two files, written one after the other, so that
+who may read them stays as it is. A crash or a full disk in between left a pair
+that did not match, and the server did not start with it. The new pair is now
+first added at the end of the key file, and cut off again once both files are
+written. After an interruption the server uses it and logs a warning; running
+`--reissue-cert` again repairs the files. Two runs at once (where
+file locking works) and files that cannot be opened for writing are refused before
+the pair is changed.
+
+### Fixed: a revoked session looked merely invalid after `rotate-master`
+
+Rotating the master key changes the key that signs sessions, so after the next
+restart every old token got `SESSION_INVALID`, which clients answer by minting a
+new session. A revoked one now keeps getting `SESSION_REVOKED` ("ask a human").
+The same goes for every restart with the 1Password backend.
+
+### Smaller things
+
+- **Errors from the 1Password CLI no longer repeat what `op` printed,** which can
+  hold a value and went into the server's log. They still say not found, no
+  permission, timed out, or the exit code; run `op` yourself for the rest.
+- **`phoenix export` refuses names a `.env` file cannot hold** (`=`, a leading
+  `#`, spaces or line breaks), before it reads any value. They were read back as
+  another name, or as a comment. `-f json` takes them. Two names that become one
+  (`db-key` and `db_key`) are refused in both formats.
+- **The examples no longer need Go.** Without it they use the installed
+  `phoenix` and `phoenix-server`.
+
 ## v0.25.0 (2026-11-24)
 
 In short: find and use secrets from a phone, answer agents' requests on one live

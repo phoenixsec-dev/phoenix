@@ -290,7 +290,7 @@ func TestCollectHiddenInput(t *testing.T) {
 			t.Errorf("%s: err = %v, wantErr %v", tc.name, err, tc.wantErr)
 		}
 		if got != tc.want {
-			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+			t.Errorf("%s: wrong passphrase", tc.name)
 		}
 	}
 }

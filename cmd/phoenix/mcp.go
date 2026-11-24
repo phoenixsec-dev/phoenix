@@ -16,7 +16,7 @@
 //	      "command": "phoenix",
 //	      "args": ["mcp-server"],
 //	      "env": {
-//	        "PHOENIX_SERVER": "https://phoenix:9090",
+//	        "PHOENIX_SERVER": "https://phoenix:9443",
 //	        "PHOENIX_TOKEN": "..."
 //	      }
 //	    }

@@ -10,7 +10,7 @@
 //	phoenix list [folder/] [--names] [--tag <tag>]
 //	phoenix info <path>
 //	phoenix describe <path> [-d <desc>] [--tags <t1,t2>] [--username <name>] [--url <link>]
-//	phoenix export <prefix> --format env
+//	phoenix export <folder/> --format env
 //	phoenix import <file> --prefix <prefix>
 //	phoenix audit [--last N] [--agent <name>] [--since <RFC3339>] [--who W] [--host H] [--authority A]
 //	phoenix agent create <name> --acl <path:actions,...> [--token-stdin] [--force]
@@ -57,6 +57,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/crypto"
@@ -339,7 +340,7 @@ Usage:
   phoenix info <path>                         Description, tags, username, link, dates; never the value
   phoenix describe <path> [-d desc] [--tags t1,t2] [--username name] [--url link]
                                               Change those without reading or writing the value
-  phoenix export <prefix> -f env              Export as .env format
+  phoenix export <folder/> -f env              Export as .env format
   phoenix import <file> -p <prefix>           Import from .env file
   phoenix import --from 1password --vault <v> --prefix <p> [--item <name>] [--dry-run] [--skip-existing]
   phoenix audit [-n N] [-a agent] [-s time] [--who W] [--host H] [--authority A]
@@ -871,7 +872,8 @@ func cmdExport(args []string) error {
 		return fmt.Errorf("loading seal key: %w", err)
 	}
 
-	var prefix, format string
+	var prefix string
+	format := "env"
 	i := 0
 	if i < len(args) && !isOption("export", args[i]) {
 		prefix = args[i]
@@ -888,8 +890,13 @@ func cmdExport(args []string) error {
 		i++
 	}
 
-	if format == "" {
-		format = "env"
+	// Anything else would export nothing and look like a success. A path without
+	// a slash at the end is one secret: asking for it would read it.
+	if format != "env" && format != "json" {
+		return fmt.Errorf("unknown format %q (supported: env, json)", format)
+	}
+	if prefix != "" && !strings.HasSuffix(prefix, "/") {
+		return fmt.Errorf("export takes a folder, with a slash at the end: %q. For one secret use phoenix get", prefix)
 	}
 
 	// Get list of paths
@@ -909,6 +916,19 @@ func cmdExport(args []string) error {
 		return fmt.Errorf("decoding list response: %w", err)
 	}
 
+	// Checked before any value is read, so a refusal costs nothing.
+	names := map[string]string{}
+	for _, path := range listResult.Paths {
+		name := exportName(path)
+		if format == "env" && !fitsEnv(name) {
+			return fmt.Errorf("a .env file cannot hold the name of %q: it would be read back as something else. Nothing was exported; use -f json, which takes every name that is still unique, or export another folder", path)
+		}
+		if other, taken := names[name]; taken {
+			return fmt.Errorf("%q and %q would both be exported as %q, and only one would be read back. Nothing was exported; use phoenix get for them, or export another folder", other, path, name)
+		}
+		names[name] = path
+	}
+
 	for _, path := range listResult.Paths {
 		resp, err := apiRequestWithHeaders("GET", "/v1/secrets/"+escapeName(path), nil, sealHeaders(sealPrivKey))
 		if err != nil {
@@ -919,34 +939,70 @@ func cmdExport(args []string) error {
 			resp.Body.Close()
 			return fmt.Errorf("exporting %q: %w", path, err)
 		}
-		var secret struct {
-			Value string `json:"value"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&secret); err != nil {
-			resp.Body.Close()
-			return fmt.Errorf("decoding secret %q: %w", path, err)
-		}
+		value, err := readSecretValue(resp.Body, path, sealPrivKey)
 		resp.Body.Close()
-
-		// Convert path to env var name: openclaw/api-key → API_KEY
-		parts := strings.SplitN(path, "/", 2)
-		var envName string
-		if len(parts) > 1 {
-			envName = parts[1]
-		} else {
-			envName = parts[0]
+		if err != nil {
+			return fmt.Errorf("exporting %q: %w", path, err)
 		}
-		envName = strings.ToUpper(strings.ReplaceAll(envName, "-", "_"))
-		envName = strings.ToUpper(strings.ReplaceAll(envName, "/", "_"))
 
+		envName := exportName(path)
 		switch format {
 		case "env":
-			fmt.Printf("%s=%s\n", envName, secret.Value)
+			_, err = fmt.Printf("%s=%s\n", envName, value)
 		case "json":
-			fmt.Printf("{%q: %q}\n", envName, secret.Value)
+			name, _ := json.Marshal(envName) // strings always encode
+			val, _ := json.Marshal(value)
+			_, err = fmt.Printf("{%s: %s}\n", name, val)
+		}
+		if err != nil {
+			return fmt.Errorf("writing %q: %w", path, err)
 		}
 	}
 	return nil
+}
+
+// exportName is the variable name a secret is exported under: openclaw/api-key
+// becomes API_KEY.
+func exportName(path string) string {
+	if _, rest, ok := strings.Cut(path, "/"); ok {
+		path = rest
+	}
+	return strings.ToUpper(strings.NewReplacer("-", "_", "/", "_").Replace(path))
+}
+
+// fitsEnv reports whether a .env line can start with name and be read back as
+// that name: "=" ends it, a leading "#" makes it a comment, and spaces or line
+// breaks break it up.
+func fitsEnv(name string) bool {
+	return name != "" && name[0] != '#' && !strings.Contains(name, "=") &&
+		!strings.ContainsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
+}
+
+// readSecretValue reads the value from the answer for the secret at path, opening
+// it with sealKey if the request sent one. An answer without the value that was
+// asked for is an error, never an empty value.
+func readSecretValue(body io.Reader, path string, sealKey *[32]byte) (string, error) {
+	var secret struct {
+		Value       *string `json:"value"`
+		SealedValue any     `json:"sealed_value"`
+	}
+	if err := json.NewDecoder(body).Decode(&secret); err != nil {
+		return "", fmt.Errorf("decoding response: %w", err)
+	}
+	if sealKey != nil {
+		if secret.SealedValue == nil {
+			return "", fmt.Errorf("expected sealed_value in response but got none")
+		}
+		// Opening proves the path the envelope says it is for.
+		if env, _ := secret.SealedValue.(map[string]any); env["path"] != path {
+			return "", fmt.Errorf("sealed envelope is for another secret")
+		}
+		return decryptSealedValue(secret.SealedValue, sealKey)
+	}
+	if secret.Value == nil {
+		return "", fmt.Errorf("the server's answer has no value")
+	}
+	return *secret.Value, nil
 }
 
 func cmdImport(args []string) error {
@@ -1000,6 +1056,9 @@ func cmdImport(args []string) error {
 		}
 		return import1Password(vault, item, prefix, dryRun, skipExisting)
 	case "", "env":
+		if dryRun || skipExisting {
+			return fmt.Errorf("--dry-run and --skip-existing only work with --from 1password; nothing was imported")
+		}
 		return importEnvFile(filePath, prefix)
 	default:
 		return fmt.Errorf("unknown import source %q (supported: 1password, env)", from)

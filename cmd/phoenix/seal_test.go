@@ -117,7 +117,7 @@ func TestDecryptSealedValueRoundTrip(t *testing.T) {
 		t.Fatalf("decrypt failed: %v", err)
 	}
 	if val != "hunter2" {
-		t.Fatalf("got %q, want %q", val, "hunter2")
+		t.Fatal("wrong value")
 	}
 }
 
@@ -167,7 +167,7 @@ func TestCmdGetSealed(t *testing.T) {
 			t.Fatalf("cmdGet failed: %v", err)
 		}
 		if output != "sealed-secret-42" {
-			t.Fatalf("got %q, want %q", output, "sealed-secret-42")
+			t.Fatal("wrong value")
 		}
 	})
 }
@@ -197,7 +197,7 @@ func TestCmdGetPlaintextFallback(t *testing.T) {
 			t.Fatalf("cmdGet failed: %v", err)
 		}
 		if output != "plaintext-val" {
-			t.Fatalf("got %q, want %q", output, "plaintext-val")
+			t.Fatal("wrong value")
 		}
 	})
 }
@@ -220,6 +220,94 @@ func TestCmdGetSealedMissingSealedValue(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
+}
+
+// --- cmdExport sealed tests ---
+
+// useSealKey writes a seal key file, points PHOENIX_SEAL_KEY at it and returns
+// the key pair.
+func useSealKey(t *testing.T) *crypto.SealKeyPair {
+	t.Helper()
+	kp, err := crypto.GenerateSealKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "test.seal.key")
+	if err := os.WriteFile(keyPath, []byte(crypto.EncodeSealKey(&kp.PrivateKey)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PHOENIX_SEAL_KEY", keyPath)
+	return kp
+}
+
+// exportServer answers a folder listing with one secret, ns/secret, and reads
+// of that secret with read.
+func exportServer(read http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/") {
+			json.NewEncoder(w).Encode(map[string]any{"paths": []string{"ns/secret"}})
+			return
+		}
+		read(w, r)
+	}
+}
+
+// With a seal key the server answers sealed; export opens it, because its
+// output is used as a backup.
+func TestCmdExportSealed(t *testing.T) {
+	useSealKey(t)
+	withMockServer(t, exportServer(func(w http.ResponseWriter, r *http.Request) {
+		pub, _ := crypto.DecodeSealKey(r.Header.Get("X-Phoenix-Seal-Key"))
+		env, _ := crypto.SealValue("ns/secret", "", "fake-sealed", pub)
+		json.NewEncoder(w).Encode(map[string]any{"sealed_value": env})
+	}), func() {
+		var err error
+		out := captureStdout(t, func() { err = cmdExport([]string{"ns/", "-f", "env"}) })
+		if err != nil {
+			t.Fatalf("cmdExport: %v", err)
+		}
+		if out != "SECRET=fake-sealed\n" {
+			t.Fatal("export did not print the opened value")
+		}
+	})
+}
+
+// An answer export cannot open, or one with no value, stops it instead of
+// leaving an empty value in the backup.
+func TestCmdExportRefusesMissingValue(t *testing.T) {
+	other, _ := crypto.GenerateSealKeyPair()
+	wrongKey, _ := crypto.SealValue("ns/secret", "", "fake-sealed", &other.PublicKey)
+	mine := useSealKey(t)
+	otherSecret, _ := crypto.SealValue("ns/other", "", "fake-sealed", &mine.PublicKey)
+	mineFile := os.Getenv("PHOENIX_SEAL_KEY")
+	for name, tc := range map[string]struct {
+		key    bool
+		answer map[string]any
+	}{
+		"plain answer to a seal key": {true, map[string]any{"value": "fake-plain"}},
+		"sealed to another key":      {true, map[string]any{"sealed_value": wrongKey}},
+		"another secret's value":     {true, map[string]any{"sealed_value": otherSecret}},
+		"no value, no key":           {false, map[string]any{"path": "ns/secret"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("PHOENIX_SEAL_KEY", "")
+			if tc.key {
+				t.Setenv("PHOENIX_SEAL_KEY", mineFile)
+			}
+			withMockServer(t, exportServer(func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(tc.answer)
+			}), func() {
+				var err error
+				out := captureStdout(t, func() { err = cmdExport([]string{"ns/"}) })
+				if err == nil || !strings.Contains(err.Error(), "ns/secret") {
+					t.Fatalf("err = %v, want one naming the secret", err)
+				}
+				if out != "" {
+					t.Fatal("export printed a line for a secret it could not read")
+				}
+			})
+		})
+	}
 }
 
 // --- cmdResolve sealed tests ---
@@ -257,7 +345,7 @@ func TestCmdResolveSealedSingleRef(t *testing.T) {
 			t.Fatalf("cmdResolve failed: %v", err)
 		}
 		if output != "p@ssw0rd" {
-			t.Fatalf("got %q, want %q", output, "p@ssw0rd")
+			t.Fatal("wrong value")
 		}
 	})
 }
@@ -304,7 +392,8 @@ func TestCmdResolveSealedPartialErrors(t *testing.T) {
 			},
 		})
 	}, func() {
-		err := cmdResolve([]string{"phoenix://ns/good", "phoenix://ns/bad"})
+		var err error
+		captureStdout(t, func() { err = cmdResolve([]string{"phoenix://ns/good", "phoenix://ns/bad"}) })
 		if err == nil {
 			t.Fatal("expected error for partial failure")
 		}
@@ -326,7 +415,7 @@ func echoSealPub(t *testing.T, w http.ResponseWriter, r *http.Request) string {
 		t.Errorf("bad seal_public_key sent: %v", err)
 	}
 	if len(body) != 2 {
-		t.Errorf("request carries more than agent_name and seal_public_key: %v", body)
+		t.Errorf("request carries %d fields, want agent_name and seal_public_key", len(body))
 	}
 	json.NewEncoder(w).Encode(map[string]string{"agent_name": body["agent_name"], "seal_public_key": body["seal_public_key"]})
 	return body["seal_public_key"]
@@ -393,7 +482,7 @@ func TestCmdKeypairGenerateOldServerRefused(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 		if data, _ := os.ReadFile(outPath); string(data) != "existing" {
-			t.Fatalf("key file changed: %q", data)
+			t.Fatal("key file changed")
 		}
 		if left, _ := filepath.Glob(outPath + ".*.tmp"); len(left) != 0 {
 			t.Fatalf("temp key file left behind: %v", left)
@@ -420,7 +509,7 @@ func TestCmdKeypairGenerateIgnoresPlantedTmp(t *testing.T) {
 		})
 	})
 	if data, _ := os.ReadFile(victim); string(data) != "victim" {
-		t.Fatalf("write followed the planted symlink: %q", data)
+		t.Fatal("write followed the planted symlink")
 	}
 	if fi, err := os.Lstat(outPath); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0600 {
 		t.Fatalf("key file is not a private regular file: %v %v", fi, err)
@@ -456,7 +545,7 @@ func TestCmdKeypairGenerateKeepsKeyOnLostResponse(t *testing.T) {
 				t.Fatal("expected an error for a lost response")
 			}
 			if data, _ := os.ReadFile(outPath); string(data) != "old" {
-				t.Fatalf("existing key file changed: %q", data)
+				t.Fatal("existing key file changed")
 			}
 			m := regexp.MustCompile(`kept at (\S+)`).FindStringSubmatch(err.Error())
 			if m == nil {

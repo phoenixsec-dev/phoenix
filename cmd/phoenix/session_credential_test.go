@@ -95,7 +95,7 @@ func TestRoleSessionRecoversAfterOwnTokenReplaced(t *testing.T) {
 					}
 					first := currentToken()
 					if got := read(t); !strings.Contains(got, "synthetic-value") {
-						t.Fatalf("before: %s", got)
+						t.Fatal("before: wrong output")
 					}
 
 					admin := func(method, path, body string) {
@@ -115,7 +115,7 @@ func TestRoleSessionRecoversAfterOwnTokenReplaced(t *testing.T) {
 
 					t.Setenv("PHOENIX_TOKEN", "new-token")
 					if got := read(t); !strings.Contains(got, "synthetic-value") {
-						t.Errorf("after the token was replaced: %s", got)
+						t.Error("after the token was replaced: wrong output")
 					}
 					if now := currentToken(); now == first || !strings.HasPrefix(now, "phxs_") {
 						t.Error("the dead session was not replaced by a new one")

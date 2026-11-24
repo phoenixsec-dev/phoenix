@@ -25,7 +25,7 @@ func TestRedactorReplacesEveryValue(t *testing.T) {
 	r.Flush()
 	want := "Authorization: Bearer [REDACTED:API_TOKEN]\npass=[REDACTED:DB_PASS] again [REDACTED:API_TOKEN]\n"
 	if out.String() != want {
-		t.Fatalf("got %q\nwant %q", out.String(), want)
+		t.Fatal("wrong output")
 	}
 }
 
@@ -40,7 +40,7 @@ func TestRedactorValueSplitAcrossWrites(t *testing.T) {
 		r.Write([]byte(in[cut:]))
 		r.Flush()
 		if out.String() != want {
-			t.Fatalf("cut at %d: got %q", cut, out.String())
+			t.Fatalf("cut at %d: wrong output", cut)
 		}
 	}
 	// One byte per write.
@@ -51,7 +51,7 @@ func TestRedactorValueSplitAcrossWrites(t *testing.T) {
 	}
 	r.Flush()
 	if out.String() != want {
-		t.Fatalf("byte-at-a-time: got %q", out.String())
+		t.Fatal("byte-at-a-time: wrong output")
 	}
 }
 
@@ -61,7 +61,7 @@ func TestRedactorLongestValueWinsAndShortSkipped(t *testing.T) {
 	r.Write([]byte("abcdefgh abcd ab1"))
 	r.Flush()
 	if got, want := out.String(), "[REDACTED:LONG] [REDACTED:SHORT] ab1"; got != want {
-		t.Fatalf("got %q, want %q", got, want)
+		t.Fatal("wrong output")
 	}
 }
 
@@ -70,18 +70,18 @@ func TestRedactorHoldsOnlyPossiblePrefix(t *testing.T) {
 	r := newRedactor(&out, redactTestValues)
 	r.Write([]byte("hello super"))
 	if out.String() != "hello " {
-		t.Fatalf("before flush: %q (only the possible prefix should be held)", out.String())
+		t.Fatal("before flush: only the possible prefix should be held")
 	}
 	r.Flush()
 	if out.String() != "hello super" {
-		t.Fatalf("after flush: %q", out.String())
+		t.Fatal("after flush: wrong output")
 	}
 }
 
 func TestChildEnvStripsBrokerCredentials(t *testing.T) {
 	env := childEnv([]string{"PATH=/bin", "PHOENIX_TOKEN=t", "PHOENIX_CLIENT_KEY=k", "PHOENIX_SEAL_KEY=s", "REF=phoenix://a/b"}, true)
 	if strings.Join(env, ",") != "PATH=/bin" {
-		t.Fatalf("child env = %v", env)
+		t.Fatal("wrong child env")
 	}
 }
 
@@ -97,7 +97,7 @@ func TestChildEnvStripsEveryPhoenixCredential(t *testing.T) {
 		"PHOENIX_SOMETHING_NEW=x", "NOT_PHOENIX_TOKEN=keep",
 	}, false)
 	if got := strings.Join(env, ","); got != "PATH=/bin,HOME=/home/a,NOT_PHOENIX_TOKEN=keep" {
-		t.Fatalf("child env = %s", got)
+		t.Fatal("wrong child env")
 	}
 }
 
@@ -122,11 +122,11 @@ func TestRunRedactedStdoutStderrSplitAndExitCode(t *testing.T) {
 	all := stdout.String() + stderr.String()
 	for _, secret := range []string{"supersecret-1", "hunter2hunter2", "broker-cred", "PHOENIX_TOKEN"} {
 		if strings.Contains(all, secret) {
-			t.Errorf("output contains %q:\n%s", secret, all)
+			t.Error("output contains a secret")
 		}
 	}
 	if !strings.Contains(stdout.String(), "out: [REDACTED:API_TOKEN]\n") || !strings.Contains(stderr.String(), "err: [REDACTED:DB_PASS]") {
-		t.Errorf("redaction markers missing:\nstdout %q\nstderr %q", stdout.String(), stderr.String())
+		t.Error("redaction markers missing")
 	}
 }
 
@@ -167,6 +167,6 @@ func TestCmdExecRedactOutput(t *testing.T) {
 		t.Fatalf("err = %v, want exit code 3", err)
 	}
 	if string(got) != "token=[REDACTED:API_TOKEN] cred=none\n" {
-		t.Fatalf("output = %q", got)
+		t.Fatal("wrong output")
 	}
 }
