@@ -44,6 +44,13 @@ and `--protect-key`) stops and says so. With neither, a missing
 run `--init /data` for a new install, or add the file to an old one (`{}` keeps
 the defaults).
 
+### Fixed: asking again from another address returned the first request
+
+A waiting request was matched by agent, paths and action. The same question from
+another address got the first one back, so its yes was bound to the first
+address (`bind_source_ip`) and did not work where it was needed. Each address
+now has its own request, and the human sees both.
+
 ## v0.25.0 (2026-11-24)
 
 In short: find and use secrets from a phone, answer agents' requests on one live

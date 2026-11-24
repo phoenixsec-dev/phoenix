@@ -504,8 +504,8 @@ type CreateInput struct {
 
 // Create files a new pending request. It returns created=true for a new
 // request, or the existing request with created=false when the agent already
-// has an identical pending one (same sorted paths and action). Limits,
-// cooldown and dedup are all checked under the store lock.
+// has an identical pending one (same sorted paths, action and address: a grant
+// can be bound to the address). Limits, cooldown and dedup are all checked under the store lock.
 func (s *Store) Create(in CreateInput) (Request, bool, error) {
 	if in.Agent == "" {
 		return Request{}, false, newErr(CodeInvalidRequest, "agent is required")
@@ -574,7 +574,7 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 			continue
 		}
 		if pending {
-			if r.Action == in.Action && slices.Equal(r.Paths, paths) {
+			if r.Action == in.Action && r.SourceIP == in.SourceIP && slices.Equal(r.Paths, paths) {
 				return r.clone(now), false, nil // identical pending request
 			}
 			agentPending = append(agentPending, r)
