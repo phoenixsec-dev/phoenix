@@ -23,7 +23,7 @@ const clientCertRemovedNote = "warning: PHOENIX_CLIENT_CERT and PHOENIX_CLIENT_K
 var removedCommands = map[string]removedCommand{
 	"agent-sock": {
 		why:     "the local agent socket ran inside phoenix-server, so it only worked on the server's own machine (its token and resolve subcommands minted short-lived tokens, also removed)",
-		instead: "use phoenix get, resolve or exec; the local Phoenix service will replace the socket",
+		instead: "use phoenix get, resolve or exec with a token, or the local Phoenix service (docs/local-service.md)",
 	},
 	"cert": {
 		why:     "client certificates (mTLS) were removed: hard to run, unused, and HTTPS already protects tokens in transit",

@@ -150,6 +150,7 @@ For the full first-run walkthrough, see [Getting Started](docs/getting-started.m
 | Key rotation and emergency access | [Key Management](docs/key-management.md) |
 | Server config and Docker | [Configuration](docs/configuration.md) |
 | LAN and multi-host deployment | [LAN Deployment](docs/lan-deployment.md) |
+| Containers and services without a token | [Local service](docs/local-service.md) |
 | Migrating from `.env` files | [Migration Guide](docs/migration-env-to-phoenix.md) |
 | Threat model and security boundaries | [Threat Model](docs/threat-model.md) |
 | API endpoint reference | [API Reference](docs/api-reference-index.md) |

@@ -238,6 +238,9 @@ Tell the user in chat what you asked for. The answer says how far it goes, and
 When the time or uses run out, reads say `GRANT_EXPIRED`; request again only if
 you still need it.
 
+If `phoenix` says the local service doesn't recognize the caller or isn't set up,
+tell your human; don't look for another way in.
+
 ## Root on another machine
 
 Phoenix can give you a short SSH login to another machine, once a human

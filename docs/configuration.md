@@ -41,7 +41,7 @@ phoenix-server --check-config --config /data/config.json
 | `session.roles` | Named role definitions (see below) | — |
 | `access_requests.*` | Request-use grants: agents ask a human for temporary use of exact secrets (see below) | block missing = off |
 | `ssh_ca.*` | Short-lived SSH login certificates, approved through grants. See [SSH certificates](ssh-certificates.md) | block missing = off |
-| `machines.path` | Records of machines that run the local service: hashes of their keys and what their sockets are. Made when the first machine is added | `machines.json` next to the ACL file |
+| `machines.path` | Records of machines that run the [local service](local-service.md): hashes of their keys and what their sockets are. Made when the first machine is added | `machines.json` next to the ACL file |
 | `onepassword.vault` | 1Password vault name | — |
 | `onepassword.service_account_token_env` | Token env var name | `OP_SERVICE_ACCOUNT_TOKEN` |
 | `onepassword.cache_ttl` | Runtime read/list cache duration | `60s` |
@@ -432,7 +432,7 @@ Removed in this release (see `RELEASE_NOTES.md` for why each went):
 | config | `tls` | `https_listener` |
 | config | `auth.mtls` | bearer tokens over `https_listener`; move `ca_cert`/`ca_key` into `https_listener` to keep `--reissue-cert` |
 | config | `attestation.token`, `attestation.nonce` | session roles; `source_ip` rules |
-| config | `attestation.local_agent` | nothing yet; the planned local Phoenix service replaces it |
+| config | `attestation.local_agent` | the [local service](local-service.md) on each machine |
 | config | `onepassword.enabled` | `store.backend: "1password"` (the connector stays) |
 | role | `step_up`, `step_up_ttl`, `elevates_acl`, `allowed_agents` | [access requests](access-requests.md) |
 | config | `dashboard.pin` | `dashboard.password_hash` (`phoenix-server --hash-password`) |

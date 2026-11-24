@@ -20,6 +20,15 @@ without a token or a `.env` file.
   `agents`.
 - **Audit lines of such reads** have the machine as `host`, the socket in the
   metadata and `attested: true`. Refused machine keys are `machine.auth` lines.
+- **`phoenix` without a token.** With no token and no role set it uses the socket
+  at `/run/phoenix/phoenix.sock` if there is one. `PHOENIX_AUTH` (`socket` or
+  `token`) says which, `PHOENIX_SOCKET` where, `PHOENIX_SOCKET_WAIT` how long to
+  wait. `exec`, `resolve`, `verify`, `whoami` and `openclaw-exec-provider` work over
+  it; the others exit 2 before anything is sent. With a token nothing changes,
+  except that `PHOENIX_CA_CERT` is read, and a note about removed client
+  certificates printed, by the first request and not before.
+- **Guide:** `docs/local-service.md`. Linux release archives hold `phoenix-local`
+  and `scripts/install-local.sh`.
 - **An identity can exist without a token:** `phoenix agent create --no-token`.
   `phoenix agent remove-token` takes one away (its sessions, approvals and SSH
   logins end, requests still running with it are refused; its access list and

@@ -50,7 +50,8 @@ namespaces ([Session Identity](session-identity.md)).
 ## Identities without a token
 
 `phoenix agent create <name> --no-token` makes an identity that no token logs in
-as. It is used through a socket of a machine that runs Phoenix's local service
+as. It is used through a socket of a machine that runs Phoenix's
+[local service](local-service.md)
 (`phoenix machine allow`). `phoenix agent set-token` and `remove-token` give any
 identity a token or take it away. Its access list, labels and sockets stay;
 sessions made with an older token end, and taking the token away also ends the
@@ -148,6 +149,7 @@ configuration. For temporary human-approved access to more paths, see
 | `PHOENIX_TOKEN` | Bearer token |
 | `PHOENIX_CA_CERT` | CA certificate for HTTPS verification (the server's `ca.crt`). If it is set but cannot be used, HTTPS requests fail |
 | `HTTPS_PROXY`, `NO_PROXY` | Standard proxy settings for an `https://` server; used with and without `PHOENIX_CA_CERT`. If the proxy's own address is `https://`, its CA must be in the `PHOENIX_CA_CERT` file too; whoever holds that CA can then also pose as the Phoenix server, so only add one you trust that far. Once the `PHOENIX_CA_CERT` file is loaded, a plain `http://` server is reached directly |
+| `PHOENIX_AUTH`, `PHOENIX_SOCKET`, `PHOENIX_SOCKET_WAIT` | Use a machine's [local service](local-service.md#the-clients-settings) instead of a token |
 | `PHOENIX_ALLOW_PLAINTEXT` | Hosts (comma-separated) to skip the plaintext `http://` warning for; see [LAN deployment](lan-deployment.md#plaintext-on-a-single-host-opt-out) |
 | `PHOENIX_SEAL_KEY` | Seal private key file path |
 | `PHOENIX_ROLE` | Role name for auto-mint session identity |

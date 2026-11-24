@@ -28,7 +28,7 @@ var removedRuleFields = append([]removed.Field{
 	removed.Field{Path: "require_signed", Why: "signed resolve needed client certificates, which were removed",
 		Instead: "use source_ip"},
 	removed.Field{Path: "process", Why: "the server believed whatever process UID and binary hash the caller claimed, so it checked nothing",
-		Instead: "use source_ip; real caller checks come with the local Phoenix service"},
+		Instead: "use source_ip; the local Phoenix service (docs/local-service.md) says which machine and socket a read came from"},
 	removed.Field{Path: "require_fresh_attestation", Why: "it needed short-lived tokens, which only carried caller claims and are gone",
 		Instead: "use session roles with a short max_ttl"},
 	removed.Field{Path: "credential_ttl", Why: "it only applied to require_fresh_attestation, which is gone",

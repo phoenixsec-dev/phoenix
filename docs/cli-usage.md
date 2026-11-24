@@ -304,7 +304,7 @@ command lists the Always paths. `agent list` shows `(no token)`.
 
 ## Machines
 
-A machine that runs Phoenix's local service has a key of its own, and each of
+A machine that runs Phoenix's [local service](local-service.md) has a key of its own, and each of
 its sockets is one identity. Every command here needs `admin` on `machines`
 **and** on `agents`: it is the same power as issuing tokens.
 
@@ -328,6 +328,21 @@ the key). `confirm` stops when a replacement came from a new address; add
 ACL paths are glob patterns: `ns/*` matches one level, `ns/**` matches
 recursively. `agent create` takes the `agent set` options too. What they mean:
 [Who, authority and kind](authentication.md#who-authority-and-kind). See [ACL path patterns](authentication.md#acl-path-patterns).
+
+## Without a token: the local service's socket
+
+With no token and no role set, `phoenix` uses the socket of the machine's
+[local service](local-service.md) if there is one.
+
+| Variable | Meaning |
+|---|---|
+| `PHOENIX_AUTH` | `socket` or `token` says which. A token or a role wins unless it is `socket` |
+| `PHOENIX_SOCKET` | The socket (default `/run/phoenix/phoenix.sock`) |
+| `PHOENIX_SOCKET_WAIT` | Seconds to wait for it (default 10, 0 tries once) |
+
+`exec`, `resolve`, `verify`, `openclaw-exec-provider` and `whoami` work over it.
+Every other command that asks the server exits 2 and says so, before anything is
+sent. Exit 69 means the service did not answer.
 
 ## Sealed key pairs
 
