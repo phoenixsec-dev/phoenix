@@ -69,4 +69,14 @@ assert_eq "$rc" 60 "curl must reject the certificate for another name (exit 60)"
 stop_server
 rc=0; "$PHOENIX_SERVER_BIN" --https >"$RUN_DIR/https-alone" 2>&1 || rc=$?
 assert_eq "$rc" 2 "--https without --init"
+# A config that was named must exist and not be empty: the defaults would look
+# like another fresh install.
+for args in "--config $RUN_DIR/typo.json" "--config=" "--config= --check-config"; do
+  rc=0
+  # shellcheck disable=SC2086 # the words of one command line
+  timeout 5 "$PHOENIX_SERVER_BIN" $args >"$RUN_DIR/named.out" 2>&1 || rc=$?
+  [[ "$rc" -ne 0 && "$rc" -ne 124 ]] || die "phoenix-server $args did not refuse (rc=$rc)"
+  assert_contains "$(cat "$RUN_DIR/named.out")" "--config" "phoenix-server $args must say why"
+done
+
 ok "Scenario 24 PASS"

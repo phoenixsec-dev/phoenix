@@ -41,7 +41,8 @@ reference the server gave no value for now fails.
 
 A config file that did not exist meant the defaults. Now a file named with
 `--config` or `PHOENIX_CONFIG` must exist, or the server (and `--reissue-cert`
-and `--protect-key`) stops and says so. With neither, a missing
+and `--protect-key`) stops and says so. So does an empty `--config`, as an unset
+variable gives. With neither, a missing
 `/data/config.json` still means the defaults. The Docker image names
 `/data/config.json`, so **a container that ran without a config file now stops:**
 run `--init /data` for a new install, or add the file to an old one (`{}` keeps

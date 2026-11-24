@@ -69,6 +69,12 @@ func main() {
 		os.Exit(2)
 	}
 
+	// A variable that was not set, and not the same as leaving --config out.
+	if flagSet("config") && *configPath == "" {
+		fmt.Fprintln(os.Stderr, "phoenix-server --config is empty: give it a path, or leave it out for PHOENIX_CONFIG or /data/config.json.")
+		os.Exit(2)
+	}
+
 	if *initHTTPS && *initDir == "" {
 		fmt.Fprintln(os.Stderr, "phoenix-server --https only works together with --init; for an existing install set https_listener.enabled to true in its config.")
 		os.Exit(2)
@@ -387,12 +393,14 @@ func loadConfig(flagValue string) (*config.Config, error) {
 	} else if os.Getenv("PHOENIX_CONFIG") != "" {
 		named = "PHOENIX_CONFIG"
 	}
-	if named != "" {
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("%s names %s, which does not exist. Check the path; for a new install run phoenix-server --init %s first", named, path, filepath.Dir(path))
-		}
+	if named == "" {
+		return config.Load(path)
 	}
-	return config.Load(path)
+	cfg, err := config.LoadExisting(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%s names %s, which does not exist. Check the path; for a new install run phoenix-server --init %s first", named, path, filepath.Dir(path))
+	}
+	return cfg, err
 }
 
 // realConfigPath is the full path of the config file pages tell the owner to
@@ -418,10 +426,7 @@ func realConfigPath(path string) string {
 // config (including one with removed settings) before deploying a new
 // version. Every file is checked, so one run lists every problem.
 func runCheckConfig(path string) error {
-	if _, err := os.Stat(path); err != nil {
-		return err
-	}
-	cfg, err := config.Load(path)
+	cfg, err := config.LoadExisting(path)
 	if err != nil {
 		return err
 	}
