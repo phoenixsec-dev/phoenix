@@ -1212,3 +1212,26 @@ func TestRefCodeNeedsAValue(t *testing.T) {
 		t.Errorf("a refusal counts as %q", got)
 	}
 }
+
+// A-EN-2 on a first enrolment: a thief's key waits, learns no socket names and
+// is served nothing, also after an admin confirmed another fingerprint.
+func TestStolenFirstCode(t *testing.T) {
+	e := newMachineEnv(t, false)
+	add := e.admin("POST", "/v1/machines", `{"name":"fresh"}`, 201)
+	e.allow("fresh", "app", "app")
+	e.id, e.key = add["id"].(string), machine.NewKey()
+	if a := e.send("POST", "/v1/machine/enroll", nil, enrolBody(add["code"].(string), e.key)); a.code != 200 {
+		t.Fatalf("enrol: %v", a)
+	}
+	confirm := fmt.Sprintf(`{"enrolment_id":%q,"fingerprint":%q}`, add["enrolment_id"], machine.Fingerprint(crypto.HashToken(machine.NewKey())))
+	if m := e.admin("POST", "/v1/machines/fresh/confirm", confirm, 403); m["code"] != machine.CodeFingerprintMismatch {
+		t.Error("the confirm was not refused for its fingerprint")
+	}
+	if m, _ := e.store.Get("fresh"); m.Active != nil {
+		t.Error("the machine is active")
+	}
+	e.want(e.resolve("test/a"), 403, CodeMachineNotConfirmed)
+	if a := e.send("GET", "/v1/machine/config", e.headers(""), ""); !reflect.DeepEqual(a.json(), map[string]any{"status": "awaiting_confirm", "name": "fresh"}) {
+		t.Errorf("config: %v", a)
+	}
+}

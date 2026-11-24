@@ -1078,6 +1078,9 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !costsUse && s.writeLoginEnded(w, r, info) {
+		return // once more: sealing took its time too
+	}
 	if reason := s.useGrants(info, ip, "read_value", []string{path}, []*grant.Grant{dec.Grant}, false)[0]; reason != "" {
 		s.writeDataDenial(w, r, info, "read_value", path, ip, reason)
 		return
@@ -1855,6 +1858,9 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		deliveries = append(deliveries, d)
 	}
 
+	if tokenEnded() { // the last refs may have been refused without a read
+		return
+	}
 	// Everything that may be delivered is ready. Spend grant uses last, so a
 	// use goes only with a value that is really handed over.
 	if !(req.AllOrNothing && len(errors) > 0) {

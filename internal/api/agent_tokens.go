@@ -165,8 +165,8 @@ func unusableToken(tok string) string {
 		return "token is required"
 	case strings.HasPrefix(tok, session.TokenPrefix):
 		return "a token cannot start with " + session.TokenPrefix + ": that is for role sessions"
-	case strings.ContainsFunc(tok, unicode.IsControl), tok != strings.TrimSpace(tok), !utf8.ValidString(tok):
-		return "a token cannot have control characters, or spaces around it: no request could carry it"
+	case strings.ContainsFunc(tok, unicode.IsControl), strings.HasSuffix(tok, " "), !utf8.ValidString(tok):
+		return "a token cannot have control characters or end with a space: no request could carry it"
 	}
 	return ""
 }

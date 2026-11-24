@@ -123,6 +123,7 @@ func checkRecord(id string, m *Machine) error {
 	if p := m.Pending; p != nil {
 		redeemed := p.KeyHash != ""
 		if !enrolmentRE.MatchString(p.EnrolmentID) || !ValidKeyHash(p.CodeHash) || p.CodeExpires.IsZero() || redeemed == p.ConfirmBy.IsZero() ||
+			!redeemed && (p.Fingerprint != "" || p.EnrolAddress != "") ||
 			redeemed && (!ValidKeyHash(p.KeyHash) || p.Fingerprint != Fingerprint(p.KeyHash)) ||
 			m.Active != nil && m.Active.EnrolmentID == p.EnrolmentID {
 			return fmt.Errorf("machine %q: the pending enrolment is not valid", m.Name)
@@ -138,11 +139,12 @@ func checkRecord(id string, m *Machine) error {
 		}
 	}
 	// The lock is only off because an admin said "any", which empties the list.
-	// With the lock on the list is empty only before the first confirm.
+	// With the lock on the list is empty only before the first confirm, which
+	// puts exactly one address on it; only an admin puts more.
 	n := len(m.AllowedAddresses)
 	if !m.AddressLock && (!m.AddressesSetByAdmin || n > 0) ||
 		m.AddressLock && n == 0 && (m.Active != nil || m.AddressesSetByAdmin) ||
-		n > 0 && m.Active == nil && !m.AddressesSetByAdmin {
+		!m.AddressesSetByAdmin && (m.Active == nil && n > 0 || m.Active != nil && n != 1) {
 		return fmt.Errorf("machine %q: its address lock and addresses do not fit together", m.Name)
 	}
 	for name, so := range m.Sockets {

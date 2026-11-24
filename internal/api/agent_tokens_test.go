@@ -18,6 +18,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/crypto"
+	"github.com/phoenixsec/phoenix/internal/grant"
 )
 
 // T-NT-2, 4: making an identity without a token, and seeing which have one.
@@ -396,7 +397,7 @@ func TestTokenReplacedWhileReadingSpendsNoUse(t *testing.T) {
 // be taken away and given back.
 func TestSetTokenTakesWhatCreateTakes(t *testing.T) {
 	e := newMachineEnv(t, false)
-	for i, tok := range []string{"two words", "caf\u00e9"} {
+	for i, tok := range []string{"two words", "caf\u00e9", " leading", "\u00a0nbsp\u00a0"} {
 		login := func() int {
 			return e.send("GET", "/v1/whoami", http.Header{"Authorization": {"Bearer " + tok}}, "").code
 		}
@@ -409,5 +410,71 @@ func TestSetTokenTakesWhatCreateTakes(t *testing.T) {
 			t.Errorf("token %d: login after create %d, remove %d, set %d", i, made, gone, again)
 		}
 		e.admin("DELETE", "/v1/agents/svc", "", 200)
+	}
+}
+
+// The token is taken away after the last read, before a ref that is refused
+// without one: the values read before it are not handed over.
+func TestTokenRemovedBeforeRefusedRef(t *testing.T) {
+	for _, target := range []string{"/v1/resolve", "/v1/resolve-approved", "/v1/resolve?dry_run=true", "/v1/resolve-approved?dry_run=true"} {
+		for _, last := range []string{"bad", "phoenix://none/x"} {
+			for _, all := range []bool{false, true} {
+				e := newCredEnv(t)
+				anyAgent := func(acl.Agent) error { return nil }
+				if err := errors.Join(e.srv.acl.StageAlways("worker", acl.AlwaysOrigin{RequestID: "req_x", By: "someone"}, []string{"test/a"}, anyAgent),
+					e.srv.acl.FinishAlways("worker", "req_x", anyAgent)); err != nil {
+					t.Fatal(err)
+				}
+				e.srv.beforeResolveRef = func(i int) {
+					if i == 1 {
+						if code, _ := e.do("POST", "/v1/agent-tokens/remove", "admin-token", `{"name":"worker"}`); code != 200 {
+							t.Errorf("remove: %d", code)
+						}
+					}
+				}
+				code, body := e.do("POST", target, "old-token", fmt.Sprintf(`{"refs":["phoenix://test/a",%q],"all_or_nothing":%v}`, last, all))
+				if code != 401 || strings.Contains(body, "values") {
+					t.Errorf("%s, then %s, all_or_nothing %v: %d, want 401 and nothing", target, last, all, code)
+				}
+			}
+		}
+	}
+}
+
+// pausedFS runs a hook while the grant store saves.
+type pausedFS struct {
+	grant.OSFS
+	hook func()
+}
+
+func (p *pausedFS) WriteFileAtomic(name string, data []byte, perm os.FileMode) error {
+	if p.hook != nil {
+		p.hook()
+	}
+	return p.OSFS.WriteFileAtomic(name, data, perm)
+}
+
+// The token is replaced while the use is being saved. A use that is spent goes
+// with a value, and a refusal spends none.
+func TestTokenReplacedWhileSpending(t *testing.T) {
+	for _, read := range [][3]string{{"GET", "/v1/secrets/infra/other", ""}, {"POST", "/v1/resolve", refsBody("infra/other")}, {"POST", "/v1/resolve-approved", refsBody("infra/other")}} {
+		fs := &pausedFS{}
+		e := newGrantEnv(t, func(o *grant.Options) { o.FS = fs })
+		e.set(func(s *config.AccessRequestsSettings) { s.RequireSealed = false })
+		id := e.request(t, courierTok, "infra/other")
+		gid := expect(t, e.do("POST", "/v1/access-requests/"+id+"/approve-limited", approverTok, `{"uses":1}`), http.StatusOK, "")["grant_id"]
+		ran := false
+		fs.hook = func() {
+			if !ran {
+				ran = true
+				expect(t, e.do("POST", "/v1/agent-tokens/set", adminTok, `{"name":"courier","token":"another-token"}`), http.StatusOK, "")
+			}
+		}
+		w := e.do(read[0], read[1], courierTok, read[2])
+		g, ok := e.store.GetGrant(fmt.Sprint(gid))
+		delivered := w.Code == http.StatusOK && strings.Contains(w.Body.String(), "other-secret-value")
+		if !ran || !ok || delivered != (g.UseCount == 1) {
+			t.Errorf("%s %s: ran %v, grant found %v, delivered %v, %d uses", read[0], read[1], ran, ok, delivered, g.UseCount)
+		}
 	}
 }

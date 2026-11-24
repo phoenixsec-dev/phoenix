@@ -474,27 +474,28 @@ func TestBadFilesRefused(t *testing.T) {
 	e.active("nas")
 	good := readFile(t, e.path)
 	for name, data := range map[string]string{
-		"empty":                "",
-		"cut off":              good[:len(good)/2],
-		"trailing":             good + "{}",
-		"other json":           `{"agents":{}}`,
-		"no machines":          `{}`,
-		"null":                 `null`,
-		"newer field":          strings.Replace(good, `"hostname"`, `"future": 1, "hostname"`, 1),
-		"wrong id":             strings.Replace(good, `"id": "mch_`, `"id": "mch_0`, 1),
-		"not an object":        `[]`,
-		"no lock":              strings.Replace(good, `"address_lock": true,`, ``, 1),
-		"null lock":            strings.Replace(good, `"address_lock": true`, `"address_lock": null`, 1),
-		"no addresses":         strings.Replace(good, `"addresses_set_by_admin": false,`, ``, 1),
-		"no key":               regexp.MustCompile(`(?s)"active": \{.*?\},`).ReplaceAllString(good, ``),
-		"bad key":              regexp.MustCompile(`"key_hash": "[^"]*"`).ReplaceAllString(good, `"key_hash": "x"`),
-		"unlocked by nobody":   strings.Replace(good, `"address_lock": true`, `"address_lock": false`, 1),
-		"unlocked with a list": strings.NewReplacer(`"address_lock": true`, `"address_lock": false`, `"addresses_set_by_admin": false`, `"addresses_set_by_admin": true`).Replace(good),
-		"locked, no list":      regexp.MustCompile(`(?s)"allowed_addresses": \[.*?\]`).ReplaceAllString(good, `"allowed_addresses": []`),
-		"address form":         strings.Replace(good, `"`+addr+`"`, `"::ffff:`+addr+`"`, 1),
-		"confirmed by nobody":  strings.Replace(good, `"confirmed_by": "admin"`, `"confirmed_by": ""`, 1),
-		"never confirmed":      regexp.MustCompile(`"confirmed_at": "[^"]*"`).ReplaceAllString(good, `"confirmed_at": "0001-01-01T00:00:00Z"`),
-		"bad enrolment":        regexp.MustCompile(`"enrolment_id": "[^"]*"`).ReplaceAllString(good, `"enrolment_id": ""`),
+		"empty":                              "",
+		"cut off":                            good[:len(good)/2],
+		"trailing":                           good + "{}",
+		"other json":                         `{"agents":{}}`,
+		"no machines":                        `{}`,
+		"null":                               `null`,
+		"newer field":                        strings.Replace(good, `"hostname"`, `"future": 1, "hostname"`, 1),
+		"wrong id":                           strings.Replace(good, `"id": "mch_`, `"id": "mch_0`, 1),
+		"not an object":                      `[]`,
+		"no lock":                            strings.Replace(good, `"address_lock": true,`, ``, 1),
+		"null lock":                          strings.Replace(good, `"address_lock": true`, `"address_lock": null`, 1),
+		"no addresses":                       strings.Replace(good, `"addresses_set_by_admin": false,`, ``, 1),
+		"no key":                             regexp.MustCompile(`(?s)"active": \{.*?\},`).ReplaceAllString(good, ``),
+		"bad key":                            regexp.MustCompile(`"key_hash": "[^"]*"`).ReplaceAllString(good, `"key_hash": "x"`),
+		"unlocked by nobody":                 strings.Replace(good, `"address_lock": true`, `"address_lock": false`, 1),
+		"unlocked with a list":               strings.NewReplacer(`"address_lock": true`, `"address_lock": false`, `"addresses_set_by_admin": false`, `"addresses_set_by_admin": true`).Replace(good),
+		"locked, no list":                    regexp.MustCompile(`(?s)"allowed_addresses": \[.*?\]`).ReplaceAllString(good, `"allowed_addresses": []`),
+		"two addresses, not set by an admin": strings.Replace(good, `"`+addr+`"`, `"`+addr+`", "192.0.2.99"`, 1),
+		"address form":                       strings.Replace(good, `"`+addr+`"`, `"::ffff:`+addr+`"`, 1),
+		"confirmed by nobody":                strings.Replace(good, `"confirmed_by": "admin"`, `"confirmed_by": ""`, 1),
+		"never confirmed":                    regexp.MustCompile(`"confirmed_at": "[^"]*"`).ReplaceAllString(good, `"confirmed_at": "0001-01-01T00:00:00Z"`),
+		"bad enrolment":                      regexp.MustCompile(`"enrolment_id": "[^"]*"`).ReplaceAllString(good, `"enrolment_id": ""`),
 	} {
 		if data == good {
 			t.Fatalf("%s: nothing was broken", name)
@@ -502,6 +503,17 @@ func TestBadFilesRefused(t *testing.T) {
 		os.WriteFile(e.path, []byte(data), 0600)
 		if _, err := Open(Options{Path: e.path}); err == nil || !strings.Contains(err.Error(), e.path) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// An enrolment nobody redeemed has no key and no address.
+	e = newEnv(t)
+	e.add("nas", false)
+	good = readFile(t, e.path)
+	for _, field := range []string{"fingerprint", "enrol_address"} {
+		data := strings.Replace(good, `"`+field+`": ""`, `"`+field+`": "`+addr+`"`, 1)
+		os.WriteFile(e.path, []byte(data), 0600)
+		if _, err := Open(Options{Path: e.path}); err == nil || data == good {
+			t.Errorf("unredeemed with %s: loaded", field)
 		}
 	}
 	// States of a pending enrolment that no transition makes.
@@ -526,11 +538,13 @@ func TestBadFilesRefused(t *testing.T) {
 		}
 	}
 	os.WriteFile(e.path, []byte(good), 0600)
-	e.open() // and the good one still loads
-	if _, _, err := e.s.SetAddresses("nas", nil, true); err != nil {
-		t.Fatal(err)
+	e.open()                                                     // and the good one still loads
+	for _, list := range [][]string{{addr, "192.0.2.99"}, nil} { // an admin's list, and unlocked
+		if _, _, err := e.s.SetAddresses("nas", list, list == nil); err != nil {
+			t.Fatal(err)
+		}
+		e.open()
 	}
-	e.open() // so does one an admin unlocked
 	// A FIFO must not be waited on.
 	os.Remove(e.path)
 	if err := syscall.Mkfifo(e.path, 0600); err != nil {
@@ -624,6 +638,9 @@ func TestConcurrentTransitions(t *testing.T) {
 						continue
 					}
 					if en, err := e.s.Enroll(a.Code, crypto.HashToken(NewKey()), "nas", addr); err == nil {
+						if en.EnrolmentID != a.EnrolmentID {
+							t.Error("a code was redeemed for another attempt")
+						}
 						_, _, _ = e.s.Confirm("nas", en.EnrolmentID, en.Fingerprint, false, "admin")
 					}
 				case 2:
