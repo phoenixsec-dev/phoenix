@@ -56,6 +56,8 @@ var allCommands = []string{
 	"exec", "verify", "status", "policy show", "policy test", "rotate-master",
 	"emergency get", "sessions list", "sessions info", "sessions revoke",
 	"keypair generate", "keypair show", "request", "request status", "ssh",
+	"agent set-token", "agent remove-token", "machine add", "machine list", "machine confirm",
+	"machine remove", "machine addresses", "machine allow", "machine disallow",
 	"whoami", "pending", "approve", "deny", "grants", "grants revoke", "mcp-server",
 	"version", "help", "--version", "-V", "--help", "-h",
 }

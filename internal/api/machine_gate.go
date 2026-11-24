@@ -51,6 +51,11 @@ func machineInfo(r *http.Request) *authInfo {
 	return info
 }
 
+// contextWithMachine is r's context with the gate's auth result.
+func contextWithMachine(r *http.Request, info *authInfo) context.Context {
+	return context.WithValue(r.Context(), machineInfoKey{}, info)
+}
+
 // hasMachineScheme reports whether any Authorization value is a machine key.
 func hasMachineScheme(r *http.Request) bool {
 	for _, v := range r.Header.Values("Authorization") {
@@ -191,7 +196,7 @@ func (s *Server) serveMachine(w http.ResponseWriter, r *http.Request) {
 		s.afterMachineAuth()
 	}
 	// 11.
-	s.mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), machineInfoKey{}, info)))
+	s.mux.ServeHTTP(w, r.WithContext(contextWithMachine(r, info)))
 }
 
 // machineAllowed checks the limiter for machine credentials, which is separate

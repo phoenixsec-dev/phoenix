@@ -208,10 +208,16 @@ func main() {
 			err = cmdAgentList()
 		case "delete":
 			err = cmdAgentDelete(args[1:])
+		case "set-token":
+			err = cmdAgentSetToken(args[1:])
+		case "remove-token":
+			err = cmdAgentRemoveToken(args[1:])
 		default:
 			fmt.Fprintf(os.Stderr, "unknown agent subcommand: %s\n", args[0])
 			os.Exit(1)
 		}
+	case "machine":
+		err = cmdMachine(args)
 	case "resolve":
 		err = cmdResolve(args)
 	case "openclaw-exec-provider":
@@ -345,6 +351,18 @@ Usage:
   phoenix agent show [name]                   Show who, authority, kind and former names
   phoenix agent list                          List agents
   phoenix agent delete <name>                 Delete an agent
+  phoenix agent create <name> --no-token --acl ...
+                                              An identity for a machine's socket; no token logs in as it
+  phoenix agent set-token <name> [--token-stdin]
+                                              Give an agent a (new) token; nothing else changes
+  phoenix agent remove-token <name>           Take its token away; its access and sockets stay
+  phoenix machine add <name> [--again]        Add a machine (or give it a new key): prints a one-time code
+  phoenix machine confirm <name> <string> [--new-address]
+                                              Confirm it by what its own screen shows
+  phoenix machine allow <name> --socket <s> --as <identity>
+  phoenix machine disallow <name> --socket <s>
+                                              Say which identity a machine's socket is, or that it is off
+  phoenix machine list | remove <name> | addresses <name> <ip>...|any
   phoenix resolve <ref> [ref...]               Resolve phoenix:// references to values
   phoenix openclaw-exec-provider               OpenClaw SecretRef exec provider (stdin/stdout JSON)
   phoenix ssh <machine> [-r "why"] [-- cmd]   Log in to a machine with a human's temporary approval
@@ -1133,7 +1151,7 @@ func cmdAgentCreate(args []string) error {
 	}
 
 	var name, agentToken, aclStr string
-	var force bool
+	var force, noToken bool
 	labels := map[string]any{}
 	i := 0
 	if i < len(args) && !isOption("agent create", args[i]) {
@@ -1154,6 +1172,8 @@ func cmdAgentCreate(args []string) error {
 			}
 		case "--force":
 			force = true
+		case "--no-token":
+			noToken = true
 		default:
 			if i+1 < len(args) {
 				ok, err := labelOption(labels, args[i], args[i+1])
@@ -1168,7 +1188,10 @@ func cmdAgentCreate(args []string) error {
 		i++
 	}
 
-	if name == "" || agentToken == "" {
+	if noToken && (agentToken != "" || force) {
+		return fmt.Errorf("--no-token makes a new identity without a token; leave out -t and --force (to take a token away: phoenix agent remove-token)")
+	}
+	if name == "" || (agentToken == "" && !noToken) {
 		return fmt.Errorf("usage: phoenix agent create <name> -t <token> [--acl <path:action,action;path:action>] [--force]")
 	}
 
@@ -1208,6 +1231,10 @@ func cmdAgentCreate(args []string) error {
 		"name":        name,
 		"token":       agentToken,
 		"permissions": permissions,
+	}
+	if noToken {
+		delete(reqBody, "token")
+		reqBody["no_token"] = true
 	}
 	maps.Copy(reqBody, labels)
 	body, _ := json.Marshal(reqBody)
@@ -1259,11 +1286,22 @@ func cmdAgentList() error {
 	}
 
 	var result struct {
-		Agents []string `json:"agents"`
+		Agents     []string `json:"agents"`
+		Identities []struct {
+			Name     string `json:"name"`
+			HasToken *bool  `json:"has_token"`
+		} `json:"identities"`
 	}
 	json.NewDecoder(resp.Body).Decode(&result)
 
+	noToken := map[string]bool{}
+	for _, id := range result.Identities {
+		noToken[id.Name] = id.HasToken != nil && !*id.HasToken
+	}
 	for _, name := range result.Agents {
+		if noToken[name] {
+			name += "  (no token)"
+		}
 		fmt.Println(name)
 	}
 	return nil
