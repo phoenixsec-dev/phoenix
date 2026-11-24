@@ -51,10 +51,11 @@ func (s *Server) broughtKey(agent, sent string) (string, *ApprovalError) {
 }
 
 // NewSealKey says what a yes to rq would do with the key it brings: key is the
-// one that would be registered ("" when there is nothing to register), and
-// blocked is set when the agent has another one, so a yes is refused.
+// one that would be registered ("" when there is nothing to register, or the
+// token that asked was replaced), and blocked is set when the agent has another
+// one, so a yes is refused.
 func (s *Server) NewSealKey(rq grant.Request) (key string, blocked bool) {
-	if rq.SealKey == "" {
+	if rq.SealKey == "" || !s.RequestTokenCurrent(rq) {
 		return "", false
 	}
 	switch s.sealKeyOf(rq.Agent) {

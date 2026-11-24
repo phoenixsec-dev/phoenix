@@ -74,14 +74,11 @@ func (a *ACL) StageAlways(agent string, origin AlwaysOrigin, paths []string, sea
 		return err
 	}
 	a.config.Agents[agent] = updated
-	if a.path == "" {
-		return nil
-	}
-	if err := a.saveLocked(); err != nil {
-		a.config.Agents[agent] = old // what the file may hold is inactive
-		return err
-	}
-	return nil
+	// If only the final sync failed, it stays staged here as in the file: inactive.
+	return a.saveOrUndo(func() {
+		old.Serial = a.config.Agents[agent].Serial // the save may have given it one
+		a.config.Agents[agent] = old
+	})
 }
 
 // FinishAlways switches on what a request staged: its rules when the answer was

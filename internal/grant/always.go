@@ -105,6 +105,7 @@ func (s *Store) commitStaged(next *state, nr *Request, ev Event, paths []string)
 		if errors.As(err, &ge) {
 			return ge
 		}
+		s.dropStaged(nr.ID) // it may be in the file, though not safely
 		return &Error{Code: CodeACLWriteFailed, Msg: "could not save the agent's access list; nothing changed", Err: err}
 	}
 	if err := s.commitAudited(next, opApprove, ev); err != nil {

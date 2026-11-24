@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -249,6 +251,46 @@ func TestKeyForAnAllowedSealedPath(t *testing.T) {
 	e.approve(t, e.ask(t, e.sealPub, "infra/other"), `{"seal_public_key":"`+e.sealPub+`"}`)
 	if got := e.openSealed(t, e.sealedGet("infra/other", freshTok)); got != "other-secret-value" {
 		t.Fatalf("read %q", got)
+	}
+}
+
+// onRead runs f before the body's first byte is read.
+type onRead struct {
+	io.Reader
+	f func()
+}
+
+func (o *onRead) Read(p []byte) (int, error) {
+	if o.f != nil {
+		o.f()
+		o.f = nil
+	}
+	return o.Reader.Read(p)
+}
+
+// The token is replaced while the body is still coming in. The old login gets
+// 401: it learns nothing about the new token's key and leaves no request.
+func TestKeyFromAReplacedToken(t *testing.T) {
+	for name, newKey := range map[string]string{"no key now": "", "another key now": otherKey()} {
+		t.Run(name, func(t *testing.T) {
+			e := newKeyEnv(t)
+			req := httptest.NewRequest("POST", "/v1/access-requests", &onRead{strings.NewReader(askBody(e.sealPub, "infra/other")), func() {
+				if err := e.srv.acl.UpdateAgent("fresh", "fresh-2", nil); err != nil {
+					t.Error(err)
+				}
+				if newKey != "" {
+					if err := e.srv.acl.SetAgentSealKey("fresh", newKey); err != nil {
+						t.Error(err)
+					}
+				}
+			}})
+			req.Header.Set("Authorization", "Bearer "+freshTok)
+			w := httptest.NewRecorder()
+			e.srv.ServeHTTP(w, req)
+			if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "SEAL_KEY") || len(e.store.ListRequests("fresh", "")) != 0 {
+				t.Fatalf("%d %s", w.Code, w.Body.String())
+			}
+		})
 	}
 }
 
