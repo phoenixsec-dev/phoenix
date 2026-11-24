@@ -13,14 +13,17 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/phoenixsec/phoenix/internal/localops"
 )
 
 // Using Phoenix without a token, through a socket of the machine's own service
 // (phoenix-local). Nothing that could log in is sent there: the socket itself
 // says who is calling. See docs/local-service.md.
 
-// defaultSocket is where a container or a unit finds its socket.
-const defaultSocket = "/run/phoenix/phoenix.sock"
+// defaultSocket is where a container or a unit finds its socket. Only a test
+// changes it.
+var defaultSocket = "/run/phoenix/phoenix.sock"
 
 // exitNotAnswering is the exit status when the local service does not answer.
 const exitNotAnswering = 69
@@ -34,6 +37,14 @@ const (
 	busyPause    = 500 * time.Millisecond
 	maxAgain     = 2
 )
+
+// socketTry is the longest one try may take; the service itself always answers
+// sooner. Only a test changes it.
+var socketTry = 60 * time.Second
+
+// noAnswer is the service's own text for an answer that did not arrive, used
+// also when it was the service that fell silent.
+const noAnswer = "No answer from the Phoenix server. Nothing was changed. Try again."
 
 // cliError is an error with its own exit status.
 type cliError struct {
@@ -60,14 +71,15 @@ func chooseSocket() (string, error) {
 	if path == "" {
 		path = defaultSocket
 	}
-	switch auth := os.Getenv("PHOENIX_AUTH"); auth {
+	switch os.Getenv("PHOENIX_AUTH") {
 	case "socket":
 		return path, nil
 	case "token":
 		return "", nil
 	case "":
 	default:
-		return "", &cliError{fmt.Sprintf("PHOENIX_AUTH must be socket or token, not %q", auth), 2}
+		// Not its value: it may be a token that landed in the wrong variable.
+		return "", &cliError{"PHOENIX_AUTH must be socket or token", 2}
 	}
 	if currentToken() != "" || os.Getenv("PHOENIX_TOKEN") != "" || os.Getenv("PHOENIX_ROLE") != "" {
 		return "", nil
@@ -103,10 +115,15 @@ func refuseInSocketMode() error {
 	if err != nil || path == "" {
 		return err
 	}
+	return notAvailable()
+}
+
+// notAvailable is what a command that needs a token says.
+func notAvailable() error {
 	return &cliError{fmt.Sprintf("`phoenix %s` is not available through the local Phoenix service yet. Use `phoenix exec`, or a token (PHOENIX_TOKEN).", currentCommand), 2}
 }
 
-// socketWait is how long to keep trying in all.
+// socketWait is how long to wait and begin other tries.
 func socketWait() (time.Duration, error) {
 	s := os.Getenv("PHOENIX_SOCKET_WAIT")
 	if s == "" {
@@ -114,7 +131,7 @@ func socketWait() (time.Duration, error) {
 	}
 	n, err := strconv.ParseUint(s, 10, 16)
 	if err != nil {
-		return 0, &cliError{fmt.Sprintf("PHOENIX_SOCKET_WAIT must be a whole number of seconds up to 65535, not %q", s), 2}
+		return 0, &cliError{"PHOENIX_SOCKET_WAIT must be a whole number of seconds up to 65535", 2}
 	}
 	return time.Duration(n) * time.Second, nil
 }
@@ -129,9 +146,12 @@ var serviceCodes = map[string]bool{"NOT_RECOGNIZED": true, "NOT_SET_UP": true, "
 	"REQUEST_REFUSED": true, "BUSY": true, "SERVER_UNREACHABLE": true, "NO_ANSWER": true}
 
 // sendOverSocket sends one request to the local service, waiting for it and
-// trying again within one budget. Both things it can ask for are reads, so
-// asking twice is safe.
+// trying again within one budget: a try that begins within it may still take
+// socketTry. Both things it can ask for are reads, so asking twice is safe.
 func sendOverSocket(ctx context.Context, path, method, target string, payload []byte, hasBody bool, headers map[string]string) (*http.Response, error) {
+	if op, ok := localops.Match(method, target); !ok || !op.Forwarded {
+		return nil, notAvailable() // whoever asked; nothing is sent
+	}
 	budget, err := socketWait()
 	if err != nil {
 		return nil, err
@@ -159,7 +179,7 @@ func sendOverSocket(ctx context.Context, path, method, target string, payload []
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
 		default:
-			err = &cliError{fmt.Sprintf("Phoenix's local service gave no complete answer (%s). Try again.", path), exitNotAnswering}
+			err = &cliError{noAnswer, 1}
 			again++
 		}
 		if again > maxAgain || time.Now().Add(pause).After(end) {
@@ -169,6 +189,9 @@ func sendOverSocket(ctx context.Context, path, method, target string, payload []
 		case <-ctx.Done():
 			return nil, err
 		case <-time.After(pause):
+		}
+		if time.Now().After(end) {
+			return nil, err
 		}
 	}
 }
@@ -193,6 +216,8 @@ func dialReason(err error) string {
 // askSocketOnce sends the request on a connection of its own and reads the
 // whole answer. code is the answer's denial code, if it is a refusal.
 func askSocketOnce(ctx context.Context, path, method, target string, payload []byte, hasBody bool, headers map[string]string) (*http.Response, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, socketTry)
+	defer cancel()
 	var body io.Reader
 	if hasBody {
 		body = bytes.NewReader(payload)
@@ -257,11 +282,14 @@ func whoamiOverSocket() error {
 	if _, err := apiJSON("GET", "/v1/whoami", nil, &w); err != nil {
 		return err
 	}
+	if w.Agent == "" || w.Machine == "" || w.Socket == "" {
+		return errors.New("the answer does not say who this is; is that a socket of the local Phoenix service?")
+	}
 	identity := cleanServerText(w.Agent)
 	if w.Authority != "" {
 		identity += "   (authority " + cleanServerText(w.Authority) + ")"
 	}
-	fmt.Printf("auth:      local service\nmachine:   %s\nsocket:    %s\nidentity:  %s\n", orDash(w.Machine), orDash(w.Socket), identity)
+	fmt.Printf("auth:      local service\nmachine:   %s\nsocket:    %s\nidentity:  %s\n", cleanServerText(w.Machine), cleanServerText(w.Socket), identity)
 	for _, r := range w.ACL {
 		fmt.Printf("access:    %s  %s\n", cleanPath(r.Path), cleanList(r.Actions, ","))
 	}

@@ -424,7 +424,7 @@ Environment:
   PHOENIX_TOKEN        Bearer token for authentication
   PHOENIX_AUTH         socket or token: which to use (default: a token or role if set, else the socket)
   PHOENIX_SOCKET       The local service's socket (default: /run/phoenix/phoenix.sock)
-  PHOENIX_SOCKET_WAIT  Seconds to wait for it (default: 10)
+  PHOENIX_SOCKET_WAIT  Seconds to wait for it and begin another try (default: 10)
   PHOENIX_CA_CERT      CA certificate for TLS verification
   PHOENIX_ALLOW_PLAINTEXT Hosts (comma list) to skip the plaintext http:// warning for
   PHOENIX_SEAL_KEY     Seal private key file (enables sealed mode)

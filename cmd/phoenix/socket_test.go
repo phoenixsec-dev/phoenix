@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -185,7 +187,7 @@ func TestAuthMode(t *testing.T) {
 
 	for _, args := range [][]string{execX, {"whoami"}, {"get", "app/x"}, {"pending"}} {
 		r := runCLI(t, []string{"PHOENIX_AUTH=junk", "PHOENIX_SOCKET=" + f.path}, args...)
-		if r.exit != 2 || !strings.Contains(r.errOut, "PHOENIX_AUTH must be socket or token") {
+		if r.exit != 2 || r.errOut != "error: PHOENIX_AUTH must be socket or token\n" {
 			t.Errorf("junk, %s: exit %d %q", args[0], r.exit, r.errOut)
 		}
 	}
@@ -231,7 +233,7 @@ func TestSocketSendsNoCredential(t *testing.T) {
 		os.MkdirAll(filepath.Join(home, ".phoenix"), 0700)
 		os.WriteFile(filepath.Join(home, ".phoenix", "session-seal-worker.key"), []byte("not a key"), 0600)
 		r := runCLI(t, []string{"HOME=" + home, "PHOENIX_AUTH=socket", "PHOENIX_SOCKET=" + f.path, "PHOENIX_TOKEN=fake-token", "PHOENIX_ROLE=worker",
-			"PHOENIX_CA_CERT=/nonexistent/ca.pem", "PHOENIX_CLIENT_CERT=/nonexistent/c.pem", "PHOENIX_SERVER=" + strings.Replace(ts.URL, "127.0.0.1", "phoenix.invalid", 1)}, execX...)
+			"PHOENIX_CA_CERT=/nonexistent/ca.pem", "PHOENIX_CLIENT_CERT=/nonexistent/c.pem", "PHOENIX_SERVER=" + ts.URL}, execX...)
 		if r.exit != c.exit || strings.Contains(r.errOut, "warning") || strings.Contains(r.errOut, "key") || c.exit == 0 && r.errOut != "" {
 			t.Errorf("%s: exit %d %q", name, r.exit, r.errOut)
 		}
@@ -298,14 +300,19 @@ func TestSocketRefusesCommands(t *testing.T) {
 		n++
 		argv := append(strings.Fields(name), strings.Fields(args[name])...)
 		want := "error: `phoenix " + name + "` is not available through the local Phoenix service yet. Use `phoenix exec`, or a token (PHOENIX_TOKEN).\n"
-		for _, env := range [][]string{{"PHOENIX_AUTH=socket", "PHOENIX_TOKEN=phxs_fake"}, {}} {
+		for _, env := range [][]string{{"PHOENIX_AUTH=socket", "PHOENIX_TOKEN=phxs_fake"}, {"PHOENIX_AUTH=socket", "PHOENIX_TOKEN=fake-token"}, {}} {
 			if r := runCLI(t, append(env, "PHOENIX_SOCKET="+f.path), argv...); r.exit != 2 || r.errOut != want || r.out != "" {
 				t.Errorf("%s: exit %d %q %q", name, r.exit, r.errOut, r.out)
 			}
 		}
 	}
-	if r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "ssh", "--list"); r.exit != 2 {
-		t.Errorf("ssh --list: exit %d", r.exit)
+	for _, args := range [][]string{{"ssh"}, {"ssh", "--list"}} {
+		for _, tok := range []string{"", "fake-token", "phxs_fake"} {
+			r := runCLI(t, []string{"PHOENIX_AUTH=socket", "PHOENIX_SOCKET=/nonexistent/s", "PHOENIX_TOKEN=" + tok}, args...)
+			if r.exit != 2 || !strings.Contains(r.errOut, "`phoenix ssh` is not available through") {
+				t.Errorf("%v: exit %d %q", args, r.exit, r.errOut)
+			}
+		}
 	}
 	if n < 30 || len(f.seen()) != 0 {
 		t.Errorf("%d commands, %d requests", n, len(f.seen()))
@@ -354,7 +361,7 @@ func TestSocketWait(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"x", "-1", "1.5", "99999999"} {
-		if r := runCLI(t, []string{"PHOENIX_AUTH=socket", "PHOENIX_SOCKET=/nonexistent/s", "PHOENIX_SOCKET_WAIT=" + bad}, execX...); r.exit != 2 || !strings.Contains(r.errOut, "PHOENIX_SOCKET_WAIT") {
+		if r := runCLI(t, []string{"PHOENIX_AUTH=socket", "PHOENIX_SOCKET=/nonexistent/s", "PHOENIX_SOCKET_WAIT=" + bad}, execX...); r.exit != 2 || r.errOut != "error: PHOENIX_SOCKET_WAIT must be a whole number of seconds up to 65535\n" {
 			t.Errorf("wait %q: exit %d %q", bad, r.exit, r.errOut)
 		}
 	}
@@ -362,7 +369,7 @@ func TestSocketWait(t *testing.T) {
 
 // T-C-7, T-C-8: which answers are asked for again, and how often.
 func TestSocketRetries(t *testing.T) {
-	noAnswer, busy := says(504, "NO_ANSWER", "No answer. Try again."), says(503, "BUSY", "Busy. Try again.")
+	lost, busy := says(504, "NO_ANSWER", "No answer. Try again."), says(503, "BUSY", "Busy. Try again.")
 	for name, c := range map[string]struct {
 		answers  []http.HandlerFunc
 		wait     string
@@ -370,15 +377,15 @@ func TestSocketRetries(t *testing.T) {
 		requests int
 		says     string
 	}{
-		"no answer once": {[]http.HandlerFunc{noAnswer, resolves}, "", 0, 2, ""},
+		"no answer once": {[]http.HandlerFunc{lost, resolves}, "", 0, 2, ""},
 		"busy once":      {[]http.HandlerFunc{busy, resolves}, "", 0, 2, ""},
 		"dropped twice":  {[]http.HandlerFunc{drops, drops, resolves}, "", 0, 3, ""},
-		"no answer":      {[]http.HandlerFunc{noAnswer}, "", 1, 3, "error: No answer. Try again.\n"},
+		"no answer":      {[]http.HandlerFunc{lost}, "", 1, 3, "error: No answer. Try again.\n"},
 		"busy":           {[]http.HandlerFunc{busy}, "", 1, 3, "error: Busy. Try again.\n"},
-		"mixed":          {[]http.HandlerFunc{noAnswer, drops, busy, resolves}, "", 1, 3, "error: Busy. Try again.\n"},
-		"dropped":        {[]http.HandlerFunc{drops}, "", 69, 3, "gave no complete answer"},
-		"short budget":   {[]http.HandlerFunc{noAnswer}, "1", 1, 2, "error: No answer. Try again.\n"},
-		"no budget":      {[]http.HandlerFunc{noAnswer, resolves}, "0", 1, 1, "error: No answer. Try again.\n"},
+		"mixed":          {[]http.HandlerFunc{lost, drops, busy, resolves}, "", 1, 3, "error: Busy. Try again.\n"},
+		"dropped":        {[]http.HandlerFunc{drops}, "", 1, 3, "error: " + noAnswer + "\n"},
+		"short budget":   {[]http.HandlerFunc{lost}, "1", 1, 2, "error: No answer. Try again.\n"},
+		"no budget":      {[]http.HandlerFunc{lost, resolves}, "0", 1, 1, "error: No answer. Try again.\n"},
 		"not recognized": {[]http.HandlerFunc{says(403, "NOT_RECOGNIZED", "Not recognized. (ref a1b2c3d4)")}, "", 1, 1, "error: Not recognized. (ref a1b2c3d4)\n"},
 		"not set up":     {[]http.HandlerFunc{says(503, "NOT_SET_UP", "Not set up. (ref a1b2c3d4)")}, "", 1, 1, "error: Not set up. (ref a1b2c3d4)\n"},
 		"not available":  {[]http.HandlerFunc{says(403, "OPERATION_NOT_AVAILABLE", "Not yet.")}, "", 1, 1, "error: Not yet.\n"},
@@ -392,6 +399,54 @@ func TestSocketRetries(t *testing.T) {
 		}
 		if r.took > 4*time.Second {
 			t.Errorf("%s: took %v", name, r.took)
+		}
+	}
+}
+
+// T-C-7: a service that fell silent holds a command for one try and no longer,
+// whatever the budget is, and begins no other try once that is spent.
+func TestSilentService(t *testing.T) {
+	if socketTry != time.Minute {
+		t.Error("a try may take", socketTry)
+	}
+	old := socketTry
+	socketTry = 300 * time.Millisecond
+	t.Cleanup(func() { socketTry = old })
+	silent := func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	half := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		io.WriteString(w, "{")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}
+	for name, c := range map[string]struct {
+		h              http.HandlerFunc
+		wait           string
+		timeout        time.Duration
+		requests       int
+		atLeast, under time.Duration
+	}{
+		"no budget":   {silent, "0", 0, 1, 300 * time.Millisecond, time.Second},
+		"half a body": {half, "0", 0, 1, 300 * time.Millisecond, time.Second},
+		"budget":      {silent, "1", 0, 2, 600 * time.Millisecond, 1400 * time.Millisecond},
+		"own timeout": {silent, "9", 100 * time.Millisecond, 1, 100 * time.Millisecond, 290 * time.Millisecond},
+	} {
+		f := newService(t, c.h)
+		t.Setenv("PHOENIX_SOCKET_WAIT", c.wait)
+		ctx := context.Background()
+		if c.timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, c.timeout)
+			defer cancel()
+		}
+		start := time.Now()
+		_, err := sendOverSocket(ctx, f.path, "GET", "/v1/whoami", nil, false, nil)
+		took := time.Since(start)
+		if c.timeout > 0 && !errors.Is(err, context.DeadlineExceeded) || c.timeout == 0 && (err == nil || err.Error() != noAnswer) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if took < c.atLeast || took > c.under+500*time.Millisecond || len(f.seen()) != c.requests {
+			t.Errorf("%s: %d requests in %v", name, len(f.seen()), took)
 		}
 	}
 }
@@ -430,6 +485,29 @@ func TestTokenBeatsSocket(t *testing.T) {
 	}
 }
 
+// T-C-10: the same at the default path, with nothing else set.
+func TestTokenBeatsDefaultSocket(t *testing.T) {
+	f := newService(t, resolves)
+	old, oldToken := defaultSocket, token
+	t.Cleanup(func() { defaultSocket, token, socketChoice.path = old, oldToken, "" })
+	if defaultSocket != "/run/phoenix/phoenix.sock" {
+		t.Error("the default path is", defaultSocket)
+	}
+	defaultSocket = f.path
+	for _, name := range []string{"PHOENIX_AUTH", "PHOENIX_SOCKET", "PHOENIX_TOKEN", "PHOENIX_ROLE"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	for want, env := range map[string][2]string{"": {"PHOENIX_TOKEN", "fake-token"}, f.path: {"UNRELATED", "x"}} {
+		t.Setenv(env[0], env[1])
+		token, socketChoice.path = os.Getenv("PHOENIX_TOKEN"), ""
+		if got, err := authMode(); got != want || err != nil {
+			t.Errorf("%s: socket used %v, %v", env[0], got != "", err)
+		}
+		os.Unsetenv(env[0])
+	}
+}
+
 // T-C-12 and the other commands that work over a socket.
 func TestSocketCommands(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "refs")
@@ -448,6 +526,12 @@ func TestSocketCommands(t *testing.T) {
 	if r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "resolve", "phoenix://app/x"); r.exit != 0 || r.out != "dummy" {
 		t.Errorf("resolve: exit %d", r.exit)
 	}
+	for _, missing := range []string{`{}`, `{"agent":"app","machine":"nas"}`, `{"agent":"app","socket":"a"}`, `{"machine":"nas","socket":"a"}`} {
+		f = newService(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, missing) })
+		if r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "whoami"); r.exit != 1 || r.out != "" {
+			t.Errorf("whoami %s: exit %d", missing, r.exit)
+		}
+	}
 	for authority, line := range map[string]string{"service-admin": "identity:  app   (authority service-admin)", "": "identity:  app"} {
 		f = newService(t, func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprintf(w, `{"agent":"app","auth_method":"local-service","machine":"nas","socket":"a","who":"","authority":%q,"attested":true,`+
@@ -457,6 +541,22 @@ func TestSocketCommands(t *testing.T) {
 		r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "whoami")
 		if reqs := f.seen(); r.exit != 0 || r.out != want || len(reqs) != 1 || reqs[0].Method+reqs[0].RequestURI != "GET/v1/whoami" || reqs[0].ContentLength != 0 {
 			t.Errorf("whoami: exit %d %q", r.exit, r.out)
+		}
+	}
+}
+
+// T-E-5: phoenix audit shows which machine and socket a read came in on, for
+// callers Phoenix checked itself only.
+func TestAuditShowsSocket(t *testing.T) {
+	for text, want := range map[string]string{
+		`{"host":"nas","attested":true,"metadata":{"machine":"mch_0123456789ab","socket":"app"}}`:   `  who=-  host="nas"  authority=-  attested=yes  machine="mch_0123456789ab"  socket="app"`,
+		`{"host":"nas","attested":true,"metadata":{"uid":"7"}}`:                                     `  who=-  host="nas"  authority=-  attested=yes`,
+		`{"attested":false,"metadata":{"machine":"mch_0123456789ab","socket":"app"}}`:               `  who=-  host=-  authority=-  attested=no`,
+		`{"attested":true,"metadata":{"machine":"mch_0123456789ab\u001b[2J","socket":"a\u0007pp"}}`: `  who=-  host=-  authority=-  attested=yes  machine="mch_0123456789ab[2J"  socket="app"`,
+	} {
+		var c auditCaller
+		if err := json.Unmarshal([]byte(text), &c); err != nil || c.suffix() != want {
+			t.Errorf("%s: %q %v", text, c.suffix(), err)
 		}
 	}
 }
