@@ -75,7 +75,7 @@ func TestCmdExportFailsOnSecretGetNon200(t *testing.T) {
 // a single secret (whose one-time use the read would spend) or an unknown format.
 func TestCmdExportRefusesBeforeAsking(t *testing.T) {
 	t.Setenv("PHOENIX_SEAL_KEY", "")
-	for _, args := range [][]string{{"app/key"}, {"app"}, {"app/", "-f", "yaml"}} {
+	for _, args := range [][]string{{"app/key"}, {"app"}, {"app/", "-f", "yaml"}, {"app/", "-f", ""}} {
 		withMockServer(t, func(w http.ResponseWriter, r *http.Request) {
 			t.Errorf("%q: asked the server", args)
 			w.Write([]byte(`{"value":"fake"}`))
@@ -141,9 +141,10 @@ func TestCmdExportJSONIsJSON(t *testing.T) {
 // comment. Export says so before it reads a value; -f json still works.
 func TestCmdExportRefusesNamesEnvCannotHold(t *testing.T) {
 	t.Setenv("PHOENIX_SEAL_KEY", "")
+	const collides = "app/FIRST" // with app/first, in either format
 	for path, refused := range map[string]bool{
 		"app/a=b": true, "app/#old": true, "app/two words": true, "app/a\nb": true, "app/a\tb": true, "app/sub/a=b": true,
-		"app/FIRST": true, "app/fi-rst": false,
+		collides: true, "app/fi-rst": false,
 		"app/key": false, "app/key#old": false, "app/server.crt": false, "app/2fa": false, "a=b/key": false,
 	} {
 		reads := 0
@@ -160,12 +161,13 @@ func TestCmdExportRefusesNamesEnvCannotHold(t *testing.T) {
 			if (err != nil) != refused {
 				t.Errorf("%q: err = %v, want refused %v", path, err, refused)
 			}
-			if refused && (out != "" || reads > 0 || !strings.Contains(err.Error(), "-f json")) {
+			if refused && (out != "" || reads > 0 || (path != collides) != strings.Contains(err.Error(), "-f json")) {
 				t.Errorf("%q: %d bytes printed, %d values read, err = %v", path, len(out), reads, err)
 			}
-			captureStdout(t, func() { err = cmdExport([]string{"app/", "-f", "json"}) })
-			if err != nil {
-				t.Errorf("%q as JSON: %v", path, err)
+			reads = 0
+			out = captureStdout(t, func() { err = cmdExport([]string{"app/", "-f", "json"}) })
+			if (err != nil) != (path == collides) || (err != nil && (out != "" || reads > 0)) {
+				t.Errorf("%q as JSON: %d bytes printed, %d values read, err = %v", path, len(out), reads, err)
 			}
 		})
 	}

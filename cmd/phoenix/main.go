@@ -854,7 +854,8 @@ func cmdExport(args []string) error {
 		return fmt.Errorf("loading seal key: %w", err)
 	}
 
-	var prefix, format string
+	var prefix string
+	format := "env"
 	i := 0
 	if i < len(args) && !isOption("export", args[i]) {
 		prefix = args[i]
@@ -869,10 +870,6 @@ func cmdExport(args []string) error {
 			}
 		}
 		i++
-	}
-
-	if format == "" {
-		format = "env"
 	}
 
 	// Anything else would export nothing and look like a success. A path without
@@ -902,18 +899,16 @@ func cmdExport(args []string) error {
 	}
 
 	// Checked before any value is read, so a refusal costs nothing.
-	if format == "env" {
-		names := map[string]string{}
-		for _, path := range listResult.Paths {
-			name := exportName(path)
-			if !fitsEnv(name) {
-				return fmt.Errorf("a .env file cannot hold the name of %q: it would be read back as something else. Nothing was exported; use -f json, or export another folder", path)
-			}
-			if other, taken := names[name]; taken {
-				return fmt.Errorf("%q and %q would both be %s in a .env file, and only one would be read back. Nothing was exported; use -f json, or export another folder", other, path, name)
-			}
-			names[name] = path
+	names := map[string]string{}
+	for _, path := range listResult.Paths {
+		name := exportName(path)
+		if format == "env" && !fitsEnv(name) {
+			return fmt.Errorf("a .env file cannot hold the name of %q: it would be read back as something else. Nothing was exported; use -f json, or export another folder", path)
 		}
+		if other, taken := names[name]; taken {
+			return fmt.Errorf("%q and %q would both be exported as %q, and only one would be read back. Nothing was exported; use phoenix get for them, or export another folder", other, path, name)
+		}
+		names[name] = path
 	}
 
 	for _, path := range listResult.Paths {
