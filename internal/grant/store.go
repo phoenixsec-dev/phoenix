@@ -923,8 +923,16 @@ func (s *Store) Approve(in ApproveInput) (Request, Grant, error) {
 			return Request{}, Grant{}, newErr(CodeInvalidRequest, "this request brings a key and keys cannot be registered here")
 		}
 		err = s.commitStaged(next, &nr, ev, nil)
-	} else {
-		err = s.commit(next, opApprove, ev)
+	} else if err = s.auditAttempt(opApprove, ev); err == nil {
+		// Asked again after the attempt line, which may wait on the disk: a
+		// token replaced meanwhile gets nothing (commitStaged's Stage checks
+		// the same, at the same point).
+		if s.opts.TokenCurrent != nil && !s.opts.TokenCurrent(*r) {
+			err = newErr(CodeCredentialChanged, "this agent's token was replaced after it asked; it has to ask again")
+			s.appendFailed(ev, opApprove, err)
+		} else {
+			err = s.commitAudited(next, opApprove, ev)
+		}
 	}
 	if err != nil {
 		return Request{}, Grant{}, err

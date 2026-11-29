@@ -925,3 +925,30 @@ func TestApprovalRecheckedAtCommit(t *testing.T) {
 		}
 	}
 }
+
+// R5-04: a token replaced while the approval's attempt line is being written
+// (the audit log may wait on the disk) gets no grant either.
+func TestApprovalRecheckedAfterAuditAttempt(t *testing.T) {
+	var e *grantEnv
+	replaced := false
+	e = newGrantEnv(t, func(o *grant.Options) {
+		inner := o.Audit
+		o.Audit = sinkFunc(func(ev grant.Event) error {
+			if ev.Phase == grant.PhaseAttempt && ev.GrantID != "" && !replaced { // the approval's attempt line
+				replaced = true
+				if err := e.srv.acl.SetToken("courier", "courier-token-2"); err != nil {
+					t.Error(err)
+				}
+			}
+			return inner.Append(ev)
+		})
+	})
+	id := e.request(t, courierTok, "infra/b2/app-key")
+	_, g, err := e.store.Approve(grant.ApproveInput{RequestID: id, Approver: "approver"})
+	if !replaced || grant.CodeOf(err) != grant.CodeCredentialChanged || g.ID != "" {
+		t.Errorf("replaced %v: grant %q, err %v", replaced, g.ID, err)
+	}
+	if rq, _ := e.store.GetRequest(id); rq.Status != grant.StatusPending {
+		t.Errorf("request is %s", rq.Status)
+	}
+}
