@@ -79,6 +79,26 @@
 {{end}}
 
 {{define "request-sections"}}
+{{if .Changes}}
+<h2 class="section-title" id="changes">Permission changes waiting for you</h2>
+<div class="rq-waiting">
+{{range .Changes}}
+<article class="rq-card ch-card" id="{{.ID}}">
+<h3 class="rq-question">{{.What}}?</h3>
+<div class="rq-who"><span>{{.Agent}} asks{{if .IP}} from <span class="mono">{{.IP}}</span>{{end}}</span><span class="rq-left">until {{.ExpiresAt.UTC.Format "2006-01-02 15:04"}} UTC</span></div>
+<div class="ch-summary mono path-full">{{.Summary}}</div>
+{{if or .Before .After}}<div class="ch-diff"><div><span class="rq-label">Now</span>{{range .Before}}<div class="mono path-full">{{.}}</div>{{end}}</div><div><span class="rq-label">After a yes</span>{{range .After}}<div class="mono path-full">{{.}}</div>{{end}}</div></div>{{end}}
+{{if .UndoOf}}<div class="rq-sub">This undoes {{.UndoOf}}.</div>{{end}}
+{{if .Reason}}<div class="rq-reason"><span class="rq-label">Agent says (not verified)</span>{{.Reason}}</div>{{end}}
+<div class="rq-buttons ch-buttons">
+<form method="POST" action="/dashboard/requests/changes/{{.ID}}/answer"><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="choice" value="no"><button type="submit" class="btn rq-no">No</button></form>
+<form method="POST" action="/dashboard/requests/changes/{{.ID}}/answer"><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="choice" value="yes"><button type="submit" class="btn rq-yes">Approve</button></form>
+</div>
+<p class="rq-sub">Approve applies it at once and logs it. It can be undone with phoenix changes undo.</p>
+</article>
+{{end}}
+</div>
+{{end}}
 <h2 class="section-title" id="active">Active now</h2>
 {{if .Active}}
 <div class="rq-list">
@@ -104,6 +124,14 @@
 <h2 class="section-title" id="expired">Expired, nobody answered</h2>
 {{if .Expired}}<div class="rq-list">{{range .Expired}}{{template "request-past" .}}{{end}}</div>
 {{else}}<p class="rq-empty">None.</p>{{end}}
+
+{{if .PastChanges}}
+<h2 class="section-title" id="changes-history">Permission changes answered</h2>
+<div class="rq-list">{{range .PastChanges}}
+<div class="rq-row rq-past"><div class="rq-row-main"><strong>{{.Agent}}</strong> <span class="mono path-full">{{.Summary}}</span>
+<div class="rq-sub"><span class="status-badge status-{{.Badge}}">{{.Outcome}}</span> {{.When.UTC.Format "2006-01-02 15:04"}} UTC{{if .Note}} &middot; <span class="rq-note">"{{.Note}}"</span>{{end}}</div></div></div>
+{{end}}</div>
+{{end}}
 
 <h2 class="section-title" id="history">History</h2>
 {{if .History}}<div class="rq-list">{{range .History}}{{template "request-past" .}}{{end}}</div>

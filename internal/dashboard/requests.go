@@ -122,10 +122,12 @@ type pastRow struct {
 
 // requestsView is the whole page below the title.
 type requestsView struct {
-	Active  []activeRow
-	Always  []alwaysRow
-	Expired []pastRow
-	History []pastRow
+	Changes     []changeCard // permission changes waiting (changes.go)
+	PastChanges []changeRow
+	Active      []activeRow
+	Always      []alwaysRow
+	Expired     []pastRow
+	History     []pastRow
 }
 
 // waitingCards builds the cards for every pending request, oldest first.
@@ -233,7 +235,7 @@ func quickLimit(rq grant.Request, maxTTL time.Duration) time.Duration {
 
 // requestsView collects everything below the waiting cards.
 func (h *Handler) requestsView(csrf string) requestsView {
-	var v requestsView
+	v := requestsView{Changes: h.changeCards(csrf), PastChanges: h.changeHistory()}
 	if h.deps.ACL != nil {
 		for _, r := range h.deps.ACL.ListAlways() {
 			v.Always = append(v.Always, alwaysRow{r, csrf})
@@ -448,10 +450,12 @@ func (h *Handler) handleRequests(w http.ResponseWriter, r *http.Request) {
 // requestDoneText is the fixed message for each ?done= code, so a crafted link cannot
 // put words on the page.
 var requestDoneText = map[string]string{
-	"revoked":       "Revoked. A value already handed over is not taken back.",
-	"removed":       "Removed. The agent can no longer read it.",
-	"removed-open":  "Removed from Always. The agent also has an open grant for it; revoke that under Active now if you want it gone too.",
-	"removed-still": "Removed, but another rule on this agent's access list still lets it read that secret.",
+	"revoked":         "Revoked. A value already handed over is not taken back.",
+	"removed":         "Removed. The agent can no longer read it.",
+	"removed-open":    "Removed from Always. The agent also has an open grant for it; revoke that under Active now if you want it gone too.",
+	"removed-still":   "Removed, but another rule on this agent's access list still lets it read that secret.",
+	"change-approved": "Approved. The change is in force now; the audit log has it.",
+	"change-denied":   "Answered No. Nothing changed.",
 }
 
 // backToRequests sends a browser without the script back to the page.

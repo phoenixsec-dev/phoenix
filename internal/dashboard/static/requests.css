@@ -57,3 +57,12 @@
     .rq-buttons .btn { flex-basis: calc(50% - 4px); }
     .rq-popups { left: 8px; right: 8px; width: auto; bottom: 76px; max-height: calc(100vh - 92px); }
 }
+
+/* Permission change cards (changes.go) */
+.ch-summary { margin: .5rem 0; }
+.ch-diff { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; margin: .5rem 0; }
+.ch-diff > div { min-width: 0; }
+.ch-buttons { display: flex; gap: .5rem; }
+.ch-buttons form { flex: 1; display: flex; }
+.ch-buttons form .btn { flex: 1; }
+@media (max-width: 520px) { .ch-diff { grid-template-columns: 1fr; } }

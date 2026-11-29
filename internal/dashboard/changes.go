@@ -1,0 +1,197 @@
+package dashboard
+
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/phoenixsec/phoenix/internal/acl"
+	"github.com/phoenixsec/phoenix/internal/change"
+	"github.com/phoenixsec/phoenix/internal/policy"
+)
+
+// Permission changes on the Requests page: an agent with "ask" (or an admin
+// whose change needs a person) asked to change permissions or a rule for
+// secrets. Each card says exactly what changes, before and after, with
+// Approve and No. Approving applies it at once, through the same checks as a
+// live change (internal/api/changes.go).
+
+// ChangeApprover is the part of the API server that answers change requests.
+// *api.Server implements it.
+type ChangeApprover interface {
+	PendingChanges() []change.Request
+	RecentChangeRequests(n int) []change.Request
+	ApproveChange(id, by, ip string) (change.Change, error)
+	DenyChange(id, by, ip, note string) (change.Request, error)
+}
+
+// maxChangeRows is how many answered change requests the page lists.
+const maxChangeRows = 20
+
+// changeCard is one waiting change request.
+type changeCard struct {
+	ID        string
+	CSRF      string
+	Agent     string
+	IP        string
+	What      string // "Change courier's permissions" or "Change the rule on app/*"
+	Summary   string
+	Before    []string // one line each, as it is now
+	After     []string // one line each, as it would be
+	Reason    string
+	UndoOf    string
+	ExpiresAt time.Time
+}
+
+// changeRow is one answered change request.
+type changeRow struct {
+	Agent   string
+	Summary string
+	Outcome string
+	Badge   string
+	When    time.Time
+	Note    string
+}
+
+// changeRoutes adds the answer route.
+func (h *Handler) changeRoutes() {
+	h.mux.HandleFunc("POST /dashboard/requests/changes/{id}/answer", h.requireAuth(h.handleChangeAnswer))
+}
+
+// changeCards builds the cards of waiting change requests, oldest first.
+func (h *Handler) changeCards(csrf string) []changeCard {
+	if h.deps.Changes == nil {
+		return nil
+	}
+	var out []changeCard
+	for _, rq := range h.deps.Changes.PendingChanges() {
+		c := changeCard{ID: rq.ID, CSRF: csrf, Agent: rq.Agent, IP: rq.IP, Summary: cleanDisplayText(rq.Summary, 600),
+			Reason: cleanDisplayText(rq.Reason, maxReasonDisplay), UndoOf: rq.UndoOf, ExpiresAt: rq.ExpiresAt}
+		switch rq.Kind {
+		case change.Permissions:
+			c.What = "Change " + rq.Target + "'s permissions"
+			c.Before, c.After = permLines(rq.Before), permLines(rq.After)
+		case change.Policy:
+			c.What = "Change the rule for secrets on " + rq.Target
+			c.Before, c.After = ruleLines(rq.Before), ruleLines(rq.After)
+		case change.ReloadACL:
+			c.What = "Load the access list file as edited by hand"
+		case change.ReloadPolicy:
+			c.What = "Load the policy file as edited by hand"
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// permLines shows rules one per line, "path: action, action".
+func permLines(raw json.RawMessage) []string {
+	var perms []acl.Permission
+	_ = json.Unmarshal(raw, &perms)
+	if len(perms) == 0 {
+		return []string{"(nothing)"}
+	}
+	out := make([]string, len(perms))
+	for i, p := range perms {
+		acts := make([]string, len(p.Actions))
+		for j, a := range p.Actions {
+			acts[j] = string(a)
+		}
+		out[i] = p.Path + ": " + strings.Join(acts, ", ")
+	}
+	return out
+}
+
+// ruleLines shows a rule for secrets one setting per line.
+func ruleLines(raw json.RawMessage) []string {
+	var r *policy.Rule
+	_ = json.Unmarshal(raw, &r)
+	if r == nil {
+		return []string{"(no rule)"}
+	}
+	ips := "any"
+	if len(r.AllowedIPs) > 0 {
+		ips = strings.Join(r.AllowedIPs, ", ")
+	}
+	return []string{"source_ip: " + ips, "require_sealed: " + yesNo(r.RequireSealed), "allow_unseal: " + yesNo(r.AllowUnseal)}
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+// changeHistory lists answered change requests, newest first.
+func (h *Handler) changeHistory() []changeRow {
+	if h.deps.Changes == nil {
+		return nil
+	}
+	var out []changeRow
+	for _, rq := range h.deps.Changes.RecentChangeRequests(maxChangeRows) {
+		row := changeRow{Agent: rq.Agent, Summary: cleanDisplayText(rq.Summary, 600), When: rq.DecidedAt, Note: cleanDisplayText(rq.Note, maxReasonDisplay)}
+		switch rq.Status {
+		case change.Approved:
+			row.Outcome, row.Badge = "Approved by "+rq.DecidedBy+", applied as "+rq.ChangeID, "approved"
+		case change.Denied:
+			row.Outcome, row.Badge = "No, by "+rq.DecidedBy, "denied"
+		case change.Failed:
+			row.Outcome, row.Badge = "Approved by "+rq.DecidedBy+", but could not be applied", "revoked"
+		default:
+			row.Outcome, row.Badge = "Expired: nobody answered in time", "expired"
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+var changeIDPattern = regexp.MustCompile(`^chr_[0-9a-f]{32}$`)
+
+// handleChangeAnswer: POST /dashboard/requests/changes/{id}/answer with choice
+// (yes or no) and, with no, an optional note. JSON for the page's script, a
+// redirect back for a plain form.
+func (h *Handler) handleChangeAnswer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if h.deps.Changes == nil || !changeIDPattern.MatchString(id) {
+		h.changeAnswered(w, r, false, "No such change request.", "")
+		return
+	}
+	ip := extractClientIP(r)
+	by := "dashboard@" + ip
+	switch r.PostFormValue("choice") {
+	case "yes":
+		c, err := h.deps.Changes.ApproveChange(id, by, ip)
+		if err != nil {
+			log.Printf("dashboard: approving change %s: %v", id, err)
+			h.changeAnswered(w, r, false, "Not applied: "+err.Error(), "")
+			return
+		}
+		h.changeAnswered(w, r, true, "Approved and in force: "+c.Summary+" ("+c.ID+").", "change-approved")
+	case "no":
+		if _, err := h.deps.Changes.DenyChange(id, by, ip, r.PostFormValue("note")); err != nil {
+			h.changeAnswered(w, r, false, "Not answered: "+err.Error(), "")
+			return
+		}
+		h.changeAnswered(w, r, true, "Answered No. Nothing changed.", "change-denied")
+	default:
+		h.changeAnswered(w, r, false, "Bad request.", "")
+	}
+}
+
+// changeAnswered says how an answer went: the message for the page's script,
+// or a fixed text for a plain form (a link must not put words on the page).
+func (h *Handler) changeAnswered(w http.ResponseWriter, r *http.Request, ok bool, msg, done string) {
+	if strings.Contains(r.Header.Get("Accept"), "application/json") {
+		answerJSON(w, http.StatusOK, answerReply{OK: ok, Message: msg})
+		return
+	}
+	code := ""
+	if !ok {
+		code = "CHANGE_FAILED"
+	}
+	backToRequests(w, r, "", done, code)
+}

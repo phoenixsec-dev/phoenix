@@ -146,6 +146,8 @@ type Deps struct {
 	// and grants page show "not configured".
 	Grants *grant.Store
 	Access AccessApprover
+	// Changes answers requests to change permissions and rules; nil = none.
+	Changes ChangeApprover
 	// Machines says which identities without a token are used through a machine's
 	// socket; nil = none.
 	Machines *machine.Store
@@ -267,6 +269,7 @@ func New(cfg config.DashboardConfig, deps Deps) (*Handler, error) {
 	h.mux.HandleFunc("POST /dashboard/logout", h.requireAuth(h.handleLogout))
 	h.mux.HandleFunc("GET /dashboard/", h.requireAuth(h.handleOverview))
 	h.requestRoutes()
+	h.changeRoutes()
 	h.mux.HandleFunc("GET /dashboard/sessions", h.requireAuth(h.handleSessions))
 	h.mux.HandleFunc("POST /dashboard/sessions/{id}/revoke", h.requireAuth(h.handleRevoke))
 	h.mux.HandleFunc("POST /dashboard/logins/{id}/revoke", h.requireAuth(h.handleLoginRevoke))
