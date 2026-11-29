@@ -139,6 +139,7 @@ phoenix-server --config ~/.phoenix/config.json
 In a second terminal:
 
 ```bash
+export PHOENIX_SERVER=http://127.0.0.1:9090      # this server, whatever else is set
 read -rs PHOENIX_TOKEN && export PHOENIX_TOKEN   # paste the admin token, then Enter
 
 phoenix set myapp/api-key -d "API key"   # paste at the hidden prompt

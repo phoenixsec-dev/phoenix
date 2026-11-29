@@ -108,7 +108,7 @@ fi
 # script, which checks the config first: leave it alone here.
 MANAGED=""
 if grep -qxF "# Installed by Phoenix scripts/install-server.sh" /etc/systemd/system/phoenix.service 2>/dev/null &&
-  [ "$INSTALL_DIR" = /usr/local/bin ]; then
+  [ "$(cd "$INSTALL_DIR" && pwd -P)" = "$(cd /usr/local/bin && pwd -P)" ]; then
   MANAGED=1
 fi
 
@@ -118,7 +118,7 @@ install -m 0755 "$TMPDIR/phoenix" "$INSTALL_DIR/phoenix"
 echo "Installed:"
 echo "  $INSTALL_DIR/phoenix"
 if [ -n "$MANAGED" ]; then
-  echo "Left $INSTALL_DIR/phoenix-server alone: the phoenix service runs it. Upgrade it with: sudo bash install-server.sh"
+  echo "Left $INSTALL_DIR/phoenix-server alone: the phoenix service runs it. Upgrade it with: sudo bash /root/install-server.sh"
   exit 0
 fi
 echo "  $INSTALL_DIR/phoenix-server"

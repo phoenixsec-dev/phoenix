@@ -603,7 +603,9 @@ func initConfigPath(dir, configPath string) string {
 // checkInitConfigPath refuses a --config given with --init that would land on
 // a file --init makes (in the data directory only config.json is the
 // config's), or whose folder does not exist: found out only after the key and
-// token are made, a run again would refuse the half-made directory.
+// token are made, a run again would refuse the half-made directory. The data
+// directory itself may not exist yet; --init makes it. The final write never
+// replaces a file either (writeNewConfig), whatever name reaches it.
 func checkInitConfigPath(dir, configPath string) error {
 	if configPath == "" {
 		return nil
@@ -612,18 +614,17 @@ func checkInitConfigPath(dir, configPath string) error {
 	if err != nil {
 		return err
 	}
-	if fi, err := os.Stat(parent); err != nil || !fi.IsDir() {
-		return fmt.Errorf("--config %s: its folder %s must exist first", configPath, parent)
-	}
 	data, err := filepath.Abs(dir)
 	if err != nil {
 		return err
 	}
 	same := parent == data
-	if real, err := filepath.EvalSymlinks(parent); err == nil {
-		if realData, err := filepath.EvalSymlinks(data); err == nil && real == realData {
-			same = true
+	if pfi, err := os.Stat(parent); err == nil && pfi.IsDir() {
+		if dfi, err := os.Stat(dir); err == nil && os.SameFile(pfi, dfi) {
+			same = true // a link or a second mount of the same folder
 		}
+	} else if !same {
+		return fmt.Errorf("--config %s: its folder %s must exist first", configPath, parent)
 	}
 	if same && filepath.Base(configPath) != "config.json" {
 		return fmt.Errorf("--config %s is in the data directory, where --init writes its own files; put the config elsewhere, or name it config.json", configPath)
@@ -789,7 +790,8 @@ func runInit(dir string, opts initOptions) error {
 	if err != nil {
 		return fmt.Errorf("marshaling config: %w", err)
 	}
-	if err := fsutil.WriteFileAtomic(cfgPath, cfgData, 0600); err != nil {
+	// Never over a file: --config may name one --init just made.
+	if err := fsutil.WriteFileNew(cfgPath, cfgData, 0600); err != nil {
 		return fmt.Errorf("writing config: %w", err)
 	}
 	fmt.Printf("Created config: %s\n", cfgPath)

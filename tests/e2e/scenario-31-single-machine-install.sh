@@ -65,9 +65,10 @@ git -C "$REPO_ROOT" archive "$PREV" | tar -x -C "$RUN_DIR/old-src"
 (cd "$REPO_ROOT" && CGO_ENABLED=0 "$GO_BIN" build -o "$RUN_DIR/new/" ./cmd/phoenix ./cmd/phoenix-server)
 # A broken release: it passes --version and --check-config, then cannot serve.
 BAD=v0.0.0-e2e-bad
-mkdir -p "$RUN_DIR/bad"; cp "$RUN_DIR/new/phoenix" "$RUN_DIR/bad/"
+mkdir -p "$RUN_DIR/bad"
 printf '#!/bin/sh\ncase "$*" in *--version*) echo "phoenix-server 0.0.0-bad" ;; *--check-config*) exit 0 ;; *) exit 1 ;; esac\n' >"$RUN_DIR/bad/phoenix-server"
-chmod 0755 "$RUN_DIR/bad/phoenix-server"
+printf '#!/bin/sh\necho "phoenix 0.0.0-bad"\n' >"$RUN_DIR/bad/phoenix" # unlike the real CLI, so a restore shows
+chmod 0755 "$RUN_DIR/bad/phoenix-server" "$RUN_DIR/bad/phoenix"
 for v in old new bad; do
   case "$v" in old) tag="$PREV" ;; new) tag="$NEW" ;; bad) tag="$BAD" ;; esac
   mkdir -p "$RUN_DIR/$v/scripts"; cp "$INSTALLER" "$RUN_DIR/$v/scripts/"
@@ -80,7 +81,11 @@ export PHOENIX_SERVER="$URL" # never an address inherited from the caller
 # installer VERSION [ARGS]: runs it as a script would, without a terminal.
 installer() { local v="$1"; shift; PHOENIX_VERSION="$v" "$INSTALLER" "$@" </dev/null; }
 # redact: the installer's output without the admin token and dashboard password.
-redact() { sed -e '/ADMIN TOKEN/{n;s/.*/<admin token>/;}' -e '/DASHBOARD PASSWORD/{n;s/.*/<password>/;}' -e "s/$DASH/<password>/g"; }
+# The password reaches awk through its environment, not its arguments.
+redact() {
+  DASH="$DASH" awk '/ADMIN TOKEN|DASHBOARD PASSWORD/ {print; getline; print "<hidden>"; next}
+    {gsub(ENVIRON["DASH"], "<password>"); print}'
+}
 # first_install VERSION: a first install at a terminal, the person typing the
 # dashboard password; sets OUT and ADMIN_TOKEN.
 first_install() {
@@ -148,7 +153,18 @@ ok "an ordinary login cannot read its files or stop it"
 score="$(systemd-analyze security phoenix.service 2>&1 | sed -n 's/.*Overall exposure level for phoenix.service: \([0-9.]*\).*/\1/p')"
 log "systemd-analyze security: exposure $score"
 awk -v s="$score" 'BEGIN { exit !(s != "" && s + 0 <= 2.0) }' || die "the unit's exposure is '$score', want 2.0 or less"
-assert_contains "$(systemctl show -p ReadOnlyPaths --value phoenix)" "/tmp" "the service's /tmp is read-only"
+ro=" $(systemctl show -p ReadOnlyPaths --value phoenix) "
+assert_contains "$ro" " /tmp " "the service's /tmp is read-only"
+assert_contains "$ro" " /var/tmp " "the service's /var/tmp is read-only"
+if command -v nsenter >/dev/null; then
+  # As the service sees the files: its own mounts, its own login.
+  as_service() { nsenter -t "$(main_pid)" -m -S "$(id -u phoenix)" -G "$(id -g phoenix)" -- "$@"; }
+  for d in /tmp /var/tmp /etc/phoenix /usr/local/bin; do
+    if as_service touch "$d/e2e-write" 2>/dev/null; then die "the service can write $d"; fi
+  done
+  as_service touch "$DATA/e2e-write" || die "the service cannot write its data folder"
+  as_service rm -f "$DATA/e2e-write"
+fi
 
 # --- Restart, crash, and HTTPS under the hardening ---
 python3 - "$CONFIG" <<'PY'
@@ -222,10 +238,14 @@ ok "upgraded $PREV to this build: same secrets, token and password"
 
 # --- A release that does not start: everything goes back ---
 cp -p /usr/local/bin/phoenix "$RUN_DIR/cli.good"
+printf '# e2e: the unit before the broken upgrade\n' >>/etc/systemd/system/phoenix.service # a new install writes it without this
+systemctl daemon-reload
+cp -p /etc/systemd/system/phoenix.service "$RUN_DIR/unit.good"
 if out="$(installer "$BAD" 2>&1)"; then die "the broken release was reported as installed"; fi
 assert_contains "$out" "is running again"
 cmp -s /usr/local/bin/phoenix-server "$RUN_DIR/new/phoenix-server" || die "the old server was not put back"
 cmp -s /usr/local/bin/phoenix "$RUN_DIR/cli.good" || die "the old CLI was not put back"
+cmp -s /etc/systemd/system/phoenix.service "$RUN_DIR/unit.good" || die "the old unit was not put back"
 health || die "health after the rollback"
 assert_secret "$(admin get e2e/one)" "$VALUE" "after the rollback"
 ok "a release that does not start is rolled back: programs, unit, service"
@@ -253,12 +273,24 @@ for path in "$CONFIG" "$DATA/master.key" "$DATA/store.json" "$DATA/acl.json"; do
   [[ -e "$path" ]] || die "--uninstall removed $path"
 done
 getent passwd phoenix >/dev/null || die "--uninstall removed the login"
+# Something else on Phoenix's address: no install, so nobody signs in to it.
+python3 -m http.server 9090 --bind 127.0.0.1 --directory "$RUN_DIR/release" >/dev/null 2>&1 &
+CHILDREN+=("$!")
+for _ in $(seq 1 50); do curl -s -o /dev/null "$URL/" && break; sleep 0.1; done
+if out="$(installer "$NEW" 2>&1)"; then die "installed while something else answered on 9090"; fi
+assert_contains "$out" "something else already answers"
+kill "${CHILDREN[0]}"; wait "${CHILDREN[0]}" 2>/dev/null || true; CHILDREN=()
 installer "$NEW" >/dev/null
 health || die "health after installing again"
 assert_secret "$(admin get e2e/one)" "$VALUE" "after uninstalling and installing again"
 ok "--uninstall keeps the data, and installing again uses it"
 
 # --- Purge asks, then removes everything ---
+mkdir "$DATA/e2e-mount"; mount -t tmpfs e2e-31 "$DATA/e2e-mount"
+if out="$(printf 'delete everything\n' | "$INSTALLER" --purge 2>&1)"; then die "--purge went ahead with a mount inside"; fi
+assert_contains "$out" "unmount them first"
+umount "$DATA/e2e-mount"; rmdir "$DATA/e2e-mount"
+[[ -e "$DATA/master.key" ]] && systemctl is-active --quiet phoenix || die "a purge refused for a mount changed something"
 if printf 'no\n' | "$INSTALLER" --purge >/dev/null 2>&1; then die "--purge went ahead without the confirmation"; fi
 [[ -e "$DATA/master.key" ]] || die "a refused --purge deleted data"
 systemctl is-active --quiet phoenix || die "a refused --purge stopped the service"

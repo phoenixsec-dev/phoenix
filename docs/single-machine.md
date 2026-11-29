@@ -212,10 +212,12 @@ dashboard password stay.
 Already running `phoenix-server --config ~/.phoenix/config.json` as yourself? Move
 the data under the `phoenix` login; your secrets, tokens and dashboard password
 stay. Stop your own server first. Only for a machine without the `phoenix`
-service: the first command stops if `/var/lib/phoenix` or `/etc/phoenix` exists,
-and each `&&` stops the rest when a step fails.
+service: the first commands fetch the installer as in [Install](#install), the
+`mkdir`s stop if `/var/lib/phoenix` or `/etc/phoenix` exists, and each `&&` stops
+the rest when a step fails.
 
 ```bash
+sudo curl -fsSLo /root/install-server.sh https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh &&
 sudo mkdir -m 0700 /var/lib/phoenix && sudo mkdir -m 0750 /etc/phoenix &&
 sudo groupadd --system phoenix &&
 sudo useradd --system --gid phoenix --home-dir /var/lib/phoenix --no-create-home --shell /usr/sbin/nologin phoenix &&
@@ -238,8 +240,8 @@ sudo runuser -u phoenix -- /usr/local/bin/phoenix-server --protect-key --config 
 sudo systemctl restart phoenix
 ```
 
-Check your secrets are there (`phoenix list` with the admin token, from `sudo -i`),
-then delete `~/.phoenix`: while it exists, your agents can still read the old copy
+Check your secrets are there (`phoenix list` with the admin token, from `sudo -i`
+with `PHOENIX_SERVER=http://127.0.0.1:9090`), then delete `~/.phoenix`: while it exists, your agents can still read the old copy
 of every secret.
 
 ## Uninstall
@@ -251,7 +253,10 @@ sudo bash /root/install-server.sh --purge       # removes everything, secrets in
 
 `--uninstall` keeps `/etc/phoenix`, `/var/lib/phoenix` and the `phoenix` login;
 running the installer again picks them up as they were. `--purge` asks you to type
-`delete everything`, then deletes both folders and the login. There is no undo;
+`delete everything`, then deletes both folders, and the login and group if this
+script made them (it notes that in `/etc/phoenix/install-server.record`). It
+touches nothing it did not install, and stops if anything is mounted inside the
+folders. There is no undo;
 keep a backup of `/var/lib/phoenix` and `/etc/phoenix` if you may want them back.
 
 ## Troubleshooting

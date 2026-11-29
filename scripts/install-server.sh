@@ -6,10 +6,10 @@
 # Keep this script where only root can change it (sudo curl -o /root/...):
 # whoever can edit it before you run it with sudo can become root.
 #
-#   sudo bash install-server.sh               install, or upgrade to a newer version
-#   sudo bash install-server.sh --check LOGIN can LOGIN become phoenix without a password?
-#   sudo bash install-server.sh --uninstall   remove the service and programs, keep the data
-#   sudo bash install-server.sh --purge       remove everything, secrets included (asks first)
+#   sudo bash /root/install-server.sh               install, or upgrade to a newer version
+#   sudo bash /root/install-server.sh --check LOGIN can LOGIN become phoenix without a password?
+#   sudo bash /root/install-server.sh --uninstall   remove the service and programs, keep the data
+#   sudo bash /root/install-server.sh --purge       remove everything, secrets included (asks first)
 #
 # Environment:
 #   PHOENIX_VERSION   release to install, e.g. v0.27.0. Default: the latest release.
@@ -31,6 +31,8 @@ REPO=phoenixsec-dev/phoenix
 GUIDE="https://github.com/$REPO/blob/main/docs/single-machine.md"
 # Marks a unit this script wrote; --uninstall and --purge touch nothing else.
 MARK="# Installed by Phoenix scripts/install-server.sh"
+# What this script made, kept through --uninstall so --purge removes only that.
+RECORD=$CONFIG_DIR/install-server.record
 TMP=""
 
 die() { printf 'install-server: %s\n' "$*" >&2; exit 1; }
@@ -93,39 +95,52 @@ check_login() {
 # ours: the unit is one this script wrote.
 ours() { [[ -f "$UNIT" ]] && grep -qxF "$MARK" "$UNIT"; }
 
-# our_login: the phoenix login looks like one this script made (home in the
-# data folder, no login shell), so --purge may delete it.
-our_login() {
-  local home shell
-  id "$NAME" >/dev/null 2>&1 || return 1
-  home="$(getent passwd "$NAME" | cut -d: -f6)"; shell="$(getent passwd "$NAME" | cut -d: -f7)"
-  [[ "$home" == "$DATA" && ( "$shell" == */nologin || "$shell" == */false ) ]]
+# recorded KEY: the record says KEY=yes.
+recorded() { [[ -f "$RECORD" && ! -L "$RECORD" ]] && grep -qx "$1=yes" "$RECORD"; }
+
+# write_record notes that this script installed here, and whether it made the
+# login and group (MADE_LOGIN, MADE_GROUP), keeping what an earlier run noted.
+write_record() {
+  local login=no group=no
+  if recorded login_created || [[ "${MADE_LOGIN:-}" == 1 ]]; then login=yes; fi
+  if recorded group_created || [[ "${MADE_GROUP:-}" == 1 ]]; then group=yes; fi
+  printf 'installed=yes\nlogin_created=%s\ngroup_created=%s\n' "$login" "$group" >"$TMP/record"
+  install -o root -g root -m 0600 "$TMP/record" "$RECORD"
 }
 
 # uninstall removes the service and the programs this script installed, and
-# keeps the data and login. Returns 1 when there is no such service.
+# keeps the data and login. Returns 1 when there is no such service, 2 when a
+# step failed (then nothing after it was done).
 uninstall() {
   ours || return 1
-  systemctl disable --quiet --now "$NAME.service"
-  rm -f "$UNIT" "$BIN/phoenix-server" "$BIN/phoenix" "$BIN/phoenix-server.new" "$BIN/phoenix.new"
-  systemctl daemon-reload
+  systemctl disable --quiet --now "$NAME.service" || return 2
+  rm -f "$UNIT" "$BIN/phoenix-server" "$BIN/phoenix" "$BIN/phoenix-server.new" "$BIN/phoenix.new" || return 2
+  systemctl daemon-reload || return 2
 }
 
 # purge removes everything this script made, after a typed confirmation.
 purge() {
-  local answer=""
-  ours || our_login || die "nothing here was installed by this script (no $UNIT from it, no $NAME login of its kind); nothing was deleted"
+  local answer="" rc=0 mounts
+  ours || recorded installed || die "nothing here was installed by this script (no $UNIT or $RECORD from it); nothing was deleted"
   for path in "$CONFIG_DIR" "$DATA"; do
     [[ ! -L "$path" ]] || die "$path is a link, not a folder; remove it yourself"
   done
-  printf 'This deletes %s and %s: every secret, the master key, the audit log, and the %s login.\n' "$DATA" "$CONFIG_DIR" "$NAME"
+  # A mount at or under either folder holds something else's files.
+  mounts="$(awk -v a="$CONFIG_DIR" -v b="$DATA" '$5 == a || $5 == b || index($5, a "/") == 1 || index($5, b "/") == 1 {print $5}' /proc/self/mountinfo)"
+  [[ -z "$mounts" ]] || die "these are mounted inside Phoenix's folders: ${mounts//$'\n'/ }; unmount them first. Nothing was deleted"
+  printf 'This deletes %s and %s: every secret, the master key and the audit log.\n' "$DATA" "$CONFIG_DIR"
   printf 'There is no undo. Type "delete everything" to go on: '
   read -r answer || true
   [[ "$answer" == "delete everything" ]] || die "nothing was deleted"
-  uninstall || true
+  local login=no group=no
+  if recorded login_created; then login=yes; fi
+  if recorded group_created; then group=yes; fi
+  uninstall || rc=$?
+  [[ "$rc" != 2 ]] || die "stopping or removing the service failed (above); nothing else was deleted"
   rm -rf --one-file-system -- "$CONFIG_DIR" "$DATA"
-  if our_login; then userdel "$NAME"; fi
-  if getent group "$NAME" >/dev/null && [[ -z "$(getent group "$NAME" | cut -d: -f4)" ]]; then groupdel "$NAME"; fi
+  if [[ "$login" == yes ]] && id "$NAME" >/dev/null 2>&1; then userdel "$NAME"; fi
+  if [[ "$group" == yes ]] && getent group "$NAME" >/dev/null; then groupdel "$NAME"; fi
+  [[ "$login" == yes ]] || printf 'Left the %s login: this script did not make it.\n' "$NAME"
   printf 'Phoenix is gone from this machine, with its data.\n'
 }
 
@@ -168,8 +183,11 @@ download() {
 # user number, no login shell.
 make_login() {
   local gid shell others uid
-  getent group "$NAME" >/dev/null || groupadd --system "$NAME"
-  id "$NAME" >/dev/null 2>&1 || useradd --system --gid "$NAME" --home-dir "$DATA" --no-create-home --shell /usr/sbin/nologin "$NAME"
+  if ! getent group "$NAME" >/dev/null; then groupadd --system "$NAME"; MADE_GROUP=1; fi
+  if ! id "$NAME" >/dev/null 2>&1; then
+    useradd --system --gid "$NAME" --home-dir "$DATA" --no-create-home --shell /usr/sbin/nologin "$NAME"
+    MADE_LOGIN=1
+  fi
   [[ "$(id -u "$NAME")" != 0 ]] || die "the login $NAME must not be root"
   [[ "$(id -gn "$NAME")" == "$NAME" ]] || die "the primary group of the login $NAME must be $NAME"
   [[ "$(id -Gn "$NAME")" == "$NAME" ]] || die "the login $NAME must be in no other group, but is in: $(id -Gn "$NAME")"
@@ -250,8 +268,9 @@ UNIT_END
 # host turned into loopback.
 health_url() {
   local listen
-  listen="$(tr -d '\n' <"$CONFIG" | grep -o '"server"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n1 |
-    grep -o '"listen"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/')" || true
+  # Go reads JSON keys in any case, so this does too.
+  listen="$(tr -d '\n' <"$CONFIG" | grep -io '"server"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n1 |
+    grep -io '"listen"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/')" || true
   [[ -n "$listen" ]] || listen=127.0.0.1:9090
   case "$listen" in
     0.0.0.0:*) listen="127.0.0.1:${listen#0.0.0.0:}" ;;
@@ -286,19 +305,37 @@ start_service() {
 # Only called when there was an old unit.
 rollback() {
   systemctl stop "$NAME.service" || true
-  [[ ! -e "$TMP/old/phoenix-server" ]] || install -o root -g root -m 0755 "$TMP/old/phoenix-server" "$BIN/phoenix-server"
-  [[ ! -e "$TMP/old/phoenix" ]] || install -o root -g root -m 0755 "$TMP/old/phoenix" "$BIN/phoenix"
-  install -o root -g root -m 0644 "$TMP/old/unit" "$UNIT"
-  systemctl daemon-reload
-  systemctl start "$NAME.service" && wait_healthy
+  if [[ -e "$TMP/old/phoenix-server" ]]; then install -o root -g root -m 0755 "$TMP/old/phoenix-server" "$BIN/phoenix-server" || return 1; fi
+  if [[ -e "$TMP/old/phoenix" ]]; then install -o root -g root -m 0755 "$TMP/old/phoenix" "$BIN/phoenix" || return 1; fi
+  install -o root -g root -m 0644 "$TMP/old/unit" "$UNIT" || return 1
+  systemctl daemon-reload || return 1
+  systemctl start "$NAME.service" || return 1
+  wait_healthy
 }
 
-# wait_healthy waits up to 30 seconds for the service to answer.
+# keep_backup moves the saved old programs and unit out of $TMP, which is
+# deleted at exit, and prints where they are.
+keep_backup() {
+  local to
+  to="/var/backups/phoenix-install-server-$(date +%Y%m%d-%H%M%S)"
+  mkdir -m 0700 "$to" && cp -p "$TMP/old/"* "$to/" && printf 'install-server: the old programs and unit are kept in %s\n' "$to" >&2
+}
+
+# wait_healthy waits up to 30 seconds for the service to answer, then checks
+# the answer was its own: a second later the same process still runs, never
+# restarted. A server that could not get its address exits at once.
 wait_healthy() {
-  local url i
+  local url i pid restarts
   url="$(health_url)"
   for i in $(seq 1 60); do
-    if systemctl is-active --quiet "$NAME.service" && curl -fsS --max-time 2 -o /dev/null "$url" 2>/dev/null; then return 0; fi
+    pid="$(systemctl show -p MainPID --value "$NAME.service")"
+    restarts="$(systemctl show -p NRestarts --value "$NAME.service")"
+    if [[ "$pid" != 0 ]] && systemctl is-active --quiet "$NAME.service" && curl -fsS --max-time 2 -o /dev/null "$url" 2>/dev/null; then
+      sleep 1
+      systemctl is-active --quiet "$NAME.service" && [[ "$(systemctl show -p MainPID --value "$NAME.service")" == "$pid" ]] &&
+        [[ "$(systemctl show -p NRestarts --value "$NAME.service")" == "$restarts" ]] && return 0
+      return 1
+    fi
     [[ "$i" -lt 60 ]] && sleep 0.5
   done
   return 1
@@ -328,14 +365,19 @@ first_init() {
     die "setup stopped; nothing is running. Fix what it said and run this again"
   fi
   # Releases before 0.27 ignore --config with --init and write it next to the data.
-  if [[ ! -e "$CONFIG" && -f "$DATA/config.json" && ! -L "$DATA/config.json" ]]; then
-    install -o root -g "$NAME" -m 0640 "$DATA/config.json" "$CONFIG"
-    rm -f "$DATA/config.json"
+  # The folder is root's again first: from then on the phoenix login cannot
+  # swap what is in it, so the checks below hold for the chown after them.
+  chown root:"$NAME" "$CONFIG_DIR"
+  chmod 0750 "$CONFIG_DIR"
+  if [[ ! -e "$CONFIG" && ! -L "$CONFIG" ]]; then
+    # Read as phoenix, never followed by root.
+    as_phoenix cat "$DATA/config.json" >"$TMP/config" || die "no config after setup; nothing is running"
+    install -o root -g "$NAME" -m 0640 "$TMP/config" "$CONFIG"
+    as_phoenix rm -f "$DATA/config.json"
     printf '(This version wrote the config into %s; it is now %s.)\n' "$DATA" "$CONFIG"
   fi
-  [[ -f "$CONFIG" && ! -L "$CONFIG" ]] || die "$CONFIG is not a plain file after setup; nothing is running"
-  chown root:"$NAME" "$CONFIG_DIR" "$CONFIG"
-  chmod 0750 "$CONFIG_DIR"
+  [[ -f "$CONFIG" && ! -L "$CONFIG" && "$(stat -c %h "$CONFIG")" == 1 ]] || die "$CONFIG is not a plain file after setup; nothing is running"
+  chown root:"$NAME" "$CONFIG"
   chmod 0640 "$CONFIG"
 }
 
@@ -372,15 +414,18 @@ install_or_upgrade() {
     mv -f "$BIN/phoenix-server.new" "$BIN/phoenix-server"
     mv -f "$BIN/phoenix.new" "$BIN/phoenix"
     first_init
+    write_record
     start_service || die "Phoenix did not start; see why: journalctl -u $NAME -n 50"
     printf '\nPhoenix %s is installed and running as the %s service.\n' "$new" "$NAME"
   else
-    [[ ! -x "$BIN/phoenix-server" ]] || old="$(as_phoenix "$BIN/phoenix-server" --version | awk '{print $2}')"
+    # Only a program this script installed is run: on a moved install it may be anyone's.
+    if ours && [[ -x "$BIN/phoenix-server" ]]; then old="$(as_phoenix "$BIN/phoenix-server" --version | awk '{print $2}')"; fi
     printf 'Checking %s with the new version before stopping the old one ...\n' "$CONFIG"
     if ! as_phoenix "$BIN/phoenix-server.new" --check-config --config "$CONFIG"; then
       rm -f "$BIN/phoenix-server.new" "$BIN/phoenix.new"
       die "the new version refuses this config (above); nothing was changed${old:+, and $old keeps running}"
     fi
+    write_record
     # Saved while the old server still runs, so any failure below can go back.
     mkdir "$TMP/old"
     [[ ! -e "$BIN/phoenix-server" ]] || cp -p "$BIN/phoenix-server" "$TMP/old/"
@@ -395,7 +440,8 @@ install_or_upgrade() {
       if rollback; then
         die "the new version did not start, so ${old:-the old one} is running again; see why: journalctl -u $NAME -n 50"
       fi
-      die "the new version did not start, and the old one does not either; see: journalctl -u $NAME -n 50"
+      keep_backup || true
+      die "the new version did not start, and putting the old one back failed; see: journalctl -u $NAME -n 50"
     fi
     printf '\nPhoenix is upgraded%s to %s and running.\n' "${old:+ from $old}" "$new"
   fi
@@ -443,7 +489,9 @@ case "${1:-}" in
   --uninstall)
     [[ $# -eq 1 ]] || die "--uninstall takes nothing else"
     lock
-    uninstall || die "there is no $UNIT from this script here; nothing was removed"
+    rc=0; uninstall || rc=$?
+    [[ "$rc" != 1 ]] || die "there is no $UNIT from this script here; nothing was removed"
+    [[ "$rc" == 0 ]] || die "removing the service failed (above); the data is untouched"
     printf 'Removed the service and the programs. Kept: %s, %s and the %s login.\n' "$CONFIG_DIR" "$DATA" "$NAME"
     printf 'Running this script again installs it on the same data. To delete everything: --purge\n' ;;
   --purge)
