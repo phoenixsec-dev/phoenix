@@ -128,7 +128,7 @@ func ensureKeptKey(path, agent string) (*[32]byte, error) {
 	}
 	// Every time, not only when made here: another run may have made the file or
 	// a folder and not got this far.
-	if err := syncAllDirs(dir); err != nil {
+	if err := syncKeyPath(path); err != nil {
 		return nil, fmt.Errorf("making sure the key is saved: %w. Set PHOENIX_KEY_DIR to a folder whose parent folders this account can read", err)
 	}
 	return priv, nil
@@ -160,6 +160,23 @@ var (
 	syncDir      = fsutil.SyncDir
 	trustedOwner = fsutil.TrustedOwner
 )
+
+// syncKeyPath syncs the folders on the way to the key file: those of the path as
+// written, and, where a link leads elsewhere, those of the real path too. A
+// folder that only a link points at holds the key as much as the link does.
+func syncKeyPath(path string) error {
+	if err := syncAllDirs(filepath.Dir(path)); err != nil {
+		return err
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	if real = filepath.Dir(real); real == filepath.Dir(path) {
+		return nil
+	}
+	return syncAllDirs(real)
+}
 
 // syncAllDirs syncs dir and every folder above it, up to /. Then the key file's
 // folder, and each folder's place in the one above, are on disk, whoever made

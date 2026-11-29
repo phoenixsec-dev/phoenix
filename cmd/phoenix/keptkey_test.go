@@ -411,6 +411,51 @@ func TestKeyIsDurableBeforeItIsSent(t *testing.T) {
 	}
 }
 
+// A link in the key's path, to the folder or to the file, does not let a key go
+// out while the folder that really holds it cannot be synced.
+func TestKeyBehindALinkIsDurableToo(t *testing.T) {
+	s := useKeyServer(t)
+	base := t.TempDir()
+	os.Chmod(base, 0o700)
+	closed := filepath.Join(base, "search-only")
+	if err := os.Mkdir(closed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	physical := filepath.Join(closed, "keys")
+	t.Setenv("PHOENIX_KEY_DIR", physical)
+	if s.ask(t) == "" { // made while everything can be synced
+		t.Fatal("no key")
+	}
+	physicalKey, _ := keptKeyPath(s.agent)
+	if err := os.Chmod(closed, 0o300); err != nil { // can no longer be opened, so not synced
+		t.Fatal(err)
+	}
+	defer os.Chmod(closed, 0o700)
+	if os.Geteuid() == 0 {
+		t.Skip("root opens anything")
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(physical, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PHOENIX_KEY_DIR", alias)
+	if s.ask(t) != "" {
+		t.Error("a folder link sent the key")
+	}
+	linked := filepath.Join(base, "file-link")
+	if err := os.Mkdir(linked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PHOENIX_KEY_DIR", linked)
+	aliasKey, _ := keptKeyPath(s.agent)
+	if err := os.Symlink(physicalKey, aliasKey); err != nil {
+		t.Fatal(err)
+	}
+	if s.ask(t) != "" {
+		t.Error("a file link sent the key")
+	}
+}
+
 // The per-role key file is the role's, in the format keypair generate writes.
 // A kept agent key at that path, which PHOENIX_KEY_DIR can make happen, is not.
 func TestRoleKeyIsNeverAKeptKey(t *testing.T) {
