@@ -328,6 +328,10 @@ func (a *ACL) AddAgentLabeled(name, token string, permissions []Permission, labe
 	if _, exists := a.config.Agents[name]; exists {
 		return ErrAgentExists
 	}
+	// Before anything changes here, so a refusal leaves nothing behind.
+	if err := a.editedLocked(); err != nil {
+		return err
+	}
 
 	a.config.Agents[name] = Agent{
 		Name:         name,
@@ -380,17 +384,25 @@ func (a *ACL) UpdateAgent(name, token string, permissions []Permission) error {
 
 // UpdateAgentLabeled is UpdateAgent that also changes the labels it is given.
 func (a *ACL) UpdateAgentLabeled(name, token string, permissions []Permission, labels LabelChange) error {
-	return a.updateAgent(name, token, permissions, labels, false)
+	return a.updateAgent(name, token, permissions, labels, false, nil)
 }
 
 // UpdateOwnAgent is UpdateAgentLabeled for an agent replacing its own token. If
 // that cannot be saved the old token goes on working: without it nobody might
 // be left who can try again.
 func (a *ACL) UpdateOwnAgent(name, token string, permissions []Permission, labels LabelChange) error {
-	return a.updateAgent(name, token, permissions, labels, true)
+	return a.updateAgent(name, token, permissions, labels, true, nil)
 }
 
-func (a *ACL) updateAgent(name, token string, permissions []Permission, labels LabelChange, own bool) error {
+// ReplaceAgentIf is UpdateAgentLabeled (or UpdateOwnAgent when own) that first
+// runs cond on the identity as it is, under the same lock as the replacement,
+// and changes nothing when cond refuses. POST /v1/agents?force=true uses it so
+// that what it checked is what it replaces.
+func (a *ACL) ReplaceAgentIf(name, token string, permissions []Permission, labels LabelChange, own bool, cond func(existing Agent, cfg *ACLConfig) error) error {
+	return a.updateAgent(name, token, permissions, labels, own, cond)
+}
+
+func (a *ACL) updateAgent(name, token string, permissions []Permission, labels LabelChange, own bool, cond func(Agent, *ACLConfig) error) error {
 	labels, err := labels.Normalized(name)
 	if err != nil {
 		return err
@@ -401,6 +413,16 @@ func (a *ACL) updateAgent(name, token string, permissions []Permission, labels L
 	existing, exists := a.config.Agents[name]
 	if !exists {
 		return ErrAgentNotFound
+	}
+	// Before the token changes: refused over a hand edit, the old token must
+	// go on working.
+	if err := a.editedLocked(); err != nil {
+		return err
+	}
+	if cond != nil {
+		if err := cond(existing, a.config); err != nil {
+			return err
+		}
 	}
 
 	hash, credentialID := crypto.HashToken(token), existing.CredentialID
@@ -449,6 +471,9 @@ func (a *ACL) RemoveAgent(name string) error {
 
 	if _, ok := a.config.Agents[name]; !ok {
 		return ErrAgentNotFound
+	}
+	if err := a.editedLocked(); err != nil {
+		return err
 	}
 
 	delete(a.config.Agents, name)

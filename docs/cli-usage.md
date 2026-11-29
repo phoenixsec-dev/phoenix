@@ -271,7 +271,7 @@ phoenix agent create deployer --token-stdin < deployer.token \
 # the old token has ended and the new one is not in force: fix that, run it again.
 # (Your own old token goes on working, so that you can.) A rule change it makes
 # follows the rules of live changes and can be undone; to change only the rules,
-# use phoenix agent permissions (below), which needs no token.
+# use phoenix agent permissions (below), which needs no token of that agent.
 (umask 077; set -C; openssl rand -hex 32 > deployer-new.token) &&
 phoenix agent create deployer --token-stdin < deployer-new.token \
   --acl "myapp/**:list,read_value,write" --force

@@ -181,7 +181,9 @@ func CanManage(perms []Permission) bool {
 func wellFormedHash(h string) bool {
 	b64, ok := strings.CutPrefix(h, "sha256:")
 	raw, err := base64.StdEncoding.DecodeString(b64)
-	return ok && err == nil && len(raw) == sha256.Size
+	// Tokens are checked by comparing the stored text, so it must be exactly
+	// what HashToken writes, not just something that decodes.
+	return ok && err == nil && len(raw) == sha256.Size && base64.StdEncoding.EncodeToString(raw) == b64
 }
 
 // managers counts identities with a usable token that may change permissions
@@ -223,6 +225,39 @@ func withAgent(cfg *ACLConfig, name string, agent Agent) *ACLConfig {
 	return out
 }
 
+// LeavesNoManagerIn is LeavesNoManager on a config the caller holds (the cond
+// of ReplaceAgentIf).
+func LeavesNoManagerIn(cfg *ACLConfig, name string, perms []Permission) bool {
+	agent, ok := cfg.Agents[name]
+	if !ok {
+		return false
+	}
+	agent.Permissions = perms
+	return managers(cfg) > 0 && managers(withAgent(cfg, name, agent)) == 0
+}
+
+// SplitAlways separates rules made by "always" answers from the others.
+func SplitAlways(perms []Permission) (editable, always []Permission) { return splitAlways(perms) }
+
+// EnsureSerials gives every identity that has none a serial and saves that,
+// so a change can be bound to the identity it is about (identities from
+// v0.24.0 and older get theirs at the first save otherwise).
+func (a *ACL) EnsureSerials() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	missing := false
+	for _, agent := range a.config.Agents {
+		missing = missing || agent.Serial == ""
+	}
+	if !missing || a.path == "" {
+		if missing {
+			a.fillSerialsLocked()
+		}
+		return nil
+	}
+	return a.saveLocked()
+}
+
 // LeavesNoManager reports whether giving name perms would leave no identity
 // with a usable token that can change permissions, where there is one now.
 func (a *ACL) LeavesNoManager(name string, perms []Permission) bool {
@@ -260,7 +295,10 @@ func (e *ErrNotSaved) Unwrap() error { return e.Err }
 // A change answered with an error may take access away, but never gives any:
 // when the save fails, a change that only removes stays in force (and is saved
 // later, see RetrySaves); anything else is taken back (ErrNotSaved).
-func (a *ACL) SetPermissions(name string, before, after []Permission) error {
+//
+// check, if not nil, sees the identity under the same lock first and can
+// refuse (that it is still the same identity, for one).
+func (a *ACL) SetPermissions(name string, before, after []Permission, check func(Agent) error) error {
 	if err := ValidatePermissions(after); err != nil {
 		return err
 	}
@@ -269,6 +307,11 @@ func (a *ACL) SetPermissions(name string, before, after []Permission) error {
 	old, ok := a.config.Agents[name]
 	if !ok {
 		return ErrAgentNotFound
+	}
+	if check != nil {
+		if err := check(old); err != nil {
+			return err
+		}
 	}
 	editable, always := splitAlways(old.Permissions)
 	if !SamePermissions(editable, before) {
@@ -340,7 +383,9 @@ func (a *ACL) readForReloadLocked() (*ACLConfig, string, error) {
 	if a.path == "" {
 		return nil, "", errors.New("this access list has no file")
 	}
-	if a.dirty || len(a.unsaved) > 0 || a.unsavedSerials || len(a.unsavedTokens) > 0 {
+	// A serial not saved yet is lost by loading the file, which only takes
+	// access away; anything else not saved could give some back.
+	if a.dirty || len(a.unsaved) > 0 || len(a.unsavedTokens) > 0 {
 		return nil, "", ErrNotSavedYet
 	}
 	data, err := os.ReadFile(a.path)
@@ -418,8 +463,16 @@ func DescribeReload(old, loaded *ACLConfig) string {
 			parts = append(parts, "removed "+n)
 		default:
 			var what []string
-			if d := DescribePermissions(o.Permissions, l.Permissions); d != "" {
+			oe, oa := splitAlways(o.Permissions)
+			le, la := splitAlways(l.Permissions)
+			if d := DescribePermissions(oe, le); d != "" {
 				what = append(what, d)
+			}
+			if d := DescribePermissions(oa, la); d != "" || alwaysIDs(oa) != alwaysIDs(la) {
+				if d == "" {
+					d = "the requests they came from changed"
+				}
+				what = append(what, "rules from Always answers: "+d)
 			}
 			switch {
 			case o.TokenHash != l.TokenHash && l.TokenHash == "":
@@ -447,6 +500,19 @@ func DescribeReload(old, loaded *ACLConfig) string {
 		return "no identity changed (only formatting)"
 	}
 	return strings.Join(parts, "; ")
+}
+
+// alwaysIDs lists which answers "always" rules came from, to notice them
+// changing even when their paths and actions do not.
+func alwaysIDs(perms []Permission) string {
+	var ids []string
+	for _, p := range perms {
+		if p.Always != nil {
+			ids = append(ids, p.Path+"\x00"+p.Always.RequestID+fmt.Sprint(p.Always.Staged))
+		}
+	}
+	sort.Strings(ids)
+	return strings.Join(ids, "\x01")
 }
 
 // TokenChanged lists the identities whose token (or its issue) a reload

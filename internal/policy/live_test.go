@@ -110,3 +110,25 @@ func TestSetRuleFailedSave(t *testing.T) {
 		t.Errorf("unconfirmed save: %v", err)
 	}
 }
+
+// A second failed save does not cancel the retry an earlier unconfirmed one
+// needs; patterns with spaces or invisible characters are refused.
+func TestSecondFailedSaveKeepsRetry(t *testing.T) {
+	e, _ := newFileEngine(t)
+	cur := e.Rule("app/*")
+	e.writeFile = func(p string, d []byte, m os.FileMode) error {
+		os.WriteFile(p, d, m)
+		return fmt.Errorf("%w: test", fsutil.ErrDirSyncFailed)
+	}
+	e.SetRule("app/*", cur, nil)
+	e.writeFile = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
+	e.SetRule("x/*", nil, &Rule{RequireSealed: true})
+	if !e.dirty {
+		t.Error("the unconfirmed save lost its retry")
+	}
+	for _, p := range []string{"app/\u0085x", " app/*", "app/a b"} {
+		if CheckChange(p, &Rule{RequireSealed: true}) == nil {
+			t.Errorf("%q accepted", p)
+		}
+	}
+}

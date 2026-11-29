@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -83,8 +84,12 @@ func mcpToolPermissions(args json.RawMessage, logger *log.Logger) (string, bool)
 		Rules  []acl.Permission `json:"rules"`
 		Reason string           `json:"reason"`
 	}
-	if err := json.Unmarshal(args, &p); err != nil || p.Agent == "" {
-		return "Invalid arguments: agent is required", true
+	// Strictly: a misspelled field in a rule ("action") must not read as a
+	// rule without actions, which remove takes as the whole rule.
+	dec := json.NewDecoder(bytes.NewReader(args))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil || p.Agent == "" {
+		return "Invalid arguments (agent is required; a rule has only path and actions)", true
 	}
 	if p.Op == "" || p.Op == "show" {
 		var v struct {

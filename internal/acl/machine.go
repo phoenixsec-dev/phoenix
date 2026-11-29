@@ -30,6 +30,9 @@ func (a *ACL) AddTokenlessAgent(name string, permissions []Permission, labels La
 	if _, exists := a.config.Agents[name]; exists {
 		return ErrAgentExists
 	}
+	if err := a.editedLocked(); err != nil {
+		return err
+	}
 	a.config.Agents[name] = Agent{
 		Name:        name,
 		Serial:      newRandomID(),

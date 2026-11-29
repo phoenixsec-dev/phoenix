@@ -88,7 +88,7 @@ func (h *Handler) changeCards(csrf string) []changeCard {
 			c.Reload, c.Summary = true, ""
 			_, list, _ := strings.Cut(rq.Summary, ": ")
 			for _, line := range strings.Split(list, "; ") {
-				c.After = append(c.After, cleanDisplayText(line, 2000))
+				c.After = append(c.After, cleanDisplayText(line, 1<<20)) // never cut short
 			}
 		}
 		out = append(out, c)

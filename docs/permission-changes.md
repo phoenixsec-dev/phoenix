@@ -136,7 +136,11 @@ request closes as failed and nothing changes. The agent asks again.
   the same thing when it was made. A request approved later, or an undo, applies
   only if that is still the newest, even when the rules happen to look the same
   again, and only to the same identity (not one deleted and made again under its
-  name). Otherwise it is refused and the request closes as failed.
+  name). Otherwise it is refused and the request closes as failed. A change to
+  the same thing (or a reload of its file) closes the requests waiting about it
+  at once, with a note saying which change did; the agent asks again if it still
+  needs it. An identity from before v0.25.0 gets its serial saved the first time
+  a change touches the access list, so that it can be told apart.
 - **The policy file must exist.** Rules are saved to the file named in
   `policy.path`. A server without one refuses rule changes and says to set it
   (one restart; `--init` sets it up for new installs).

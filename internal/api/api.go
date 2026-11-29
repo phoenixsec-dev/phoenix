@@ -1443,7 +1443,7 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "access denied: admin required", http.StatusForbidden)
 			return
 		}
-		forced, msg := s.forcedChange(info, req.Name, req.Permissions)
+		forced, cond, msg := s.forcedChange(info, req.Name, req.Permissions)
 		if msg != "" {
 			s.auditDenied(r, info, "update-agent", req.Name, clientIP(r), "permissions_refused")
 			jsonError(w, msg, http.StatusForbidden)
@@ -1459,20 +1459,26 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		// Try update first; if agent doesn't exist, fall through to add
 		err := s.changeAgentCredential(r, info.Agent, req.Name, "token_replaced", func() error {
-			if req.Name == info.Agent {
-				return s.acl.UpdateOwnAgent(req.Name, req.Token, req.Permissions, labels)
-			}
-			return s.acl.UpdateAgentLabeled(req.Name, req.Token, req.Permissions, labels)
+			return s.acl.ReplaceAgentIf(req.Name, req.Token, req.Permissions, labels, req.Name == info.Agent, cond)
 		})
 		if cl != nil && err != nil && !errors.Is(err, acl.ErrAgentNotFound) {
 			cl.denied(err)
 		}
 		if err == nil {
 			s.auditAgentChange(r, info.Agent, "update-agent", req.Name, labels, "")
+			reply := map[string]any{"status": "ok", "agent": req.Name, "action": "updated", "identity": s.identityOf(req.Name)}
 			if cl != nil {
-				cl.finish(false)
+				if c, warn := cl.finish(false); warn != "" {
+					reply["warning"] = warn
+				} else {
+					reply["change_id"] = c.ID
+				}
 			}
-			jsonOK(w, map[string]any{"status": "ok", "agent": req.Name, "action": "updated", "identity": s.identityOf(req.Name)})
+			jsonOK(w, reply)
+			return
+		}
+		if errors.Is(err, acl.ErrChangedSince) || errors.Is(err, acl.ErrLastManager) || errors.Is(err, acl.ErrEditedOnDisk) {
+			jsonError(w, err.Error(), http.StatusConflict)
 			return
 		}
 		if errors.Is(err, acl.ErrReplacedNotSaved) {
@@ -1502,6 +1508,10 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	if err := add(); err != nil {
 		if errors.Is(err, acl.ErrAgentExists) {
 			jsonError(w, "agent already exists (use ?force=true to overwrite)", http.StatusConflict)
+			return
+		}
+		if errors.Is(err, acl.ErrEditedOnDisk) {
+			jsonError(w, err.Error(), http.StatusConflict)
 			return
 		}
 		log.Printf("error creating agent %q: %v", req.Name, err)

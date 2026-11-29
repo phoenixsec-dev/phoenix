@@ -107,3 +107,50 @@ func TestOpenRefusesWhatPhoenixDidNotWrite(t *testing.T) {
 		}
 	}
 }
+
+// A change to the same thing fails the requests made before it at once, so
+// none can apply later, however long ago that was.
+func TestRecordFailsStaleRequests(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "changes.json"))
+	rq, _ := s.Ask(proposal("courier"), "vector", "", "", "", "")
+	other, _ := s.Ask(proposal("other"), "vector", "", "", "", "")
+	s.Record(Change{Proposal: proposal("courier"), By: "ops", How: HowLive})
+	if got, _ := s.Get(rq.ID); got.Status != Failed {
+		t.Errorf("stale request is %s", got.Status)
+	}
+	if got, _ := s.Get(other.ID); got.Status != Pending {
+		t.Errorf("unrelated request is %s", got.Status)
+	}
+}
+
+// A claimed request whose change never applied (Phoenix stopped) is closed at
+// the next start, not shown as approved.
+func TestInterruptedClaimClosesAtOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "changes.json")
+	s, _ := Open(path)
+	rq, _ := s.Ask(proposal("courier"), "vector", "", "", "", "")
+	if _, err := s.Claim(rq.ID, "dashboard@x", "x"); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s2.Get(rq.ID); got.Status != Failed {
+		t.Errorf("interrupted claim is %s", got.Status)
+	}
+}
+
+// Payloads are read strictly.
+func TestProposalCheckIsStrict(t *testing.T) {
+	for name, p := range map[string]Proposal{
+		"null rules":    {Kind: Permissions, Before: json.RawMessage(`[]`), After: json.RawMessage(`null`)},
+		"unknown field": {Kind: Policy, Before: json.RawMessage(`null`), After: json.RawMessage(`{"source_ips": ["192.0.2.1"]}`)},
+		"bad checksum":  {Kind: ReloadACL, Before: json.RawMessage(`null`), After: json.RawMessage(`"x"`)},
+		"null checksum": {Kind: ReloadPolicy, Before: json.RawMessage(`null`), After: json.RawMessage(`null`)},
+	} {
+		if p.Check() == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

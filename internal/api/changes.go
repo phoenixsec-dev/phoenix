@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -119,6 +120,13 @@ func (s *Server) changeAuth(w http.ResponseWriter, r *http.Request) (*authInfo, 
 		jsonError(w, "live changes are not set up on this server", http.StatusServiceUnavailable)
 		return nil, false
 	}
+	// Every change and request is bound to the identity it is about, by its
+	// serial; identities from v0.24.0 and older get theirs saved first.
+	if err := s.acl.EnsureSerials(); err != nil {
+		log.Printf("error saving identity serials: %v", err)
+		jsonError(w, "the access list could not be saved, so no change can be made now: "+err.Error(), http.StatusInternalServerError)
+		return nil, false
+	}
 	return info, true
 }
 
@@ -132,36 +140,62 @@ func (s *Server) refuseNoRight(w http.ResponseWriter, r *http.Request, info *aut
 // forcedChange checks the permissions part of POST /v1/agents?force=true,
 // which replaces an existing identity's token and rules in one go. It returns
 // the permission change to log and record (nil when the rules stay the same or
-// the identity is new), or why it is refused. The rules change only as a live
-// change would: at once only where route says so, never dropping rules from
-// Always answers, and never leaving nobody who can change permissions.
-// Caller holds s.changes.mu and the settings Hold.
-func (s *Server) forcedChange(info *authInfo, name string, perms []acl.Permission) (*change.Proposal, string) {
+// the identity is new), the condition the replacement must still meet under
+// the ACL lock (see acl.ReplaceAgentIf), or why it is refused. The rules change
+// only as a live change would: at once only where route says so, never
+// dropping rules from Always answers, and never leaving nobody who can change
+// permissions. Caller holds s.changes.mu and the settings Hold.
+func (s *Server) forcedChange(info *authInfo, name string, perms []acl.Permission) (*change.Proposal, func(acl.Agent, *acl.ACLConfig) error, string) {
+	if perms == nil {
+		perms = []acl.Permission{} // recorded as a list, never null
+	}
 	editable, always, err := s.acl.Permissions(name)
 	if err != nil {
-		return nil, "" // a new identity
+		// A new identity, made by the create below. If one turns up under
+		// the name meanwhile, it is not replaced unchecked.
+		return nil, func(acl.Agent, *acl.ACLConfig) error {
+			return fmt.Errorf("%w: %s was made by someone else meanwhile; run this again", acl.ErrChangedSince, name)
+		}, ""
 	}
 	if len(always) > 0 {
-		return nil, name + " has rules from Always answers, which --force would drop. Change its permissions with phoenix agent permissions " +
+		return nil, nil, name + " has rules from Always answers, which --force would drop. Change its permissions with phoenix agent permissions " +
 			name + ", and its token with phoenix agent set-token " + name
 	}
+	serial := s.identityID(name)
+	// What was checked here must still be so when it is replaced.
+	unchanged := func(a acl.Agent) error {
+		now, al := acl.SplitAlways(a.Permissions)
+		if len(al) > 0 || !acl.SamePermissions(now, editable) || serialID(a.Serial) != serial {
+			return fmt.Errorf("%w: %s changed meanwhile; run this again", acl.ErrChangedSince, name)
+		}
+		return nil
+	}
 	if acl.SamePermissions(editable, perms) {
-		return nil, ""
+		return nil, func(a acl.Agent, _ *acl.ACLConfig) error { return unchanged(a) }, ""
 	}
 	live, why, _ := s.route(info, change.Permissions, name == info.Agent && acl.Widens(editable, perms))
 	if !live {
-		return nil, "this would change " + name + "'s permissions, and that needs a person now: " + why +
+		return nil, nil, "this would change " + name + "'s permissions, and that needs a person now: " + why +
 			". Use phoenix agent permissions " + name + " set ... (it asks for you), and phoenix agent set-token to replace only the token"
 	}
 	if s.acl.LeavesNoManager(name, perms) {
-		return nil, acl.ErrLastManager.Error()
+		return nil, nil, acl.ErrLastManager.Error()
+	}
+	cond := func(a acl.Agent, cfg *acl.ACLConfig) error {
+		if err := unchanged(a); err != nil {
+			return err
+		}
+		if acl.LeavesNoManagerIn(cfg, name, perms) {
+			return acl.ErrLastManager
+		}
+		return nil
 	}
 	if s.changes.store == nil {
-		return nil, "" // no change record on this server: checked, not recorded
+		return nil, cond, "" // no change record on this server: checked, not recorded
 	}
 	return &change.Proposal{Kind: change.Permissions, Target: name, Before: mustJSON(editable), After: mustJSON(perms),
 		Summary: name + ": " + acl.DescribePermissions(editable, perms) + " (with a new token, by --force)",
-		Base:    s.changes.store.Latest(change.Permissions, name), TargetID: s.identityID(name)}, ""
+		Base:    s.changes.store.Latest(change.Permissions, name), TargetID: serial}, cond, ""
 }
 
 // --- reading ------------------------------------------------------------------
@@ -342,7 +376,11 @@ func (s *Server) handleChangePermissions(w http.ResponseWriter, r *http.Request)
 		jsonError(w, `give the rules in "permissions" (for set, [] clears them on purpose)`, http.StatusBadRequest)
 		return
 	}
-	if err := json.Unmarshal(body.Permissions, &given); err != nil {
+	// Strictly: a misspelled field in a rule ("action") must not read as a
+	// rule with no actions, which remove takes as "the whole rule".
+	dec := json.NewDecoder(bytes.NewReader(body.Permissions))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&given); err != nil {
 		jsonError(w, "permissions: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -369,6 +407,11 @@ func (s *Server) handleChangePermissions(w http.ResponseWriter, r *http.Request)
 
 	s.changes.mu.Lock()
 	defer s.changes.mu.Unlock()
+	// Again now it is this one's turn: a right taken away meanwhile counts.
+	if _, _, ok := s.route(info, change.Permissions, false); !ok {
+		s.refuseNoRight(w, r, info, change.Permissions, name)
+		return
+	}
 	before, _, err := s.acl.Permissions(name)
 	if errors.Is(err, acl.ErrAgentNotFound) {
 		jsonError(w, "agent not found (new identities are made with phoenix agent create)", http.StatusNotFound)
@@ -438,6 +481,10 @@ func (s *Server) handleChangePolicyRule(w http.ResponseWriter, r *http.Request) 
 	}
 	s.changes.mu.Lock()
 	defer s.changes.mu.Unlock()
+	if _, _, ok := s.route(info, change.Policy, false); !ok {
+		s.refuseNoRight(w, r, info, change.Policy, body.Path)
+		return
+	}
 	before := s.policy.Rule(body.Path)
 	if body.Op == "remove" && before == nil {
 		jsonError(w, fmt.Sprintf("there is no rule on exactly %q to remove", body.Path), http.StatusBadRequest)
@@ -615,7 +662,7 @@ func (s *Server) apply(r *http.Request, p change.Proposal, by, ip, how, requestI
 		var before, after []acl.Permission
 		_ = json.Unmarshal(p.Before, &before) // Check read them
 		_ = json.Unmarshal(p.After, &after)
-		err = s.acl.SetPermissions(p.Target, before, after)
+		err = s.acl.SetPermissions(p.Target, before, after, sameIdentity(p))
 	case change.Policy:
 		var before, after *policy.Rule
 		_ = json.Unmarshal(p.Before, &before)
@@ -628,6 +675,11 @@ func (s *Server) apply(r *http.Request, p change.Proposal, by, ip, how, requestI
 	case change.ReloadACL:
 		var sum string
 		_ = json.Unmarshal(p.After, &sum)
+		// Grants of a token the file changes are revoked, durably, before the
+		// file goes in: if that can't be done, nothing is loaded.
+		if err = s.endGrantsForReload(cc.actor, ip); err != nil {
+			break
+		}
 		var old, loaded *acl.ACLConfig
 		if old, loaded, err = s.acl.Reload(sum); err == nil {
 			p.Summary = "loaded the hand-edited access list: " + acl.DescribeReload(old, loaded)
@@ -659,12 +711,6 @@ func (s *Server) apply(r *http.Request, p change.Proposal, by, ip, how, requestI
 		if s.sessions != nil {
 			sessions, _ := s.sessions.ChangeCredential(agent, func() error { return nil })
 			s.auditEndedSessions(r, cc.actor, ip, "acl_reloaded", sessions)
-		}
-		if s.grants != nil {
-			if gerr := s.grants.EndTokenGrants(agent, cc.actor, ip, grant.Labels{}, func() error { return nil }); gerr != nil {
-				log.Printf("WARNING: grants of %q not ended after the reload changed its token: %v", agent, gerr)
-				warn = strings.TrimSpace(warn + " The grants of " + agent + " could not be ended yet; they no longer match its token.")
-			}
 		}
 	}
 	cc.p.Summary = p.Summary // a reload's, now that it is known
@@ -703,6 +749,8 @@ func (s *Server) newChangeLog(r *http.Request, p change.Proposal, by, ip, how, r
 	if p.Kind == change.Permissions || p.Kind == change.Policy {
 		// On the first line too, so it is logged even if the last one isn't.
 		cc.md["before"], cc.md["after"] = string(p.Before), string(p.After)
+	} else {
+		cc.md["file_sum"] = strings.Trim(string(p.After), `"`)
 	}
 	return cc
 }
@@ -751,6 +799,24 @@ func (cc *changeLog) finish(inForceUnsaved bool) (c change.Change, warn string) 
 	return c, warn
 }
 
+// endGrantsForReload revokes the grants of every identity whose token the
+// file on disk changes or takes away, before a reload puts it in force.
+func (s *Server) endGrantsForReload(actor, ip string) error {
+	if s.grants == nil {
+		return nil
+	}
+	loaded, _, err := s.acl.ReadFileForReload()
+	if err != nil {
+		return err
+	}
+	for _, agent := range acl.TokenChanged(s.acl.Snapshot(), loaded) {
+		if err := s.grants.EndTokenGrants(agent, actor, ip, grant.Labels{}, func() error { return nil }); err != nil {
+			return fmt.Errorf("the grants of %s could not be revoked, so the file was not loaded: %w", agent, err)
+		}
+	}
+	return nil
+}
+
 // stillCurrent refuses a change made against an older state of its target: a
 // newer change was applied to the same thing since (also when the rules look
 // the same again), or the identity was removed and made again under the name.
@@ -761,10 +827,21 @@ func (s *Server) stillCurrent(p change.Proposal) error {
 	if latest := s.changes.store.Latest(p.Kind, p.Target); latest != p.Base {
 		return fmt.Errorf("%w: %s changed since, by %s", acl.ErrChangedSince, p.Target, latest)
 	}
-	if p.Kind == change.Permissions && p.TargetID != "" && p.TargetID != s.identityID(p.Target) {
-		return fmt.Errorf("%w: %s was removed and made again since", acl.ErrChangedSince, p.Target)
+	if p.Kind == change.Permissions && (p.TargetID == "" || p.TargetID != s.identityID(p.Target)) {
+		return fmt.Errorf("%w: %s was removed and made again since (or can't be told apart from one that was)", acl.ErrChangedSince, p.Target)
 	}
 	return nil
+}
+
+// sameIdentity is the check SetPermissions runs under the ACL lock: the
+// identity is still the one the change was made for.
+func sameIdentity(p change.Proposal) func(acl.Agent) error {
+	return func(a acl.Agent) error {
+		if p.TargetID == "" || serialID(a.Serial) != p.TargetID {
+			return fmt.Errorf("%w: %s was removed and made again since", acl.ErrChangedSince, p.Target)
+		}
+		return nil
+	}
 }
 
 // identityID tells an identity apart from a later one under the same name: a
@@ -772,10 +849,18 @@ func (s *Server) stillCurrent(p change.Proposal) error {
 // there is no such identity (or no serial yet).
 func (s *Server) identityID(name string) string {
 	a, err := s.acl.GetAgent(name)
-	if err != nil || a.Serial == "" {
+	if err != nil {
 		return ""
 	}
-	sum := sha256.Sum256([]byte("phoenix-change-identity:" + a.Serial))
+	return serialID(a.Serial)
+}
+
+// serialID is the hash identityID shows for a serial, "" for none.
+func serialID(serial string) string {
+	if serial == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("phoenix-change-identity:" + serial))
 	return hex.EncodeToString(sum[:12])
 }
 
@@ -814,7 +899,7 @@ func (s *Server) handleListChanges(w http.ResponseWriter, r *http.Request) {
 // ownRequest reports whether info is the identity that asked for rq, not a
 // later one made under the same name.
 func (s *Server) ownRequest(info *authInfo, rq change.Request) bool {
-	return rq.Agent == info.Agent && (rq.AgentID == "" || rq.AgentID == s.identityID(info.Agent))
+	return rq.Agent == info.Agent && rq.AgentID != "" && rq.AgentID == s.identityID(info.Agent)
 }
 
 // handleChangeRequestStatus: GET /v1/changes/requests/{id}. The agent that
@@ -958,6 +1043,10 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 	}
 	s.changes.mu.Lock()
 	defer s.changes.mu.Unlock()
+	if _, _, ok := s.route(info, p.Kind, false); !ok {
+		s.refuseNoRight(w, r, info, p.Kind, body.File)
+		return
+	}
 	switch p.Kind {
 	case change.ReloadACL:
 		loaded, sum, err := s.acl.ReadFileForReload()
@@ -1066,7 +1155,7 @@ func (s *Server) ApproveChange(id, by, ip string) (change.Change, error) {
 	}
 	// The agent that asked must still be that identity, and still have a
 	// right to ask.
-	if rq.AgentID != "" && rq.AgentID != s.identityID(rq.Agent) {
+	if rq.AgentID == "" || rq.AgentID != s.identityID(rq.Agent) {
 		return refuse(fmt.Errorf("%s was removed and made again since it asked, so it was not applied", rq.Agent))
 	}
 	if s.acl.Authorize(rq.Agent, rightPath(rq.Kind), acl.ActionAsk) != nil {

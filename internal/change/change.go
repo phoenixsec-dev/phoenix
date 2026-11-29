@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -182,6 +183,14 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("%s was written by another version of Phoenix (layout %d); update Phoenix", path, f.Version)
 	}
 	s.requests, s.changes = f.Requests, f.Changes
+	// Claimed but never applied (Phoenix stopped in between): close it, saying
+	// so, instead of showing an approval that did nothing.
+	for _, r := range s.requests {
+		if r.Status == Approved && r.ChangeID == "" {
+			r.Status, r.Note = Failed, "Phoenix stopped while applying it; check the current rules and ask again if it is still needed"
+			s.dirty = true
+		}
+	}
 	return s, nil
 }
 
@@ -209,19 +218,42 @@ func check(f *file) error {
 
 // Check reports whether Before and After read as rules of the proposal's
 // kind: a rule list, a rule (or null), or a file checksum.
+//
+// It is strict: no unknown fields (a misspelled setting must not read as "no
+// limit"), no null for a rule list, and a reload names exactly one checksum.
 func (p Proposal) Check() error {
-	for _, raw := range []json.RawMessage{p.Before, p.After} {
+	strict := func(raw json.RawMessage, v any) error {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(v); err != nil {
+			return err
+		}
+		if _, more := dec.Token(); more != io.EOF {
+			return errors.New("something after it")
+		}
+		return nil
+	}
+	for i, raw := range []json.RawMessage{p.Before, p.After} {
 		var err error
 		switch p.Kind {
 		case Permissions:
 			var v []acl.Permission
-			err = json.Unmarshal(raw, &v)
+			if err = strict(raw, &v); err == nil && v == nil {
+				err = errors.New("a rule list, not null")
+			}
 		case Policy:
 			var v *policy.Rule
-			err = json.Unmarshal(raw, &v)
+			err = strict(raw, &v)
 		case ReloadACL, ReloadPolicy:
 			var v *string
-			err = json.Unmarshal(raw, &v)
+			err = strict(raw, &v)
+			switch {
+			case err != nil:
+			case i == 0 && v != nil:
+				err = errors.New("a reload has no before")
+			case i == 1 && (v == nil || !checksum.MatchString(*v)):
+				err = errors.New("a reload names the checksum of the file")
+			}
 		default:
 			return fmt.Errorf("unknown kind %q", p.Kind)
 		}
@@ -231,6 +263,9 @@ func (p Proposal) Check() error {
 	}
 	return nil
 }
+
+// checksum is a file checksum as reloads record it (hex SHA-256).
+var checksum = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // newID returns prefix and 32 random hex digits.
 func newID(prefix string) string {
@@ -407,9 +442,17 @@ func (s *Store) Record(c Change) (Change, error) {
 	defer s.mu.Unlock()
 	c.ID, c.At = newID("chg_"), s.now().UTC()
 	s.changes = append(s.changes, &c)
+	reload := map[Kind]Kind{Permissions: ReloadACL, Policy: ReloadPolicy}
 	for _, r := range s.requests {
-		if c.RequestID != "" && r.ID == c.RequestID {
+		switch {
+		case c.RequestID != "" && r.ID == c.RequestID:
 			r.ChangeID = c.ID
+		case r.Status != Pending:
+		case (r.Kind == c.Kind && r.Target == c.Target) || reload[r.Kind] == c.Kind:
+			// Made against what was there before this change: it can't apply
+			// any more, whatever the rules look like later.
+			r.Status, r.DecidedAt = Failed, c.At
+			r.Note = "the same thing changed before anybody answered, by " + c.ID + "; ask again if it is still needed"
 		}
 	}
 	if n := len(s.changes) - MaxHistory; n > 0 {

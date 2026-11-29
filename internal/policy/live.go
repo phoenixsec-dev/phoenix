@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/fsutil"
@@ -107,6 +108,13 @@ func CheckChange(pattern string, r *Rule) error {
 func checkPattern(p string) error {
 	if len(p) > 512 {
 		return errors.New("path pattern is too long")
+	}
+	// A pattern must read as what it matches: no spaces, no control or
+	// invisible characters (Unicode ones included).
+	for _, r := range p {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return fmt.Errorf("path pattern %q has a space or an invisible character", p)
+		}
 	}
 	return config.ValidatePathGlob(p)
 }
@@ -276,7 +284,7 @@ func (e *Engine) SetRule(pattern string, before, after *Rule) error {
 	if _, err := Load(data); err != nil {
 		return fmt.Errorf("the server would refuse this policy file at its next start: %w", err)
 	}
-	old := e.rules
+	old, wasDirty := e.rules, e.dirty
 	e.rules = next
 	err = e.saveLocked()
 	switch {
@@ -290,7 +298,8 @@ func (e *Engine) SetRule(pattern string, before, after *Rule) error {
 	// The old file is intact. Always back to it: a new rule can replace a
 	// stricter one on a wider pattern (the most specific rule wins), so no
 	// kind of rule change is safe to keep unsaved.
-	e.rules, e.dirty = old, false
+	// An earlier change the disk did not confirm still needs its retry.
+	e.rules, e.dirty = old, wasDirty
 	return &ErrNotSaved{Err: err}
 }
 

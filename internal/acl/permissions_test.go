@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/phoenixsec/phoenix/internal/crypto"
 
 	"github.com/phoenixsec/phoenix/internal/fsutil"
 )
@@ -37,7 +40,7 @@ func TestSetPermissionsKeepsTokenAndSurvivesRestart(t *testing.T) {
 	a, path := newFileACL(t)
 	before, _ := a.GetAgent("worker")
 	after := perms("app/*", ActionList, ActionReadValue)
-	if err := a.SetPermissions("worker", perms("app/*", ActionList), after); err != nil {
+	if err := a.SetPermissions("worker", perms("app/*", ActionList), after, nil); err != nil {
 		t.Fatal(err)
 	}
 	if a.Authorize("worker", "app/db", ActionReadValue) != nil {
@@ -59,20 +62,20 @@ func TestSetPermissionsKeepsTokenAndSurvivesRestart(t *testing.T) {
 // The guardrails: stale before, a hand edit, the last manager, rules "always" owns.
 func TestSetPermissionsRefuses(t *testing.T) {
 	a, path := newFileACL(t)
-	if err := a.SetPermissions("worker", perms("other/*", ActionList), nil); !errors.Is(err, ErrChangedSince) {
+	if err := a.SetPermissions("worker", perms("other/*", ActionList), nil, nil); !errors.Is(err, ErrChangedSince) {
 		t.Errorf("stale before: %v", err)
 	}
-	if err := a.SetPermissions("admin", perms("*", ActionAdmin), perms("app/*", ActionList)); !errors.Is(err, ErrLastManager) {
+	if err := a.SetPermissions("admin", perms("*", ActionAdmin), perms("app/*", ActionList), nil); !errors.Is(err, ErrLastManager) {
 		t.Errorf("last manager: %v", err)
 	}
-	if err := a.SetPermissions("worker", nil, []Permission{{Path: "x", Actions: []Action{ActionList}, Always: &AlwaysOrigin{RequestID: "r"}}}); err == nil {
+	if err := a.SetPermissions("worker", nil, []Permission{{Path: "x", Actions: []Action{ActionList}, Always: &AlwaysOrigin{RequestID: "r"}}}, nil); err == nil {
 		t.Error("an always rule was set by hand")
 	}
 	data, _ := os.ReadFile(path)
 	if err := os.WriteFile(path, append(data, '\n'), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetPermissions("worker", perms("app/*", ActionList), nil); !errors.Is(err, ErrEditedOnDisk) {
+	if err := a.SetPermissions("worker", perms("app/*", ActionList), nil, nil); !errors.Is(err, ErrEditedOnDisk) {
 		t.Errorf("hand edit: %v", err)
 	}
 	if a.Authorize("worker", "app/x", ActionList) != nil {
@@ -85,11 +88,11 @@ func TestSetPermissionsFailedSave(t *testing.T) {
 	a, _ := newFileACL(t)
 	a.writeFile = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
 	var ns *ErrNotSaved
-	err := a.SetPermissions("worker", perms("app/*", ActionList), perms("app/*", ActionList, ActionReadValue))
+	err := a.SetPermissions("worker", perms("app/*", ActionList), perms("app/*", ActionList, ActionReadValue), nil)
 	if !errors.As(err, &ns) || ns.InForce || a.Authorize("worker", "app/x", ActionReadValue) == nil {
 		t.Errorf("widening: %v", err)
 	}
-	err = a.SetPermissions("worker", perms("app/*", ActionList), nil)
+	err = a.SetPermissions("worker", perms("app/*", ActionList), nil, nil)
 	if !errors.As(err, &ns) || !ns.InForce || a.Authorize("worker", "app/x", ActionList) == nil {
 		t.Errorf("narrowing: %v", err)
 	}
@@ -119,7 +122,7 @@ func TestNoWriterOverwritesHandEdit(t *testing.T) {
 		return fmt.Errorf("%w: test", fsutil.ErrDirSyncFailed)
 	}
 	var ns *ErrNotSaved
-	err := a.SetPermissions("worker", perms("app/*", ActionList), perms("app/*", ActionList, ActionReadValue))
+	err := a.SetPermissions("worker", perms("app/*", ActionList), perms("app/*", ActionList, ActionReadValue), nil)
 	if !errors.As(err, &ns) || !ns.InForce || a.Authorize("worker", "app/x", ActionReadValue) != nil {
 		t.Errorf("unconfirmed save: %v", err)
 	}
@@ -162,7 +165,7 @@ func TestReload(t *testing.T) {
 	}
 	// A change after a reload is not refused as a hand edit.
 	cur, _, _ := a.Permissions("worker")
-	if err := a.SetPermissions("worker", cur, perms("app/*", ActionList)); err != nil {
+	if err := a.SetPermissions("worker", cur, perms("app/*", ActionList), nil); err != nil {
 		t.Errorf("change after a reload: %v", err)
 	}
 	write(func(c *ACLConfig) { delete(c.Agents, "admin") })
@@ -217,5 +220,52 @@ func TestMalformedHashIsNoManager(t *testing.T) {
 	}
 	if _, _, err := a.ReadFileForReload(); !errors.Is(err, ErrLastManager) {
 		t.Errorf("reload with only a malformed manager: %v", err)
+	}
+}
+
+// A hash that decodes but isn't exactly what HashToken writes matches no token.
+func TestNoncanonicalHashIsNoManager(t *testing.T) {
+	good := crypto.HashToken("x")
+	for _, bad := range []string{good + "\n", strings.TrimSuffix(good, "=") + "\n=", good[:len(good)-2] + "Z="} {
+		if wellFormedHash(bad) {
+			t.Errorf("%q counted as a usable hash", bad)
+		}
+	}
+	if !wellFormedHash(good) {
+		t.Error("a real hash does not count")
+	}
+}
+
+// A refusal over a hand edit leaves nothing behind: the token still works,
+// and the edit can be loaded at once.
+func TestRefusalOverHandEditLeavesNothing(t *testing.T) {
+	a, path := newFileACL(t)
+	cfg := a.Snapshot()
+	w := cfg.Agents["worker"]
+	w.Permissions = append(w.Permissions, Permission{Path: "logs/**", Actions: []Action{ActionList}})
+	cfg.Agents["worker"] = w
+	os.WriteFile(path, mustMarshal(t, cfg), 0600)
+	if err := a.AddAgent("other", "other-token", nil); !errors.Is(err, ErrEditedOnDisk) {
+		t.Errorf("add: %v", err)
+	}
+	if err := a.UpdateAgent("worker", "new-token", nil); !errors.Is(err, ErrEditedOnDisk) {
+		t.Errorf("update: %v", err)
+	}
+	if name, err := a.Authenticate("worker-token"); err != nil || name != "worker" {
+		t.Error("the old token stopped working")
+	}
+	_, sum, err := a.ReadFileForReload()
+	if err != nil {
+		t.Fatalf("the edit can't be loaded: %v", err)
+	}
+	if _, _, err := a.Reload(sum); err != nil || a.Authorize("worker", "logs/x", ActionList) != nil {
+		t.Errorf("reload: %v", err)
+	}
+	// ReplaceAgentIf changes nothing when its condition refuses.
+	if err := a.ReplaceAgentIf("worker", "new-token", nil, LabelChange{}, false, func(Agent, *ACLConfig) error { return ErrChangedSince }); !errors.Is(err, ErrChangedSince) {
+		t.Errorf("cond: %v", err)
+	}
+	if _, err := a.Authenticate("worker-token"); err != nil {
+		t.Error("a refused replacement changed the token")
 	}
 }

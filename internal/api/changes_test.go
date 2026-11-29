@@ -386,3 +386,46 @@ func TestReloadEndsChangedTokenSessions(t *testing.T) {
 	e.wantDead("after the old file came back", sess)
 	e.wantAlive("a new session", e.mint("old-token"))
 }
+
+// A misspelled field in a rule is refused, never read as "the whole rule".
+func TestRuleTypoIsRefused(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	code, _, _ := e.call("ops", "POST", "/v1/agents/worker/permissions", map[string]any{"op": "remove",
+		"permissions": []map[string]any{{"path": "app/*", "action": []string{"list"}}}})
+	if code != 400 || !e.can("worker", "app/x", acl.ActionList) {
+		t.Errorf("typo: %d", code)
+	}
+}
+
+// An identity from before serials gets one before anything about it is
+// recorded, so a request for it can't apply to one made again under the name.
+// A change to the same thing closes waiting requests at once.
+func TestSerialLessIdentityIsBound(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	path := filepath.Join(e.dir, "acl.json")
+	var raw map[string]map[string]map[string]any
+	data, _ := os.ReadFile(path)
+	json.Unmarshal(data, &raw)
+	delete(raw["agents"]["worker"], "serial")
+	data, _ = json.Marshal(raw)
+	os.WriteFile(path, data, 0600)
+	if code, _, body := e.call("admin", "POST", "/v1/reload", map[string]any{"file": "acl"}); code != 200 {
+		t.Fatalf("reload: %d %s", code, body)
+	}
+	_, asked, _ := e.perms("vector", "worker", "add", "d/*", acl.ActionList)
+	if asked.Request == nil || asked.Request.TargetID == "" {
+		t.Fatalf("request not bound: %+v", asked)
+	}
+	cur, _, _ := e.srv.acl.Permissions("worker")
+	e.srv.acl.RemoveAgent("worker")
+	e.srv.acl.AddAgent("worker", "worker-token", cur)
+	if _, err := e.srv.ApproveChange(asked.Request.ID, "dashboard@x", "x"); err == nil || e.can("worker", "d/x", acl.ActionList) {
+		t.Errorf("approved for an identity made again: %v", err)
+	}
+
+	_, asked, _ = e.perms("vector", "worker", "add", "e/*", acl.ActionList)
+	e.perms("ops", "worker", "add", "f/*", acl.ActionList)
+	if rq, _ := e.srv.changes.store.Get(asked.Request.ID); rq.Status != change.Failed {
+		t.Errorf("stale request is %s", rq.Status)
+	}
+}
