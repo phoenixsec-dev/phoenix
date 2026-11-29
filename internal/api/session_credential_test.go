@@ -278,6 +278,8 @@ func TestForceWithSameTokenKeepsSessions(t *testing.T) {
 var publicRoutes = []string{
 	"GET /v1/health", "GET /v1/ssh/ca", "GET /v1/ssh/window/{host}/{grant}",
 	"/dashboard/", "GET /dashboard", "GET /{$}",
+	// Its credential is the one-time code in the body; any other is refused.
+	"POST /v1/machine/enroll",
 }
 
 var routeCall = regexp.MustCompile(`mux\.Handle(?:Func)?\(([^,]+),`)
@@ -327,6 +329,7 @@ func TestEveryEndpointChecksSessionCredential(t *testing.T) {
 		{"GET", "/v1/secrets/test/a", ""},
 		{"GET", "/v1/secrets/test/", ""},
 		{"PUT", "/v1/secrets/test/b", `{"value":"x"}`},
+		{"POST", "/v1/secrets/test/new", `{"value":"x"}`},
 		{"DELETE", "/v1/secrets/test/a", ""},
 		{"GET", "/v1/metadata/test/a", ""},
 		{"POST", "/v1/resolve", `{"refs":["phoenix://test/a"]}`},
@@ -358,6 +361,15 @@ func TestEveryEndpointChecksSessionCredential(t *testing.T) {
 		{"POST", "/v1/resolve-approved", `{"refs":["phoenix://test/a"]}`},
 		{"PATCH", "/v1/agents/worker/identity", `{}`},
 		{"PATCH", "/v1/metadata/test/a", `{}`},
+		{"POST", "/v1/agent-tokens/remove", `{}`},
+		{"POST", "/v1/agent-tokens/set", `{}`},
+		{"POST", "/v1/machines", `{}`},
+		{"GET", "/v1/machines", ""},
+		{"DELETE", "/v1/machines/nas", ""},
+		{"POST", "/v1/machines/nas/confirm", `{}`},
+		{"PUT", "/v1/machines/nas/addresses", `{}`},
+		{"PUT", "/v1/machines/nas/sockets/app", `{}`},
+		{"DELETE", "/v1/machines/nas/sockets/app", ""},
 	}
 	wantRowPerRoute(t, endpoints)
 	changes := map[string]func(e *credEnv) error{
@@ -700,7 +712,7 @@ func (e *credEnv) createWide() {
 	code, body := e.do("POST", "/v1/agents", "admin-token",
 		`{"name":"worker","token":"new-token","permissions":[{"path":"**","actions":["list","read_value"]}]}`)
 	if code != 200 {
-		e.t.Errorf("create: %d %s", code, body)
+		e.t.Errorf("create: %d %s", code, failBody(body))
 	}
 }
 
@@ -804,7 +816,7 @@ func TestRunningBearerRequestCannotUseReplacementPermissions(t *testing.T) {
 				e.srv.backend = &pausedBackend{e.srv.backend, func() { once.Do(func() { ran = true; change(e) }) }}
 				code, body := e.do("GET", path, "old-token", "")
 				if !ran || code != 401 || strings.Contains(body, "other/b") {
-					t.Errorf("ran %v, %d %s, want 401", ran, code, body)
+					t.Errorf("ran %v, %d %s, want 401", ran, code, failBody(body))
 				}
 			})
 		}
@@ -814,7 +826,7 @@ func TestRunningBearerRequestCannotUseReplacementPermissions(t *testing.T) {
 			code, body := e.doReader("POST", "/v1/resolve", "old-token", &hookBody{
 				Reader: strings.NewReader(`{"refs":["phoenix://other/b"]}`), hook: func() { change(e) }})
 			if code != 401 || strings.Contains(body, "other-value") {
-				t.Errorf("resolve = %d %s, want 401 and no value", code, body)
+				t.Errorf("resolve = %d %s, want 401 and no value", code, failBody(body))
 			}
 		})
 	}
@@ -870,6 +882,7 @@ func TestSlowBodyAfterTokenReplaced(t *testing.T) {
 		{"POST", "/v1/agents", `{"name":"backdoor","token":"fake","permissions":[]}`},
 		{"POST", "/v1/agents?force=true", `{"name":"admin","token":"fake","permissions":[]}`},
 		{"PUT", "/v1/secrets/test/b", `{"value":"x"}`},
+		{"POST", "/v1/secrets/test/new", `{"value":"x"}`},
 		{"POST", "/v1/keypair", `{"agent_name":"admin","seal_public_key":"` + strings.Repeat("A", 43) + `="}`},
 		{"POST", "/v1/access-requests", `{"paths":["test/a"],"reason":"x"}`},
 		{"POST", "/v1/access-requests/req_x/approve", `{}`},
@@ -893,7 +906,7 @@ func TestSlowBodyAfterTokenReplaced(t *testing.T) {
 				}
 			}})
 			if code != 401 {
-				t.Errorf("%d %s, want 401", code, body)
+				t.Errorf("%d %s, want 401", code, failBody(body))
 			}
 			if log, _ := os.ReadFile(filepath.Join(e.dir, "audit.log")); !strings.Contains(string(log), `"reason":"token_replaced"`) {
 				t.Error("no token_replaced audit line")
@@ -914,34 +927,91 @@ func TestSlowBodyAfterTokenReplaced(t *testing.T) {
 	}
 }
 
-// A forced update whose save failed: with the token unchanged nothing it asked
-// for is in force; with a new token the old one stays dead and the answer says
-// that a restart may change that.
+// On a disk that takes no writes, what is answered with an error gives nobody
+// anything, not even after the disk works again. A refused replacement ends no
+// session. A replacement that could not be saved ends the old token, with its
+// sessions, and does not put the new one in force; the answer says so.
 func TestForceWithFailedSave(t *testing.T) {
 	e := newCredEnv(t)
 	seedSecret(t, e.srv, "admin-token", "other/b", "other-value")
+	sess := e.mint("old-token")
+	force := func(as, name, tok string) (int, string) {
+		return e.do("POST", "/v1/agents?force=true", as, `{"name":"`+name+`","token":"`+tok+`","permissions":[{"path":"**","actions":["read_value"]}]}`)
+	}
+	for want, refused := range map[int]func() (int, string){
+		403: func() (int, string) { return force("old-token", "worker", "eve-token") },
+		400: func() (int, string) { return force("admin-token", "worker", "") },
+		409: func() (int, string) {
+			return e.do("POST", "/v1/agents", "admin-token", `{"name":"worker","token":"eve-token","permissions":`+workerACL+`}`)
+		},
+	} {
+		if code, body := refused(); code != want {
+			t.Errorf("refused replacement: %d %s, want %d", code, failBody(body), want)
+		}
+		e.wantAlive("after a refused replacement", sess)
+	}
+
 	if err := os.Chmod(e.dir, 0500); err != nil {
 		t.Fatal(err)
 	}
 	defer os.Chmod(e.dir, 0700)
-	force := func(tok string) (int, string) {
-		return e.do("POST", "/v1/agents?force=true", "admin-token", `{"name":"worker","token":"`+tok+`","permissions":[{"path":"**","actions":["read_value"]}]}`)
-	}
-	code, body := force("old-token")
+	code, body := force("admin-token", "worker", "old-token")
 	if code == 200 {
 		t.Skip("running as a user the mode does not stop")
 	}
-	if code != 500 || strings.Contains(body, "replaced") {
-		t.Errorf("same token: %d %s", code, body)
+	if code != 500 || strings.Contains(body, "old token") {
+		t.Errorf("same token: %d %s", code, failBody(body))
 	}
+	e.wantAlive("same token, not saved", sess)
 	if code, _ := e.do("GET", "/v1/secrets/other/b", "old-token", ""); code != 403 {
 		t.Errorf("wider permissions after a failed save: %d, want 403", code)
 	}
-	if code, body := force("new-token"); code != 500 || !strings.Contains(body, "after a restart the last saved token may work instead") {
-		t.Errorf("new token: %d %s", code, body)
+	if code, _ := force("admin-token", "late", "late-token"); code != 500 {
+		t.Errorf("new agent: %d, want 500", code)
 	}
-	if code, _ := e.do("GET", "/v1/secrets/test/a", "old-token", ""); code != 401 {
-		t.Errorf("replaced token: %d, want 401", code)
+	if code, _ := e.do("PUT", "/v1/secrets/test/a", "old-token", `{"value":"half-done"}`); code != 500 {
+		t.Errorf("secret write: %d, want 500", code)
+	}
+	if code, body := force("admin-token", "admin", "other-admin-token"); code != 500 || !strings.Contains(body, "your old token still works and the new one does not") {
+		t.Errorf("own token: %d %s", code, failBody(body))
+	}
+	if l := e.lines(audit.QueryOptions{Path: "admin", Limit: 1})[0]; l.Action != "update-agent" || l.Status != "denied" || l.Reason != "not_saved" {
+		t.Errorf("own token: audit line = %+v", l)
+	}
+	if code, body := force("admin-token", "worker", "new-token"); code != 500 || !strings.Contains(body, "the old token no longer works and the new one is not in force") {
+		t.Errorf("new token: %d %s", code, failBody(body))
+	}
+	if l := e.lines(audit.QueryOptions{Path: "worker", Limit: 1})[0]; l.Action != "update-agent" || l.Status != "denied" || l.Reason != "not_saved" {
+		t.Errorf("audit line = %+v", l)
+	}
+	check := func(when string) {
+		t.Helper()
+		for i, tok := range []string{"old-token", "new-token", "late-token", "other-admin-token"} {
+			if code, _ := e.do("GET", "/v1/secrets/test/a", tok, ""); code != 401 {
+				t.Errorf("%s: token %d answered %d, want 401", when, i, code)
+			}
+		}
+		e.wantDead(when, sess)
+		if _, body := e.do("GET", "/v1/secrets/test/a", "admin-token", ""); !strings.Contains(body, "synthetic-value") {
+			t.Errorf("%s: the secret changed, or the admin's own token stopped", when)
+		}
+	}
+	check("on the full disk")
+	if err := os.Chmod(e.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := e.do("PUT", "/v1/secrets/test/other", "admin-token", `{"value":"x"}`); code != 200 {
+		t.Fatalf("write on the repaired disk: %d", code)
+	}
+	if code, _ := e.do("POST", "/v1/agents", "admin-token", `{"name":"another","token":"another-token","permissions":[]}`); code != 200 {
+		t.Fatalf("new agent on the repaired disk: %d", code)
+	}
+	check("after the next saves")
+	e.start()
+	check("after a restart")
+	e.create("new-token", true)
+	if code, _ := e.do("GET", "/v1/secrets/test/a", "new-token", ""); code != 200 {
+		t.Errorf("run again: %d, want 200", code)
 	}
 }
 
@@ -984,7 +1054,7 @@ func TestRequestViewIsCheckedAfterBuilding(t *testing.T) {
 	code, body := e.do("POST", "/v1/access-requests", "old-token", `{"paths":["other/b"],"reason":"x"}`)
 	var m struct{ ID string }
 	if json.Unmarshal([]byte(body), &m); code != 201 {
-		t.Fatalf("create: %d %s", code, body)
+		t.Fatalf("create: %d %s", code, failBody(body))
 	}
 	var once sync.Once
 	e.srv.now = func() time.Time {
@@ -996,6 +1066,6 @@ func TestRequestViewIsCheckedAfterBuilding(t *testing.T) {
 		return time.Now()
 	}
 	if code, body := e.do("GET", "/v1/access-requests/"+m.ID, "old-token", ""); code != 401 || strings.Contains(body, "other/b") {
-		t.Errorf("%d %s, want 401", code, body)
+		t.Errorf("%d %s, want 401", code, failBody(body))
 	}
 }

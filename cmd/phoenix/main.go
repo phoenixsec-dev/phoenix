@@ -10,7 +10,7 @@
 //	phoenix list [folder/] [--names] [--tag <tag>]
 //	phoenix info <path>
 //	phoenix describe <path> [-d <desc>] [--tags <t1,t2>] [--username <name>] [--url <link>]
-//	phoenix export <prefix> --format env
+//	phoenix export <folder/> --format env
 //	phoenix import <file> --prefix <prefix>
 //	phoenix audit [--last N] [--agent <name>] [--since <RFC3339>] [--who W] [--host H] [--authority A]
 //	phoenix agent create <name> --acl <path:actions,...> [--token-stdin] [--force]
@@ -57,6 +57,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/crypto"
@@ -70,7 +71,8 @@ var (
 	serverURL  string
 	token      string
 	tokenMu    sync.RWMutex // guards token in concurrent MCP mode
-	httpClient *http.Client
+	httpClient *http.Client // made by the first request; see apiClient
+	clientMu   sync.Mutex
 )
 
 func init() {
@@ -79,8 +81,17 @@ func init() {
 		serverURL = "http://127.0.0.1:9090"
 	}
 	token = os.Getenv("PHOENIX_TOKEN")
+}
 
-	httpClient = buildHTTPClient()
+// apiClient is the client for token requests. It is made by the first one, so
+// a run that uses a socket never reads PHOENIX_CA_CERT or warns about it.
+func apiClient() *http.Client {
+	clientMu.Lock()
+	defer clientMu.Unlock()
+	if httpClient == nil {
+		httpClient = buildHTTPClient()
+	}
+	return httpClient
 }
 
 // buildHTTPClient creates an HTTP client with optional TLS configuration.
@@ -164,6 +175,10 @@ func main() {
 	case "version", "--version", "-V", "help", "--help", "-h":
 		// No server contact.
 	default:
+		// Commands that need no server do not ask how to reach it.
+		if cmd != "policy" && cmd != "emergency" && usesSocket() {
+			break
+		}
 		if w := transport.ClientPlaintextWarning(serverURL, os.Getenv("PHOENIX_ALLOW_PLAINTEXT")); w != "" {
 			fmt.Fprintln(os.Stderr, w)
 		}
@@ -171,6 +186,7 @@ func main() {
 
 	checkRemovedCommand(cmd, args)
 	args = checkArgs(cmd, args)
+	currentCommand = commandName(cmd, args)
 
 	var err error
 	switch cmd {
@@ -208,10 +224,16 @@ func main() {
 			err = cmdAgentList()
 		case "delete":
 			err = cmdAgentDelete(args[1:])
+		case "set-token":
+			err = cmdAgentSetToken(args[1:])
+		case "remove-token":
+			err = cmdAgentRemoveToken(args[1:])
 		default:
 			fmt.Fprintf(os.Stderr, "unknown agent subcommand: %s\n", args[0])
 			os.Exit(1)
 		}
+	case "machine":
+		err = cmdMachine(args)
 	case "resolve":
 		err = cmdResolve(args)
 	case "openclaw-exec-provider":
@@ -311,6 +333,11 @@ func main() {
 		// phoenix exec --redact-output: pass the child's exit code through.
 		os.Exit(int(exitCode))
 	}
+	var own *cliError
+	if errors.As(err, &own) {
+		fmt.Fprintf(os.Stderr, "error: %v\n", own)
+		os.Exit(own.exit)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
@@ -333,7 +360,7 @@ Usage:
   phoenix info <path>                         Description, tags, username, link, dates; never the value
   phoenix describe <path> [-d desc] [--tags t1,t2] [--username name] [--url link]
                                               Change those without reading or writing the value
-  phoenix export <prefix> -f env              Export as .env format
+  phoenix export <folder/> -f env              Export as .env format
   phoenix import <file> -p <prefix>           Import from .env file
   phoenix import --from 1password --vault <v> --prefix <p> [--item <name>] [--dry-run] [--skip-existing]
   phoenix audit [-n N] [-a agent] [-s time] [--who W] [--host H] [--authority A]
@@ -345,6 +372,18 @@ Usage:
   phoenix agent show [name]                   Show who, authority, kind and former names
   phoenix agent list                          List agents
   phoenix agent delete <name>                 Delete an agent
+  phoenix agent create <name> --no-token --acl ...
+                                              An identity for a machine's socket; no token logs in as it
+  phoenix agent set-token <name> [--token-stdin]
+                                              Give an agent a (new) token; nothing else changes
+  phoenix agent remove-token <name>           Take its token away; its access and sockets stay
+  phoenix machine add <name> [--again]        Add a machine (or give it a new key): prints a one-time code
+  phoenix machine confirm <name> <string> [--new-address]
+                                              Confirm it by what its own screen shows
+  phoenix machine allow <name> --socket <s> --as <identity>
+  phoenix machine disallow <name> --socket <s>
+                                              Say which identity a machine's socket is, or that it is off
+  phoenix machine list | remove <name> | addresses <name> <ip>...|any
   phoenix resolve <ref> [ref...]               Resolve phoenix:// references to values
   phoenix openclaw-exec-provider               OpenClaw SecretRef exec provider (stdin/stdout JSON)
   phoenix ssh <machine> [-r "why"] [-- cmd]   Log in to a machine with a human's temporary approval
@@ -383,6 +422,9 @@ Usage:
 Environment:
   PHOENIX_SERVER       Server URL (default: http://127.0.0.1:9090)
   PHOENIX_TOKEN        Bearer token for authentication
+  PHOENIX_AUTH         socket or token: which to use (default: a token or role if set, else the socket)
+  PHOENIX_SOCKET       The local service's socket (default: /run/phoenix/phoenix.sock)
+  PHOENIX_SOCKET_WAIT  Seconds to wait for it and begin another try (default: 10)
   PHOENIX_CA_CERT      CA certificate for TLS verification
   PHOENIX_ALLOW_PLAINTEXT Hosts (comma list) to skip the plaintext http:// warning for
   PHOENIX_SEAL_KEY     Seal private key file (enables sealed mode)
@@ -390,9 +432,22 @@ Environment:
   PHOENIX_ROLE         Role name for auto-mint session identity`)
 }
 
+// requireAnyAuth is for the commands that also work over a local service's
+// socket, which needs nothing configured. All others use requireAuth.
+func requireAnyAuth() error {
+	if usesSocket() {
+		return nil
+	}
+	return requireAuth()
+}
+
 // requireAuth checks that an auth method is configured: PHOENIX_ROLE (a
-// session minted with PHOENIX_TOKEN) or PHOENIX_TOKEN itself.
+// session minted with PHOENIX_TOKEN) or PHOENIX_TOKEN itself. Over a socket it
+// refuses: nothing was sent.
 func requireAuth() error {
+	if err := refuseInSocketMode(); err != nil {
+		return err
+	}
 	// PHOENIX_ROLE takes precedence: always mint a scoped session token,
 	// even when PHOENIX_TOKEN is set (the broad token is used only for bootstrap).
 	if os.Getenv("PHOENIX_ROLE") != "" {
@@ -439,6 +494,9 @@ func apiRequestCtx(ctx context.Context, method, path string, body io.Reader, hea
 	}
 
 	tok := currentToken()
+	if usesSocket() {
+		tok = "" // and so no session either
+	}
 	resp, err := sendAPIRequest(ctx, tok, method, path, payload, body != nil, headers)
 	if err != nil || resp.StatusCode != http.StatusUnauthorized || !canRemintSession(tok) {
 		return resp, err
@@ -466,11 +524,17 @@ func apiRequestCtx(ctx context.Context, method, path string, body io.Reader, hea
 	return sendAPIRequest(ctx, newTok, method, path, payload, body != nil, headers)
 }
 
-// sendAPIRequest sends exactly one request authenticated with tok. No retry.
+// sendAPIRequest sends exactly one request authenticated with tok. No retry. Over
+// a local service's socket, tok is not sent and that service may be asked again.
 func sendAPIRequest(ctx context.Context, tok, method, path string, payload []byte, hasBody bool, headers map[string]string) (*http.Response, error) {
 	var body io.Reader
 	if hasBody {
 		body = bytes.NewReader(payload)
+	}
+	if sock, err := authMode(); err != nil {
+		return nil, err
+	} else if sock != "" {
+		return sendOverSocket(ctx, sock, method, path, payload, hasBody, headers)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, serverURL+path, body)
 	if err != nil {
@@ -485,7 +549,7 @@ func sendAPIRequest(ctx context.Context, tok, method, path string, payload []byt
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	return httpClient.Do(req)
+	return apiClient().Do(req)
 }
 
 // currentToken returns the token requests are sent with right now.
@@ -853,7 +917,8 @@ func cmdExport(args []string) error {
 		return fmt.Errorf("loading seal key: %w", err)
 	}
 
-	var prefix, format string
+	var prefix string
+	format := "env"
 	i := 0
 	if i < len(args) && !isOption("export", args[i]) {
 		prefix = args[i]
@@ -870,8 +935,13 @@ func cmdExport(args []string) error {
 		i++
 	}
 
-	if format == "" {
-		format = "env"
+	// Anything else would export nothing and look like a success. A path without
+	// a slash at the end is one secret: asking for it would read it.
+	if format != "env" && format != "json" {
+		return fmt.Errorf("unknown format %q (supported: env, json)", format)
+	}
+	if prefix != "" && !strings.HasSuffix(prefix, "/") {
+		return fmt.Errorf("export takes a folder, with a slash at the end: %q. For one secret use phoenix get", prefix)
 	}
 
 	// Get list of paths
@@ -891,6 +961,19 @@ func cmdExport(args []string) error {
 		return fmt.Errorf("decoding list response: %w", err)
 	}
 
+	// Checked before any value is read, so a refusal costs nothing.
+	names := map[string]string{}
+	for _, path := range listResult.Paths {
+		name := exportName(path)
+		if format == "env" && !fitsEnv(name) {
+			return fmt.Errorf("a .env file cannot hold the name of %q: it would be read back as something else. Nothing was exported; use -f json, which takes every name that is still unique, or export another folder", path)
+		}
+		if other, taken := names[name]; taken {
+			return fmt.Errorf("%q and %q would both be exported as %q, and only one would be read back. Nothing was exported; use phoenix get for them, or export another folder", other, path, name)
+		}
+		names[name] = path
+	}
+
 	for _, path := range listResult.Paths {
 		resp, err := apiRequestWithHeaders("GET", "/v1/secrets/"+escapeName(path), nil, sealHeaders(sealPrivKey))
 		if err != nil {
@@ -901,34 +984,70 @@ func cmdExport(args []string) error {
 			resp.Body.Close()
 			return fmt.Errorf("exporting %q: %w", path, err)
 		}
-		var secret struct {
-			Value string `json:"value"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&secret); err != nil {
-			resp.Body.Close()
-			return fmt.Errorf("decoding secret %q: %w", path, err)
-		}
+		value, err := readSecretValue(resp.Body, path, sealPrivKey)
 		resp.Body.Close()
-
-		// Convert path to env var name: openclaw/api-key → API_KEY
-		parts := strings.SplitN(path, "/", 2)
-		var envName string
-		if len(parts) > 1 {
-			envName = parts[1]
-		} else {
-			envName = parts[0]
+		if err != nil {
+			return fmt.Errorf("exporting %q: %w", path, err)
 		}
-		envName = strings.ToUpper(strings.ReplaceAll(envName, "-", "_"))
-		envName = strings.ToUpper(strings.ReplaceAll(envName, "/", "_"))
 
+		envName := exportName(path)
 		switch format {
 		case "env":
-			fmt.Printf("%s=%s\n", envName, secret.Value)
+			_, err = fmt.Printf("%s=%s\n", envName, value)
 		case "json":
-			fmt.Printf("{%q: %q}\n", envName, secret.Value)
+			name, _ := json.Marshal(envName) // strings always encode
+			val, _ := json.Marshal(value)
+			_, err = fmt.Printf("{%s: %s}\n", name, val)
+		}
+		if err != nil {
+			return fmt.Errorf("writing %q: %w", path, err)
 		}
 	}
 	return nil
+}
+
+// exportName is the variable name a secret is exported under: openclaw/api-key
+// becomes API_KEY.
+func exportName(path string) string {
+	if _, rest, ok := strings.Cut(path, "/"); ok {
+		path = rest
+	}
+	return strings.ToUpper(strings.NewReplacer("-", "_", "/", "_").Replace(path))
+}
+
+// fitsEnv reports whether a .env line can start with name and be read back as
+// that name: "=" ends it, a leading "#" makes it a comment, and spaces or line
+// breaks break it up.
+func fitsEnv(name string) bool {
+	return name != "" && name[0] != '#' && !strings.Contains(name, "=") &&
+		!strings.ContainsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
+}
+
+// readSecretValue reads the value from the answer for the secret at path, opening
+// it with sealKey if the request sent one. An answer without the value that was
+// asked for is an error, never an empty value.
+func readSecretValue(body io.Reader, path string, sealKey *[32]byte) (string, error) {
+	var secret struct {
+		Value       *string `json:"value"`
+		SealedValue any     `json:"sealed_value"`
+	}
+	if err := json.NewDecoder(body).Decode(&secret); err != nil {
+		return "", fmt.Errorf("decoding response: %w", err)
+	}
+	if sealKey != nil {
+		if secret.SealedValue == nil {
+			return "", fmt.Errorf("expected sealed_value in response but got none")
+		}
+		// Opening proves the path the envelope says it is for.
+		if env, _ := secret.SealedValue.(map[string]any); env["path"] != path {
+			return "", fmt.Errorf("sealed envelope is for another secret")
+		}
+		return decryptSealedValue(secret.SealedValue, sealKey)
+	}
+	if secret.Value == nil {
+		return "", fmt.Errorf("the server's answer has no value")
+	}
+	return *secret.Value, nil
 }
 
 func cmdImport(args []string) error {
@@ -982,6 +1101,9 @@ func cmdImport(args []string) error {
 		}
 		return import1Password(vault, item, prefix, dryRun, skipExisting)
 	case "", "env":
+		if dryRun || skipExisting {
+			return fmt.Errorf("--dry-run and --skip-existing only work with --from 1password; nothing was imported")
+		}
 		return importEnvFile(filePath, prefix)
 	default:
 		return fmt.Errorf("unknown import source %q (supported: 1password, env)", from)
@@ -1130,7 +1252,7 @@ func cmdAgentCreate(args []string) error {
 	}
 
 	var name, agentToken, aclStr string
-	var force, tokenStdin, tokenGiven bool
+	var force, noToken, tokenStdin, tokenGiven bool
 	labels := map[string]any{}
 	i := 0
 	if i < len(args) && !isOption("agent create", args[i]) {
@@ -1153,6 +1275,8 @@ func cmdAgentCreate(args []string) error {
 			}
 		case "--force":
 			force = true
+		case "--no-token":
+			noToken = true
 		default:
 			if i+1 < len(args) {
 				ok, err := labelOption(labels, args[i], args[i+1])
@@ -1169,6 +1293,9 @@ func cmdAgentCreate(args []string) error {
 
 	if name == "" {
 		return errAgentCreateUsage
+	}
+	if noToken && (tokenGiven || tokenStdin || force) {
+		return errors.New("--no-token makes a new identity without a token; leave out -t, --token-stdin and --force (to take a token away: phoenix agent remove-token)")
 	}
 	if tokenGiven && tokenStdin {
 		return errors.New("--token-stdin reads the token from stdin; leave out -t")
@@ -1210,8 +1337,8 @@ func cmdAgentCreate(args []string) error {
 	}
 
 	// Last, so nobody types a token only to hear that the ACL is wrong.
-	if !tokenGiven {
-		t, err := readAgentToken(name, tokenStdin)
+	if !tokenGiven && !noToken {
+		t, err := readAgentToken(name, tokenStdin, errAgentCreateUsage, "nothing was created")
 		if err != nil {
 			return err
 		}
@@ -1222,6 +1349,10 @@ func cmdAgentCreate(args []string) error {
 		"name":        name,
 		"token":       agentToken,
 		"permissions": permissions,
+	}
+	if noToken {
+		delete(reqBody, "token")
+		reqBody["no_token"] = true
 	}
 	maps.Copy(reqBody, labels)
 	body, _ := json.Marshal(reqBody)
@@ -1273,11 +1404,22 @@ func cmdAgentList() error {
 	}
 
 	var result struct {
-		Agents []string `json:"agents"`
+		Agents     []string `json:"agents"`
+		Identities []struct {
+			Name     string `json:"name"`
+			HasToken *bool  `json:"has_token"`
+		} `json:"identities"`
 	}
 	json.NewDecoder(resp.Body).Decode(&result)
 
+	noToken := map[string]bool{}
+	for _, id := range result.Identities {
+		noToken[id.Name] = id.HasToken != nil && !*id.HasToken
+	}
 	for _, name := range result.Agents {
+		if noToken[name] {
+			name += "  (no token)"
+		}
 		fmt.Println(name)
 	}
 	return nil
@@ -1364,7 +1506,7 @@ func cmdOpenClawExecProvider(args []string) error {
 	if len(args) != 0 {
 		return fmt.Errorf("usage: phoenix openclaw-exec-provider")
 	}
-	if err := requireAuth(); err != nil {
+	if err := requireAnyAuth(); err != nil {
 		return err
 	}
 
@@ -1475,7 +1617,7 @@ func cmdOpenClawExecProvider(args []string) error {
 }
 
 func cmdResolve(args []string) error {
-	if err := requireAuth(); err != nil {
+	if err := requireAnyAuth(); err != nil {
 		return err
 	}
 
@@ -1579,7 +1721,7 @@ func cmdResolve(args []string) error {
 }
 
 func cmdExec(args []string) error {
-	if err := requireAuth(); err != nil {
+	if err := requireAnyAuth(); err != nil {
 		return err
 	}
 
@@ -1771,7 +1913,7 @@ func loadSealKey() (*[32]byte, error) {
 // For role-bound sessions, this includes the per-role session key location
 // (~/.phoenix/session-seal-<role>.key) so request headers match session binding.
 func loadSealKeyForRequest() (*[32]byte, error) {
-	if role := os.Getenv("PHOENIX_ROLE"); role != "" {
+	if role := os.Getenv("PHOENIX_ROLE"); role != "" && !usesSocket() {
 		priv, _, err := ensureSealKey(role)
 		if err != nil {
 			return nil, err

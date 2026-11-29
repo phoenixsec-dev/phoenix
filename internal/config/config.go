@@ -33,6 +33,8 @@ type Config struct {
 	AccessRequests *AccessRequestsConfig `json:"access_requests,omitempty"`
 	// SSHCA is nil when the block is missing, which means SSH certificates are off.
 	SSHCA *SSHCAConfig `json:"ssh_ca,omitempty"`
+	// Machines is about machines that run Phoenix's local service.
+	Machines MachinesConfig `json:"machines,omitzero"`
 
 	// file is the path Load was given, "" if this was not loaded.
 	file string
@@ -159,6 +161,24 @@ const sessionsFileName = "role-sessions.json"
 // holds session records only, never a token or key.
 func (c *Config) SessionStorePath() string {
 	return parentResolved(rawDir(c.ACL.Path) + "/" + sessionsFileName)
+}
+
+// MachinesConfig says where the machine records are kept.
+type MachinesConfig struct {
+	Path string `json:"path,omitempty"` // default: machines.json next to the ACL file
+}
+
+// machinesFileName is the machine records file.
+const machinesFileName = "machines.json"
+
+// MachineStorePath is where the machine records live: machines.path, or
+// machines.json in the same directory as the ACL file. It holds hashes of
+// machine keys, never a key.
+func (c *Config) MachineStorePath() string {
+	if c.Machines.Path != "" {
+		return parentResolved(c.Machines.Path)
+	}
+	return parentResolved(rawDir(c.ACL.Path) + "/" + machinesFileName)
 }
 
 // RoleFingerprints returns a hash of each role's settings, keyed by role
@@ -331,13 +351,22 @@ func ExampleConfig() *Config {
 
 // Load reads a config file from disk. Missing file returns defaults.
 func Load(path string) (*Config, error) {
-	cfg := DefaultConfig()
-	cfg.file = path // also when missing: nothing else may be written there
-
-	data, err := os.ReadFile(path)
+	cfg, err := LoadExisting(path)
 	if errors.Is(err, os.ErrNotExist) {
+		cfg = DefaultConfig()
+		cfg.file = path // also when missing: nothing else may be written there
 		return cfg, nil
 	}
+	return cfg, err
+}
+
+// LoadExisting is Load, but a file that does not exist is an error
+// (os.ErrNotExist).
+func LoadExisting(path string) (*Config, error) {
+	cfg := DefaultConfig()
+	cfg.file = path
+
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading config: %w", err)
 	}
@@ -487,6 +516,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	// Always, even without an access_requests block: the store always opens.
+	if err := c.ValidateMachineStorePath(); err != nil {
+		return err
+	}
 	if err := c.ValidateGrantStorePath(); err != nil {
 		return err
 	}

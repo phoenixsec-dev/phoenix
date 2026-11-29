@@ -52,8 +52,8 @@ func waitHit(t *testing.T, hits chan notifyHit) notifyHit {
 func expectNoHit(t *testing.T, hits chan notifyHit) {
 	t.Helper()
 	select {
-	case h := <-hits:
-		t.Fatalf("unexpected notification: %q", h.body)
+	case <-hits:
+		t.Fatal("unexpected notification")
 	case <-time.After(300 * time.Millisecond):
 	}
 }
@@ -114,12 +114,12 @@ func TestNotifyDefaultPayload(t *testing.T) {
 	link := "https://phoenix.example.net/dashboard/requests/" + id
 	for _, want := range []string{"courier", "read_value", "2 secrets", id, link} {
 		if !strings.Contains(h.body, want) {
-			t.Errorf("body missing %q:\n%s", want, h.body)
+			t.Errorf("body missing %q", want)
 		}
 	}
 	for _, leak := range []string{"infra/b2/app-key", "infra/other", "backup job"} {
 		if strings.Contains(h.body, leak) || strings.Contains(strings.Join(headerValues(h.header), "\n"), leak) {
-			t.Errorf("notification leaks %q:\n%s", leak, h.body)
+			t.Error("notification leaks something it must not hold")
 		}
 	}
 	if got := h.header.Get("Click"); got != link {
@@ -156,10 +156,10 @@ func TestNotifyIncludePathsOptIn(t *testing.T) {
 	e.request(t, courierTok, "infra/b2/app-key")
 	h := waitHit(t, hits)
 	if !strings.Contains(h.body, "infra/b2/app-key") || !strings.Contains(h.body, "1 secret.") {
-		t.Errorf("opted-in body should list the path:\n%s", h.body)
+		t.Error("opted-in body should list the path")
 	}
 	if strings.Contains(h.body, "backup job") {
-		t.Errorf("reason must never be sent:\n%s", h.body)
+		t.Error("reason must never be sent")
 	}
 	if h.header.Get("Click") != "" {
 		t.Errorf("no notify_dashboard_url, but Click = %q", h.header.Get("Click"))

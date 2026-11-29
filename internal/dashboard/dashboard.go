@@ -24,6 +24,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/grant"
+	"github.com/phoenixsec/phoenix/internal/machine"
 	"github.com/phoenixsec/phoenix/internal/policy"
 	"github.com/phoenixsec/phoenix/internal/session"
 	"github.com/phoenixsec/phoenix/internal/settings"
@@ -145,6 +146,9 @@ type Deps struct {
 	// and grants page show "not configured".
 	Grants *grant.Store
 	Access AccessApprover
+	// Machines says which identities without a token are used through a machine's
+	// socket; nil = none.
+	Machines *machine.Store
 	// Notify pings the owner when a value is shown or copied; nil = nobody is.
 	Notify RevealNotifier
 	// Settings are the switches of the Settings page; nil = nothing switched off

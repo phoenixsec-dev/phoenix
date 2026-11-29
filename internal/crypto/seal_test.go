@@ -61,7 +61,7 @@ func TestSealRoundTrip(t *testing.T) {
 	}
 
 	if payload.Value != value {
-		t.Errorf("value = %q, want %q", payload.Value, value)
+		t.Error("wrong value")
 	}
 	if payload.Path != path {
 		t.Errorf("path = %q, want %q", payload.Path, path)
@@ -91,7 +91,7 @@ func TestSealRoundTripNoRef(t *testing.T) {
 	}
 
 	if payload.Value != "secret" {
-		t.Errorf("value = %q, want %q", payload.Value, "secret")
+		t.Error("wrong value")
 	}
 }
 

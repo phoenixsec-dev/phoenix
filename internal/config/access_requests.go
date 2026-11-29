@@ -296,6 +296,13 @@ func (c *Config) ValidateSettingsStorePath() error {
 		struct{ field, path string }{"ssh_ca key", c.SSHCAKeyPath()})
 }
 
+// ValidateMachineStorePath is ValidateGrantStorePath for machines.json.
+func (c *Config) ValidateMachineStorePath() error {
+	return c.validateOwnFile(c.MachineStorePath(), "machines", "the machines file",
+		"set machines.path to a regular file path",
+		"set machines.path to a separate file such as %q", "phoenix-machines.json")
+}
+
 // validateOwnFile checks that file (a file the server writes by itself) is
 // not a symlink and not the same file as another Phoenix file or one of its
 // temp files. section and what name it in errors; symlinkHint and

@@ -55,7 +55,7 @@ func TestSessionWorksAfterServerRestart(t *testing.T) {
 
 	after, _, _ := serverWithSavedSessions(t, path)
 	if code, body := renewWith(after, tok); code != 200 {
-		t.Fatalf("session from before restart: %d %s", code, body)
+		t.Fatalf("session from before restart: %d %s", code, failBody(body))
 	}
 }
 
@@ -72,7 +72,7 @@ func TestRevokedSessionStaysRevokedAfterServerRestart(t *testing.T) {
 	after, _, _ := serverWithSavedSessions(t, path)
 	code, body := renewWith(after, tok)
 	if code == 200 || !strings.Contains(body, "SESSION_REVOKED") {
-		t.Fatalf("revoked session after restart: %d %s, want SESSION_REVOKED", code, body)
+		t.Fatalf("revoked session after restart: %d %s, want SESSION_REVOKED", code, failBody(body))
 	}
 }
 
@@ -86,6 +86,6 @@ func TestNarrowedRoleEndsSessionsAtRestart(t *testing.T) {
 	after, _, _ := serverWithRole(t, path, config.RoleConfig{Namespaces: []string{"other/*"}, BootstrapTrust: []string{"bearer"}})
 	code, body := renewWith(after, tok)
 	if code != 401 || !strings.Contains(body, "SESSION_INVALID") {
-		t.Fatalf("session of a narrowed role after restart: %d %s, want 401 SESSION_INVALID", code, body)
+		t.Fatalf("session of a narrowed role after restart: %d %s, want 401 SESSION_INVALID", code, failBody(body))
 	}
 }

@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"strings"
 
@@ -77,31 +79,37 @@ func import1Password(vault, itemFilter, prefix string, dryRun, skipExisting bool
 				continue
 			}
 
-			if skipExisting {
-				resp, err := apiRequest("GET", "/v1/secrets/"+escapeName(secretPath), nil)
-				if err == nil {
-					resp.Body.Close()
-					if resp.StatusCode == 200 {
-						fmt.Fprintf(os.Stderr, "exists:   %s (skipped)\n", secretPath)
-						skipped++
-						continue
-					}
-				}
-			}
-
 			body, _ := json.Marshal(map[string]interface{}{
 				"value":       field.Value,
 				"description": fmt.Sprintf("Imported from 1Password: %s/%s", vault, full.Title),
 			})
 
-			resp, err := apiRequest("PUT", "/v1/secrets/"+escapeName(secretPath), strings.NewReader(string(body)))
+			// With --skip-existing the server only creates. Reading first to
+			// see what is there would need read_value, and could be outrun.
+			method := http.MethodPut
+			if skipExisting {
+				method = http.MethodPost
+			}
+			resp, err := apiRequest(method, "/v1/secrets/"+escapeName(secretPath), strings.NewReader(string(body)))
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "warning: failed to import %s: %v\n", secretPath, err)
 				continue
 			}
+			// A 405 that is not our JSON: the server has no such route.
+			var first [1]byte
+			tooOld := false
+			if skipExisting && resp.StatusCode == http.StatusMethodNotAllowed {
+				_, err := io.ReadFull(resp.Body, first[:])
+				tooOld = err != nil || first[0] != '{'
+			}
 			resp.Body.Close()
-
-			if resp.StatusCode == 200 {
+			if tooOld {
+				return fmt.Errorf("this Phoenix server is too old for --skip-existing; update phoenix-server")
+			}
+			if skipExisting && resp.StatusCode == http.StatusConflict {
+				fmt.Fprintf(os.Stderr, "exists:   %s (skipped)\n", secretPath)
+				skipped++
+			} else if resp.StatusCode == 200 {
 				fmt.Printf("imported: %s/%s → %s\n", full.Title, field.Label, secretPath)
 				imported++
 			} else {

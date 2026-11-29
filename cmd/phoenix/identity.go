@@ -28,6 +28,11 @@ type auditCaller struct {
 	Host      string `json:"host"`
 	Authority string `json:"authority"`
 	Attested  *bool  `json:"attested"` // nil from a server without these fields
+	// Set when a machine's local service passed the request on.
+	Metadata struct {
+		Machine string `json:"machine"`
+		Socket  string `json:"socket"`
+	} `json:"metadata"`
 }
 
 // suffix is the caller part of a printed audit line, after the older columns
@@ -45,7 +50,11 @@ func (c auditCaller) suffix() string {
 		out += "  " + f[0] + "=" + v
 	}
 	if *c.Attested {
-		return out + "  attested=yes"
+		out += "  attested=yes"
+		if c.Metadata.Machine != "" {
+			out += "  machine=" + strconv.Quote(cleanServerText(c.Metadata.Machine)) + "  socket=" + strconv.Quote(cleanServerText(c.Metadata.Socket))
+		}
+		return out
 	}
 	return out + "  attested=no"
 }

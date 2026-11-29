@@ -60,9 +60,17 @@ func TestDataPathCollisionsAreRefused(t *testing.T) {
 		"key as an audit archive":      func(c *Config) { c.Store.MasterKey = in("audit-20261108T120000.000Z.log") },
 		"store as a gzipped archive":   func(c *Config) { c.Store.Path = in("audit-20261108T120000.000Z.log.gz") },
 		"ACL as a half-gzipped one":    func(c *Config) { c.ACL.Path = in("audit-20261108T120000.000Z.log.gz.tmp") },
-		"store over the users lock":    func(c *Config) { c.Store.Path = c.Store.MasterKey + ".users" },
+		"store over the users lock":    func(c *Config) { c.Store.Path = c.Store.MasterKey + ".users.lock" },
+		"store locks the users lock":   func(c *Config) { c.Store.Path = c.Store.MasterKey + ".users" },
+		"policy over the users lock":   func(c *Config) { c.Policy.Path = c.Store.MasterKey + ".users.lock" },
 		"key as a .gz log's archive": func(c *Config) {
 			c.Audit.Path, c.Store.MasterKey = in("audit.gz"), in("audit-20261108T120000.000Z.gz")
+		},
+		"policy over the machines lock": func(c *Config) { c.Policy.Path = in("machines.json.lock") },
+		"machines over the ACL lock":    func(c *Config) { c.Machines.Path = c.ACL.Path + ".lock" },
+		"ACL over the machines file":    func(c *Config) { c.ACL.Path, c.Machines.Path = in("m.json"), in("m.json") },
+		"machines over an audit archive": func(c *Config) {
+			c.Machines.Path = in("audit-20261108T120000.000Z.log")
 		},
 		"store as quarantined grants": func(c *Config) { c.Store.Path = in("grants.json.corrupt-1790000000") },
 		"ACL over a lock file":        func(c *Config) { c.ACL.Path = c.Store.Path + ".lock" },
@@ -168,6 +176,28 @@ func TestHarmlessPathSharingIsAllowed(t *testing.T) {
 		cfg.ACL.Path = filepath.Join(filepath.Dir(cfg.ACL.Path), name)
 		if err := cfg.Validate(); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// Only a real lock file's name is taken: these make none of their own, and
+	// nothing locks the SSH key.
+	cfg = dataPathsConfig(t, t.TempDir())
+	cfg.Policy.Path, cfg.HTTPSListener.Cert = cfg.Store.MasterKey+".users", cfg.SSHCAKeyPath()+".lock"
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("lock lookalikes: %v", err)
+	}
+	// Nor a name next to a link, when the lock is next to the real file, or next
+	// to a log that is not a file.
+	for _, target := range []string{"/dev/null", filepath.Join(t.TempDir(), "real.log")} {
+		cfg = dataPathsConfig(t, t.TempDir())
+		if err := os.Symlink(target, cfg.Audit.Path); err != nil {
+			t.Fatal(err)
+		}
+		cfg.Policy.Path = cfg.Audit.Path + ".lock"
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("next to a link to %s: %v", target, err)
+		}
+		if cfg.Policy.Path = target + ".lock"; target != "/dev/null" && cfg.Validate() == nil {
+			t.Error("the real log's lock file was accepted as the policy")
 		}
 	}
 	// Without rotation there are no archives.

@@ -58,6 +58,11 @@ func lock(path, suffix string, exclusive bool) (*FileLock, error) {
 	return &FileLock{f}, nil
 }
 
+// LockOpen locks a file that is already open and is only ever written in place,
+// without a lock file next to it. Closing it ends the lock. Errors are as for
+// Lock.
+func LockOpen(f *os.File) error { return flock(f, true) }
+
 // Exclusive turns a shared lock into one nobody else shares, or fails with
 // ErrLocked and leaves it shared. Share turns it back.
 func (l *FileLock) Exclusive() error {

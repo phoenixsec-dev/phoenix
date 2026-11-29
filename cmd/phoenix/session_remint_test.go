@@ -101,7 +101,7 @@ func TestRemintGivesUpAfterSecondFailure(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != 401 || !strings.Contains(string(body), "SESSION_INVALID") {
-			t.Fatalf("got %d %s, want the second 401 SESSION_INVALID", resp.StatusCode, body)
+			t.Fatalf("got %d, want the second 401 SESSION_INVALID", resp.StatusCode)
 		}
 		if f.mints != 1 || f.calls != 2 {
 			t.Errorf("mints = %d calls = %d, want 1 and 2", f.mints, f.calls)
@@ -122,7 +122,7 @@ func TestRevokedSessionNotRetried(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != 401 || !strings.Contains(string(body), "SESSION_REVOKED") {
-			t.Fatalf("got %d %s, want 401 SESSION_REVOKED passed through", resp.StatusCode, body)
+			t.Fatalf("got %d, want 401 SESSION_REVOKED passed through", resp.StatusCode)
 		}
 		if f.mints != 0 || f.calls != 1 {
 			t.Errorf("mints = %d calls = %d, want 0 and 1", f.mints, f.calls)
