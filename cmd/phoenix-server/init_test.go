@@ -193,6 +193,38 @@ func TestInitNextToOtherFiles(t *testing.T) {
 	}
 }
 
+// --init --config writes the config there and nothing in the data directory
+// by that name; a config already there stops it, as one in the directory does.
+func TestInitConfigElsewhere(t *testing.T) {
+	dir, etc := filepath.Join(t.TempDir(), "data"), t.TempDir()
+	cfgPath := filepath.Join(etc, "config.json")
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	stdout := os.Stdout
+	os.Stdout = null
+	defer func() { os.Stdout = stdout }()
+	opts := initOptions{DashboardPassword: "synthetic-dash-password", ConfigPath: cfgPath}
+	if err := runInit(dir, opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "config.json")); !os.IsNotExist(err) {
+		t.Errorf("a config.json in the data directory too: %v", err)
+	}
+	if err := runCheckConfig(cfgPath); err != nil {
+		t.Errorf("the config --init wrote: %v", err)
+	}
+	fresh := filepath.Join(t.TempDir(), "data")
+	if err := runInit(fresh, opts); err == nil || !strings.Contains(err.Error(), cfgPath) {
+		t.Errorf("runInit over an existing config = %v, want a refusal naming it", err)
+	}
+	if _, err := os.Lstat(filepath.Join(fresh, "master.key")); !os.IsNotExist(err) {
+		t.Errorf("the refused --init made a key: %v", err)
+	}
+}
+
 // quietInit is runInit without its output, which ends with an admin token.
 func quietInit(t *testing.T, dir string) error {
 	t.Helper()

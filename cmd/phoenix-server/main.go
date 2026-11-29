@@ -4,6 +4,7 @@
 //
 //	phoenix-server [--config /data/config.json]
 //	phoenix-server --init /data [--https]  (first-time setup)
+//	phoenix-server --init /var/lib/phoenix --config /etc/phoenix/config.json
 //	phoenix-server --reissue-cert --san <ip-or-host> [--san ...] --config /data/config.json
 package main
 
@@ -51,7 +52,7 @@ func (s *sanList) Set(v string) error {
 }
 
 func main() {
-	configPath := flag.String("config", "", "Path to config file (default: /data/config.json)")
+	configPath := flag.String("config", "", "Path to config file (default: /data/config.json). With --init: where to write the new config (default: <init dir>/config.json)")
 	initDir := flag.String("init", "", "Initialize a new Phoenix data directory")
 	initHTTPS := flag.Bool("https", false, "With --init: turn on the HTTPS address (0.0.0.0:9443) in the new config")
 	showVersion := flag.Bool("version", false, "Print version and exit")
@@ -110,7 +111,7 @@ func main() {
 
 	if *initDir != "" {
 		// Checked before any question is asked; runInit checks again.
-		if err := refuseExisting(*initDir); err != nil {
+		if err := refuseExisting(*initDir, *configPath); err != nil {
 			log.Fatalf("init failed: %v", err)
 		}
 		passphrase, err := initPassphrase(*passphraseStdin)
@@ -121,7 +122,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("init failed: %v", err)
 		}
-		opts := initOptions{Passphrase: passphrase, DashboardPassword: password, ShowPassword: generated, HTTPS: *initHTTPS, Reveal: initReveal()}
+		opts := initOptions{Passphrase: passphrase, DashboardPassword: password, ShowPassword: generated, HTTPS: *initHTTPS, Reveal: initReveal(), ConfigPath: *configPath}
 		if err := runInit(*initDir, opts); err != nil {
 			log.Fatalf("init failed: %v", err)
 		}
@@ -580,14 +581,29 @@ type initOptions struct {
 	ShowPassword      bool   // print it once (it was generated)
 	HTTPS             bool   // write https_listener switched on
 	Reveal            bool   // let the dashboard show secret values
+	ConfigPath        string // where the config goes; empty = <dir>/config.json
+}
+
+// initConfigPath is where --init writes the config: configPath if given (the
+// install script keeps it in /etc/phoenix, apart from the data), else
+// config.json in the data directory.
+func initConfigPath(dir, configPath string) string {
+	if configPath != "" {
+		return configPath
+	}
+	return filepath.Join(dir, "config.json")
 }
 
 // refuseExisting stops --init on a directory that already has any file it would
 // write, or a store: a key, store, machine records, CA or config there is one
-// nobody can make again. Lstat, so a link that leads nowhere counts.
-func refuseExisting(dir string) error {
+// nobody can make again. Lstat, so a link that leads nowhere counts. configPath
+// is the --config given with --init, if any.
+func refuseExisting(dir, configPath string) error {
+	paths := []string{initConfigPath(dir, configPath)}
 	for _, name := range []string{"master.key", "store.json", "acl.json", "machines.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key"} {
-		path := filepath.Join(dir, name)
+		paths = append(paths, filepath.Join(dir, name))
+	}
+	for _, path := range paths {
 		if _, err := os.Lstat(path); err == nil {
 			return fmt.Errorf("%s already exists — refusing to overwrite. --init is for a new directory; "+
 				"to start over, move the old files away first", path)
@@ -621,7 +637,7 @@ func runInit(dir string, opts initOptions) error {
 		log.Printf("WARNING: cannot lock %s: %v", dir, err)
 	}
 
-	if err := refuseExisting(dir); err != nil {
+	if err := refuseExisting(dir, opts.ConfigPath); err != nil {
 		return err
 	}
 
@@ -702,7 +718,7 @@ func runInit(dir string, opts initOptions) error {
 	fmt.Printf("Generated server certificate: %s\n", serverCertPath)
 
 	// Write config with actual paths
-	cfgPath := filepath.Join(dir, "config.json")
+	cfgPath := initConfigPath(dir, opts.ConfigPath)
 	cfg := config.DefaultConfig()
 	cfg.Store.Path = filepath.Join(dir, "store.json")
 	cfg.Store.MasterKey = keyPath
