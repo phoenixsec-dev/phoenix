@@ -68,14 +68,17 @@ identity that has it:
 
 1. In `acl.json`, set `"token_hash": ""` on **each** identity the error names.
 2. If that leaves no identity with a token and `admin` on `agents`, give one
-   such manager a fresh token first, as root, where no agent can read it:
+   such manager a fresh token first. Make a long random token in your password
+   manager (32 or more characters), then, as root where no agent can read it,
+   paste it at this hidden prompt. Only its hash is printed, and nothing at
+   all if the token is empty or the hashing fails:
 
    ```bash
-   T="$(openssl rand -hex 32)"; echo "$T"   # the new token: keep it safe
-   printf 'sha256:%s\n' "$(printf %s "$T" | openssl dgst -sha256 -binary | base64)"
+   read -rs T && [ -n "$T" ] && H="$(printf %s "$T" | openssl dgst -sha256 -binary | base64)" &&
+     [ "${#H}" -eq 44 ] && printf 'sha256:%s\n' "$H"; unset T H
    ```
 
-   Put the second line in that manager's `"token_hash"`.
+   Put the printed `sha256:...` line in that manager's `"token_hash"`.
 3. Start the server, or run `phoenix reload acl`.
 4. Give the others new tokens: `phoenix agent set-token <name>`.
 
