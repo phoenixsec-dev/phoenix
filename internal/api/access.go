@@ -723,6 +723,10 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 	body.Paths = paths
 	// A login is not a secret: deny_paths, the ACL and sealing do not apply to it.
 	if sshLogin {
+		if s.sshCA != nil && s.switches.Off(settings.SSHLogins) {
+			reject(CodeNotRequestable, "SSH logins are switched off on this server", http.StatusForbidden)
+			return
+		}
 		if !s.sshRequestAllowed(paths) {
 			reject(CodeNotRequestable, "ask for one configured SSH host per request, with no other paths", http.StatusForbidden)
 			return
@@ -759,14 +763,14 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	c := s.grantCaller(info, ip)
-	rq, created, alert, on, err := s.createRequest(grant.CreateInput{
+	rq, created, alert, offReason, err := s.createRequest(grant.CreateInput{
 		Labels: grantLabels(info.Caller),
 		Agent:  info.Agent, Paths: paths, Action: body.Action, Reason: body.Reason, TTL: ttl,
 		SourceIP: ip, AuthMethod: c.AuthMethod, CredentialFP: c.CredentialFP, IssueFP: c.IssueFP,
 		Current: func() bool { return s.sessionCredentialCurrent(info.Agent, info.SessionFP) },
 	})
-	if !on { // switched off while the body was on its way
-		if sshLogin && s.grantsOn() {
+	if offReason != "" { // switched off while the body was on its way
+		if offReason == reasonSSHOff {
 			reject(CodeNotRequestable, "SSH logins are switched off on this server", http.StatusForbidden)
 			return
 		}
@@ -788,20 +792,23 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 }
 
 // createRequest files a request, unless access requests (or, for a login, SSH
-// logins) are off now: on=false. alert is the settings its alert goes out with,
+// logins) are off now: off says which (reasonRequestsOff, reasonSSHOff). alert is the settings its alert goes out with,
 // taken in the same step, so the switches when it was filed decide whether and
 // what is sent (NotifyURL "" = no alert).
-func (s *Server) createRequest(in grant.CreateInput) (rq grant.Request, created bool, alert config.AccessRequestsSettings, on bool, err error) {
+func (s *Server) createRequest(in grant.CreateInput) (rq grant.Request, created bool, alert config.AccessRequestsSettings, off string, err error) {
 	defer s.switches.Hold()()
-	if !s.grantsOn() || (in.Action == grant.ActionSSHLogin && !s.sshRequestAllowed(in.Paths)) {
-		return rq, false, alert, false, nil
+	switch {
+	case !s.grantsOn():
+		return rq, false, alert, reasonRequestsOff, nil
+	case in.Action == grant.ActionSSHLogin && !s.sshRequestAllowed(in.Paths):
+		return rq, false, alert, reasonSSHOff, nil
 	}
 	alert = s.accessSettings()
 	if s.switches.Off(settings.RequestAlerts) {
 		alert.NotifyURL = ""
 	}
 	rq, created, err = s.grants.Create(in)
-	return rq, created, alert, true, err
+	return rq, created, alert, "", err
 }
 
 // hasSealKey reports whether the agent has a registered seal key.

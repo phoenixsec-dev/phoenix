@@ -172,6 +172,11 @@ func (s *Server) serveMachine(w http.ResponseWriter, r *http.Request) {
 			refuse(http.StatusServiceUnavailable, CodeLocalServiceOff, "the local service is switched off on this server")
 			return
 		}
+		// From here the last check (switches.go) covers the answer too.
+		if rc, ok := r.Context().Value(callerKey{}).(*requestCaller); ok {
+			rc.machine = md
+			rc.caller.Host = m.Name
+		}
 		s.writeMachineConfig(w, m, state)
 		return
 	}

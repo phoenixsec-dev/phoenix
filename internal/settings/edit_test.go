@@ -56,3 +56,22 @@ func TestSaveLeavesAPipeAlone(t *testing.T) {
 		t.Error("the pipe is gone")
 	}
 }
+
+// A block written twice counts however it is spelled, and only at the top.
+func TestBlockWrittenTwice(t *testing.T) {
+	if n := topLevel([]byte(`{"session": {"enabled": false}, "session": {"enabled": false}}`), "session"); n != 2 {
+		t.Errorf("escaped: %d", n)
+	}
+	if n := topLevel([]byte(`{"session": {"enabled": false, "roles": {"session": {}}}}`), "session"); n != 1 {
+		t.Errorf("nested: %d", n)
+	}
+}
+
+// A certificate that is there and broken is named, also when the key is the
+// suggestion's placeholder.
+func TestHTTPSFilesOneByOne(t *testing.T) {
+	cfg := `{"https_listener": {"enabled": false, "listen": "127.0.0.1:1", "cert": "/nonexistent/c"}}`
+	if f := feature(t, Features(loadConfig(t, cfg), noSwitches(t), ""), "HTTPS"); f.Line != "" || !strings.Contains(f.How, "https_listener.cert") {
+		t.Errorf("%q %q", f.How, f.Line)
+	}
+}

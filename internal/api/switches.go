@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/settings"
 )
 
@@ -40,12 +41,11 @@ type checkedWriter struct {
 func (c *checkedWriter) WriteHeader(code int) {
 	if !c.decided {
 		c.decided = true
-		if code < 400 {
-			if reason := c.s.switchedOff(c.r); reason != "" {
-				c.swallow = true
-				c.s.refuseSwitchedOff(c.ResponseWriter, c.r, reason)
-				return
-			}
+		// Errors too: "no such session" and "not yours" say different things.
+		if reason := c.s.switchedOff(c.r); reason != "" {
+			c.swallow = true
+			c.s.refuseSwitchedOff(c.ResponseWriter, c.r, reason)
+			return
 		}
 	}
 	if !c.swallow {
@@ -89,19 +89,22 @@ func (s *Server) refuseSwitchedOff(w http.ResponseWriter, r *http.Request, code 
 	if rc, ok := r.Context().Value(callerKey{}).(*requestCaller); ok {
 		agent = rc.agent
 	}
-	s.logAudit(s.audit.LogDenied(agent, "request", r.Method+" "+r.URL.Path, clientIP(r), code))
+	// After the handler's own line: the answer it describes did not go out.
+	s.logAudit(s.writeAudit(r, audit.Entry{Agent: agent, Action: "request", Path: r.Method + " " + r.URL.Path,
+		Status: "denied", IP: clientIP(r), Reason: code}))
 	handleAuthError(w, &sessionAuthError{code: code, err: errSessionsOff})
 }
 
 // refuseLocalServiceOff is the gate's own refusal, so the local service on the
 // machine treats it as the gate's.
 func (s *Server) refuseLocalServiceOff(w http.ResponseWriter, r *http.Request) {
-	md := map[string]string{}
+	md, host := map[string]string{}, ""
 	if rc, ok := r.Context().Value(callerKey{}).(*requestCaller); ok {
 		for k, v := range rc.machine {
 			md[k] = v
 		}
+		host = rc.caller.Host
 	}
 	s.refuseMachine(w, r, machineRefusal{status: http.StatusServiceUnavailable, code: CodeLocalServiceOff,
-		detail: "the local service is switched off on this server", metadata: md})
+		detail: "the local service is switched off on this server", metadata: md, host: host})
 }

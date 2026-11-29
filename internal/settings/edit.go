@@ -42,7 +42,7 @@ func checkEdits(cfg *config.Config, groups []Group) {
 			edited = []byte(strings.ReplaceAll(string(edited), "<from phoenix-server --hash-password>", hashStandIn))
 			setting := already
 			if setting == "" {
-				setting = refused(edited, cfg.File(), cfg.Raw())
+				setting = refused(edited, cfg.File(), cfg)
 			}
 			if setting != "" {
 				g.Features[i].How = fmt.Sprintf("First fix %s in the config file: with this change the server would refuse the config. phoenix-server --check-config says why.", setting)
@@ -62,9 +62,10 @@ var settingName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?`)
 // would refuse, or "". Never the error itself: it can quote what was typed in
 // the file, and this list reaches agents.
 //
-// before is the file as it is: a certificate path the suggestion brought in
-// (one that is not in before) is a placeholder and is not loaded.
-func refused(data []byte, file string, before []byte) string {
+// before is the config as it is: a certificate or key path the suggestion
+// brought in (a /path/to/ one that before does not have) is a placeholder, so
+// that file is not looked at, and the pair is not loaded.
+func refused(data []byte, file string, before *config.Config) string {
 	c, err := config.Parse(data, file)
 	if err != nil {
 		return "the file's JSON"
@@ -76,16 +77,26 @@ func refused(data []byte, file string, before []byte) string {
 		return "a setting"
 	}
 	hl := c.HTTPSListener
-	brought := func(p string) bool {
-		return before != nil && strings.HasPrefix(p, "/path/to/") && !strings.Contains(string(before), p)
+	if !hl.Enabled {
+		return ""
 	}
-	if hl.Enabled && !brought(hl.Cert) && !brought(hl.Key) {
-		// Only files: reading a pipe would hang the page.
-		for _, p := range []string{hl.Cert, hl.Key} {
-			if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
-				return "https_listener.cert and https_listener.key"
-			}
+	var was config.HTTPSListenerConfig
+	if before != nil {
+		was = before.HTTPSListener
+	}
+	brought := func(p, had string) bool { return before != nil && strings.HasPrefix(p, "/path/to/") && p != had }
+	certNew, keyNew := brought(hl.Cert, was.Cert), brought(hl.Key, was.Key)
+	// Each file that is really there must be a file: reading a pipe would hang
+	// the page.
+	for _, f := range []struct {
+		path, name string
+		new        bool
+	}{{hl.Cert, "https_listener.cert", certNew}, {hl.Key, "https_listener.key", keyNew}} {
+		if fi, err := os.Stat(f.path); !f.new && (err != nil || !fi.Mode().IsRegular()) {
+			return f.name
 		}
+	}
+	if !certNew && !keyNew {
 		if _, _, err := ca.LoadServerPair(hl.Cert, hl.Key); err != nil {
 			return "https_listener.cert and https_listener.key"
 		}
@@ -93,14 +104,37 @@ func refused(data []byte, file string, before []byte) string {
 	return ""
 }
 
+// topLevel counts the file's top-level keys that the decoder reads as name.
+func topLevel(raw []byte, name string) int {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return 0
+	}
+	n := 0
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return n
+		}
+		if k, _ := tok.(string); strings.EqualFold(k, name) {
+			n++
+		}
+		var skip json.RawMessage
+		if dec.Decode(&skip) != nil {
+			return n
+		}
+	}
+	return n
+}
+
 // applyEdit does what f.How and f.Line say to raw, to the letter. ok is false
 // when it can't tell where (a file written in an unusual way).
 func applyEdit(raw []byte, f Feature) (out []byte, ok bool) {
 	content := string(raw)
 	block, _, _ := strings.Cut(f.Key, ".")
-	// A block written twice (in any case): the decoder merges them, a person
-	// could edit either. Not tried.
-	if len(regexp.MustCompile(`(?i)"`+block+`"\s*:`).FindAllStringIndex(content, -1)) > 1 {
+	// A block written twice (in any case, or escaped): the decoder merges them,
+	// a person could edit either. Not tried.
+	if topLevel(raw, block) > 1 {
 		return nil, false
 	}
 	name := regexp.MustCompile(`"(\w+)":`).FindStringSubmatch(f.Line)

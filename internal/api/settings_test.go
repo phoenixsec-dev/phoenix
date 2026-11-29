@@ -121,7 +121,7 @@ func TestSwitchedOffDuringARequest(t *testing.T) {
 	if got := e.srv.useGrants(info, "ip", "read_value", []string{"a", "b"}, []*grant.Grant{g, nil}, false); got[0] != reasonRequestsOff || got[1] != "" {
 		t.Errorf("useGrants: %v; a path the ACL allows must not be touched", got)
 	}
-	if _, _, _, on, _ := e.srv.createRequest(grant.CreateInput{}); on {
+	if _, _, _, off, _ := e.srv.createRequest(grant.CreateInput{}); off == "" {
 		t.Error("a request was filed")
 	}
 }
@@ -319,15 +319,15 @@ func TestSwitchesReachRequestsUnderWay(t *testing.T) {
 
 	// Alerts go out as the switches stood when the request was filed.
 	sw.Set(settings.AlertNames, false)
-	_, created, alert, on, err := e.srv.createRequest(grant.CreateInput{Agent: "courier", Paths: []string{"infra/other"}, Action: grant.ActionReadValue, Reason: "x",
+	_, created, alert, off, err := e.srv.createRequest(grant.CreateInput{Agent: "courier", Paths: []string{"infra/other"}, Action: grant.ActionReadValue, Reason: "x",
 		SourceIP: "10.0.0.5", AuthMethod: grant.AuthBearer, CredentialFP: grant.BearerFingerprint(crypto.HashToken(courierTok))})
-	if err != nil || !created || !on || alert.NotifyIncludePaths {
-		t.Errorf("create: %v %v %v names %v", err, created, on, alert.NotifyIncludePaths)
+	if err != nil || !created || off != "" || alert.NotifyIncludePaths {
+		t.Errorf("create: %v %v %q names %v", err, created, off, alert.NotifyIncludePaths)
 	}
 
 	// SSH switched off: no login request, and no certificate use.
 	sw.Set(settings.SSHLogins, false)
-	if _, _, _, on, _ := e.srv.createRequest(grant.CreateInput{Action: grant.ActionSSHLogin, Paths: []string{"ssh/build-1"}}); on {
+	if _, _, _, off, _ := e.srv.createRequest(grant.CreateInput{Action: grant.ActionSSHLogin, Paths: []string{"ssh/build-1"}}); off != reasonSSHOff {
 		t.Error("an SSH request was filed")
 	}
 	g := &grant.Grant{ID: "gnt_x", MaxUses: 1}
@@ -380,5 +380,25 @@ func TestLocalServiceSwitchedOffAfterTheGate(t *testing.T) {
 	e.want(a, http.StatusServiceUnavailable, CodeLocalServiceOff)
 	if a.hdr.Get(machineDenialHeader) == "" || strings.Contains(a.body, "synthetic-value") {
 		t.Error("not the gate's refusal, or the value went out")
+	}
+}
+
+// An error answer is replaced too: "no such session" and "not yours" differ.
+func TestLastCheckCoversErrors(t *testing.T) {
+	e := newGrantEnv(t)
+	sw := e.switches(t)
+	e.addSessions(t)
+	tok := e.mintSession(t, "")
+	rec := httptest.NewRecorder()
+	req := withRequestCaller(httptest.NewRequest("GET", "/v1/sessions/sess_nope", nil))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	cw := e.srv.lastCheck(rec, req)
+	if _, err := e.srv.authenticateInfo(req); err != nil {
+		t.Fatal(err)
+	}
+	sw.Set(settings.Sessions, false)
+	jsonError(cw, "session not found", http.StatusNotFound)
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), CodeSessionsOff) {
+		t.Errorf("%d %s", rec.Code, rec.Body.String())
 	}
 }
