@@ -121,19 +121,26 @@ services:
 $2
 YAML
   }
+  # The documented recipe. Current Compose makes a missing folder for the long
+  # form too unless create_host_path is false.
   compose_file long "      - type: bind
         source: $(leaf nope)
         target: /run/phoenix
-        read_only: true"
-  if "${COMPOSE[@]}" -p "$LABEL-l" -f "$RUN_DIR/long.yml" up >"$RUN_DIR/compose.log" 2>&1; then die "the long form started without the folder"; fi
-  [[ ! -e "$(leaf nope)" ]] || die "the long form made the folder: the documented recipe must change"
+        read_only: true
+        bind:
+          create_host_path: false"
+  if "${COMPOSE[@]}" -p "$LABEL-l" -f "$RUN_DIR/long.yml" up >"$RUN_DIR/compose.log" 2>&1; then
+    [[ -e "$(leaf nope)" ]] && die "the documented long form made the folder: the recipe must change"
+    die "the documented long form started without the folder"
+  fi
+  [[ ! -e "$(leaf nope)" ]] || die "the documented long form made the folder: the recipe must change"
   "${COMPOSE[@]}" -p "$LABEL-l" -f "$RUN_DIR/long.yml" down >/dev/null 2>&1 || true
   compose_file short "      - $(leaf nope):/run/phoenix"
   "${COMPOSE[@]}" -p "$LABEL-s" -f "$RUN_DIR/short.yml" up >"$RUN_DIR/compose.log" 2>&1 || die "the short form"
   "${COMPOSE[@]}" -p "$LABEL-s" -f "$RUN_DIR/short.yml" down >/dev/null 2>&1 || true
   assert_eq "$(stat -c %u "$(leaf nope)")" 0 "who owns the folder the short form made"
   rmdir "$(leaf nope)"
-  ok "Compose: the long form refuses, the short form makes a folder root owns"
+  ok "Compose: the documented long form refuses, the short form makes a folder root owns"
 else
   warn "no Compose here: T-E-11 was left out"
 fi

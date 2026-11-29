@@ -125,10 +125,12 @@ services:
     environment:
       PHOENIX_AUTH: socket            # fail clearly if the socket is ever missing
     volumes:
-      - type: bind                    # the LONG form: a missing folder is an error, not auto-made
+      - type: bind                    # the LONG form, with create_host_path: false
         source: /var/lib/phoenix-local/endpoints/app
         target: /run/phoenix
         read_only: true
+        bind:
+          create_host_path: false     # a missing folder is an error, not made by Compose
       - /usr/local/bin/phoenix:/usr/local/bin/phoenix:ro
     entrypoint: ["phoenix", "exec", "--env", "DB_PASSWORD=phoenix://services/app/db-password", "--"]
     command: ["/usr/local/bin/start.sh"]      # the image's own entrypoint and arguments go here
@@ -137,8 +139,10 @@ services:
 - Any user in the container can use the socket. Read-only keeps files out of the
   folder; it does not stop connecting.
 - **Never use the short `host:container` form (or `docker run -v`) for the socket
-  folder.** It makes a missing folder itself, owned by root, and the service will
-  not use that. The long form and `docker run --mount` refuse to start instead.
+  folder,** and keep `create_host_path: false` in the long form. Without it, current
+  Compose versions make a missing folder themselves, owned by root, and the service
+  will not use that folder until someone removes it. With it, and with
+  `docker run --mount`, the container refuses to start instead.
 - This fits a service that takes its secrets as environment variables when it
   starts and whose start command can be wrapped. It writes no files: a compose
   file that uses `${VARIABLE}` from a `.env`, or an app that only reads a secret

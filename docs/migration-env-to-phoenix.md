@@ -96,6 +96,8 @@ services:
         source: /var/lib/phoenix-local/endpoints/app
         target: /run/phoenix
         read_only: true
+        bind:
+          create_host_path: false     # a missing folder is an error, not made by Compose
       - /usr/local/bin/phoenix:/usr/local/bin/phoenix:ro
     entrypoint: ["phoenix", "exec", "--env", "DB_PASSWORD=phoenix://services/app/db-password", "--"]
     command: ["/usr/local/bin/start.sh"]
