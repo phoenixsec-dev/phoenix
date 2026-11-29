@@ -470,6 +470,9 @@ func TestPausedRequestsStillNoteAKey(t *testing.T) {
 	id := e.ask(t, e.sealPub, "infra/other")
 	sw.Set(settings.Requests, false)
 	expect(t, e.do("POST", "/v1/access-requests", freshTok, askBody(otherKey(), "infra/other"), "RemoteAddr: 10.0.0.66"), http.StatusNotImplemented, CodeRequestsDisabled)
+	// The answer is the pause, whatever else is wrong with the request.
+	expect(t, e.do("POST", "/v1/access-requests", freshTok, `{"paths":["infra/b2/app-key"],"reason":"x"}`), http.StatusNotImplemented, CodeRequestsDisabled)
+	expect(t, e.do("POST", "/v1/access-requests", freshTok, `{"paths":["bad path*"],"reason":"x"}`), http.StatusNotImplemented, CodeRequestsDisabled)
 	sw.Set(settings.Requests, true)
 	if v := expect(t, e.do("GET", "/v1/access-requests/"+id, approverTok, ""), http.StatusOK, ""); v["other_key_refused_from"] != "10.0.0.66" {
 		t.Errorf("not noted: %v", v)
@@ -484,8 +487,10 @@ func TestOneLineForALateMachineRefusal(t *testing.T) {
 	before := e.auditCount()
 	e.srv.afterMachineAuth = func() { sw.Set(settings.LocalService, false) }
 	a := e.resolve("test/a")
-	_, ref, _ := strings.Cut(a.body, `"ref":"`)
-	ref, _, _ = strings.Cut(ref, `"`)
+	ref, _ := a.json()["ref"].(string)
+	if ref == "" {
+		t.Fatal("the answer names no audit line")
+	}
 	lines := 0
 	for _, l := range e.lines(audit.QueryOptions{})[before:] {
 		if l.Reason == CodeLocalServiceOff {

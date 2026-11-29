@@ -706,10 +706,10 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 	}
 	ip := clientIP(r)
 	cfg := s.accessSettings()
-	// Paused on the Settings page (the config has them on), the request is
-	// checked as usual and refused when it would be filed, so a different seal
-	// key in it is still shown on the ones that wait.
-	if raw := s.accessCfg.Load(); !cfg.Enabled && (raw == nil || !raw.Enabled) {
+	if !cfg.Enabled {
+		if raw := s.accessCfg.Load(); raw != nil && raw.Enabled {
+			s.notePausedKey(r, info, ip) // paused on the Settings page
+		}
 		writeAccessError(w, CodeRequestsDisabled, "access requests are turned off on this server", http.StatusNotImplemented)
 		return
 	}
@@ -848,6 +848,30 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 		s.notifyAccessRequest(alert, rq)
 	}
 	jsonStatus(w, status, s.requestView(rq, nil))
+}
+
+// notePausedKey is all a request does while access requests are paused on the
+// Settings page: a different seal key it brings is still shown on the agent's
+// waiting requests, so whoever answers them after the pause sees it. Anything
+// wrong with the request is not looked at; the answer is the pause.
+func (s *Server) notePausedKey(r *http.Request, info *authInfo, ip string) {
+	var body accessRequestBody
+	if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body) != nil {
+		return
+	}
+	key, err := decodeBroughtKey(body.SealPublicKey)
+	if err != nil || key == "" || s.loginEnded(info) != "" {
+		return
+	}
+	if body.Action == "" {
+		body.Action = grant.ActionReadValue
+	}
+	c := s.grantCaller(info, ip)
+	s.grants.NoteOtherKey(grant.CreateInput{
+		Labels: grantLabels(info.Caller), Agent: info.Agent, Paths: body.Paths, Action: body.Action,
+		SourceIP: ip, AuthMethod: c.AuthMethod, CredentialFP: c.CredentialFP, IssueFP: c.IssueFP, SealKey: key,
+		Current: func() bool { return s.sessionCredentialCurrent(info.Agent, info.SessionFP) },
+	})
 }
 
 // createRequest files a request, unless access requests (or, for a login, SSH
