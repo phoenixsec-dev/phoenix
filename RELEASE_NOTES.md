@@ -2,15 +2,79 @@
 
 ## Unreleased
 
-- **Leftover temp files are removed at start.** A server killed mid-write left
-  `<file>.tmp-<number>` next to the store, ACL, grants, sessions, machines or
-  settings file, and those ended up in backups. The server now removes them at
-  start, once it holds each file's lock, with one log line per file. Ones next to
-  the master key may hold a key, so they stay and get a `WARNING` instead. A
-  config that names a file like a temp file of one the server writes
-  (`store.json.tmp-7`) is now refused by the config check; run the new
-  `phoenix-server --check-config` on your config before upgrading. See "One server per set of files" in
-  `docs/configuration.md`.
+### New: the recommended install on the same machine as your agents
+
+Agents run as your login, so whatever your login owns, they can read. On the
+machine they run on, Phoenix can only protect itself if its files belong to a
+login they can't become. `scripts/install-server.sh` does that:
+
+```bash
+sudo curl -fsSLo /root/install-server.sh https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh
+sudo bash /root/install-server.sh
+```
+
+- It creates a `phoenix` system login, keeps the config in `/etc/phoenix` (root's,
+  readable by `phoenix`) and the data in `/var/lib/phoenix` (`phoenix` only),
+  installs checksum-verified release programs, and runs `--init` as `phoenix`.
+  You type the dashboard password; the admin token is shown once on your
+  terminal, and Phoenix writes it to no file, log or journal. The guide has you
+  use it from a root shell (`sudo -i`), where agents running as your login can't
+  read it.
+- A hardened `phoenix.service` (no capabilities, read-only system, writes only
+  its data folder; `systemd-analyze security`: 1.1, "OK") is started and checked.
+- Running it again upgrades: the new version's `--check-config` runs first while
+  the old server keeps going, the old server stops before the new one opens the
+  files, and the old programs and unit are put back if the new one doesn't
+  start. Two runs at once are refused.
+  `--uninstall` keeps the data; `--purge` deletes it after you type
+  `delete everything`.
+- It says plainly when your login can become `phoenix` without a password
+  (passwordless sudo, the `docker` group): that is a label, not a wall, and what
+  to change. It doesn't refuse. `--check <login>` checks your agents' login.
+- Linux release archives include the script. `scripts/install.sh` stays the
+  plain binary installer (no service); where the `phoenix` service runs, it
+  updates only the `phoenix` CLI and leaves the server to `install-server.sh`.
+  macOS has no such installer yet.
+
+The README's Quick Start now starts with which setup to pick, and the new guide
+[Single machine](docs/single-machine.md) covers install, wall or label, upgrade,
+uninstall, your agents' tokens and troubleshooting. The threat model has a table
+of setups and what each makes a wall or a label. The `phoenix` skill tells agents
+asked to set Phoenix up what they do, what they hand to the person, and what they
+must never do.
+
+Docker on a separate machine is still a good setup. On the agents' own machine it
+is not a wall: whoever can use Docker can become root.
+
+**Existing installs:** nothing changes. To move a `~/.phoenix` install under the
+`phoenix` login, see [Single machine](docs/single-machine.md); the installer
+does not move existing data for you.
+
+### `phoenix-server --init <dir> --config <path>`
+
+With `--init`, `--config` says where the new config goes (default
+`<dir>/config.json`); `--init` refuses if a file is already there. The installer
+uses it to keep the config apart from the data.
+
+### Tests
+
+End-to-end scenario 31 runs the installer as root on a throwaway machine: the
+previous release installed from a local release folder, an ordinary login kept
+out, restart, crash and HTTPS, an upgrade refused by `--check-config`, the
+wall-or-label check, the upgrade to this build, uninstall and purge. CI runs it
+in the new `e2e-install` job.
+
+### Leftover temp files are removed at start
+
+A server killed mid-write left
+`<file>.tmp-<number>` next to the store, ACL, grants, sessions, machines or
+settings file, and those ended up in backups. The server now removes them at
+start, once it holds each file's lock, with one log line per file. Ones next to
+the master key may hold a key, so they stay and get a `WARNING` instead. A
+config that names a file like a temp file of one the server writes
+(`store.json.tmp-7`) is now refused by the config check; run the new
+`phoenix-server --check-config` on your config before upgrading. See "One server per set of files" in
+`docs/configuration.md`.
 
 ## v0.26.0 (2026-11-29)
 

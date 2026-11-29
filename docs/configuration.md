@@ -5,6 +5,10 @@
 The server reads a JSON config file. `config.example.json` is a starter template.
 It is the one named with `--config`, else with `PHOENIX_CONFIG`, else
 `/data/config.json`. A named file must exist, or the server refuses to start.
+A [single-machine install](single-machine.md) uses `/etc/phoenix/config.json`
+and keeps the data in `/var/lib/phoenix` (see [Single-machine
+install](#single-machine-install)). The defaults below are the Docker paths;
+`--init <dir>` writes `<dir>/...` instead.
 The example binds to loopback (`127.0.0.1`), where plaintext HTTP is the safe,
 supported default. `server.listen` always serves plain HTTP; anything that
 crosses a wire uses the HTTPS endpoint, `https_listener`. The server starts
@@ -417,6 +421,28 @@ Authentication flow:
 - attestation policy check
 - secret access
 - audit log write
+
+## Single-machine install
+
+`scripts/install-server.sh` (guide: [Single machine](single-machine.md)) runs
+the server as the `phoenix` login under systemd:
+
+| What | Where |
+|---|---|
+| Config | `/etc/phoenix/config.json`, `root:phoenix 0640`; the folder `root:phoenix 0750` |
+| Data: master key, store, access list, grants, sessions, machines, audit log, CA and certificates | `/var/lib/phoenix`, `phoenix 0700` |
+| Programs | `/usr/local/bin/phoenix-server`, `/usr/local/bin/phoenix` |
+| Unit | `/etc/systemd/system/phoenix.service`: `phoenix-server --config /etc/phoenix/config.json` |
+| Addresses | as `--init` writes them: HTTP `127.0.0.1:9090`, HTTPS `0.0.0.0:9443` (off) |
+
+It makes them with `phoenix-server --init /var/lib/phoenix --config
+/etc/phoenix/config.json`: given with `--init`, `--config` says where the new
+config goes (default `<dir>/config.json`), and `--init` refuses if a file is
+already there. The installer also sets `PHOENIX_INIT_SERVICE=phoenix`, so
+`--init`'s closing lines say the service starts it instead of how to start a
+server by hand. Change settings with `sudoedit /etc/phoenix/config.json` and
+`sudo systemctl restart phoenix`; the server cannot change its own config. Its
+logs are in the journal: `journalctl -u phoenix`.
 
 ## Docker
 
