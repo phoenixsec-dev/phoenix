@@ -866,10 +866,13 @@ func (s *Server) notePausedKey(r *http.Request, info *authInfo, ip string) {
 	if body.Action == "" {
 		body.Action = grant.ActionReadValue
 	}
+	// As handleAccessRequestCreate compares them: the store needs both.
+	registered := s.sealKeyOf(info.Agent)
 	c := s.grantCaller(info, ip)
 	s.grants.NoteOtherKey(grant.CreateInput{
 		Labels: grantLabels(info.Caller), Agent: info.Agent, Paths: body.Paths, Action: body.Action,
 		SourceIP: ip, AuthMethod: c.AuthMethod, CredentialFP: c.CredentialFP, IssueFP: c.IssueFP, SealKey: key,
+		KeyRegistered: key == registered, KeyRefused: registered != "" && key != registered,
 		Current: func() bool { return s.sessionCredentialCurrent(info.Agent, info.SessionFP) },
 	})
 }
