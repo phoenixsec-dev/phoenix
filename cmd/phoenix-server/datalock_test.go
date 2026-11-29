@@ -504,3 +504,59 @@ func TestKeyTempWarnedWhenANamedPathIsUnreadable(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// The sweep's in-use test decides from one look: a match in it keeps the
+// file even if the next look would only have been unsure, and the reverse.
+func TestKeepCheckUsesOneLook(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fi, _ := os.Stat(path)
+	for name, looks := range map[string][]struct {
+		files  []os.FileInfo
+		unsure string
+	}{
+		"match, then unsure": {{[]os.FileInfo{fi}, ""}, {nil, "/locked/x"}},
+		"unsure, then none":  {{nil, "/locked/x"}, {nil, ""}},
+	} {
+		n := 0
+		keep := keepCheck(func() ([]os.FileInfo, string) { l := looks[n%2]; n++; return l.files, l.unsure }, t.Logf)
+		if !keep(fi) {
+			t.Errorf("%s: the file would be removed", name)
+		}
+	}
+	keep := keepCheck(func() ([]os.FileInfo, string) { return nil, "" }, t.Logf)
+	if keep(fi) {
+		t.Error("an unnamed file is kept")
+	}
+}
+
+// An override elsewhere names nothing next to the ACL: a key's temp file
+// there with the same name is still warned about.
+func TestOverrideNamesNothingNextToACL(t *testing.T) {
+	needLocking(t)
+	dir := t.TempDir()
+	cfg := lockTestConfig(dir)
+	keyTemp := cfg.Store.MasterKey + ".tmp-9"
+	other := filepath.Join(t.TempDir(), filepath.Base(keyTemp))
+	for _, f := range []string{keyTemp, other} {
+		if err := os.WriteFile(f, []byte("fake"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg.Machines.Path = other
+	warned := false
+	held, err := lockDataFiles(cfg, func(f string, a ...any) {
+		if strings.Contains(f, "may hold a master key") && a[0] == keyTemp {
+			warned = true
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.release()
+	if !warned {
+		t.Error("the key's temp file got no warning")
+	}
+}
