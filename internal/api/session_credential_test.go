@@ -370,6 +370,14 @@ func TestEveryEndpointChecksSessionCredential(t *testing.T) {
 		{"PUT", "/v1/machines/nas/addresses", `{}`},
 		{"PUT", "/v1/machines/nas/sockets/app", `{}`},
 		{"DELETE", "/v1/machines/nas/sockets/app", ""},
+		{"GET", "/v1/agents/worker/permissions", ""},
+		{"POST", "/v1/agents/worker/permissions", `{}`},
+		{"GET", "/v1/policy/rules", ""},
+		{"POST", "/v1/policy/rules", `{}`},
+		{"GET", "/v1/changes", ""},
+		{"GET", "/v1/changes/requests/chr_x", ""},
+		{"POST", "/v1/changes/chg_x/undo", ""},
+		{"POST", "/v1/reload", `{}`},
 	}
 	wantRowPerRoute(t, endpoints)
 	changes := map[string]func(e *credEnv) error{
@@ -972,7 +980,9 @@ func TestForceWithFailedSave(t *testing.T) {
 	if code, _ := e.do("PUT", "/v1/secrets/test/a", "old-token", `{"value":"half-done"}`); code != 500 {
 		t.Errorf("secret write: %d, want 500", code)
 	}
-	if code, body := force("admin-token", "admin", "other-admin-token"); code != 500 || !strings.Contains(body, "your old token still works and the new one does not") {
+	// Keeping its admin rule: taking the only manager's would be refused first.
+	code, body = e.do("POST", "/v1/agents?force=true", "admin-token", `{"name":"admin","token":"other-admin-token","permissions":[{"path":"*","actions":["admin"]}]}`)
+	if code != 500 || !strings.Contains(body, "your old token still works and the new one does not") {
 		t.Errorf("own token: %d %s", code, failBody(body))
 	}
 	if l := e.lines(audit.QueryOptions{Path: "admin", Limit: 1})[0]; l.Action != "update-agent" || l.Status != "denied" || l.Reason != "not_saved" {

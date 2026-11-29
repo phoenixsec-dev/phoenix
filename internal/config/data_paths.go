@@ -60,7 +60,9 @@ func (c *Config) dataFiles() []dataFile {
 		{field: "machines file", path: c.MachineStorePath(), written: true, locks: lock},
 		{field: "dashboard settings file", path: c.SettingsStorePath(), written: true, locks: lock},
 		{field: "config file", path: c.file},
-		{field: "policy.path", path: c.Policy.Path},
+		// Rules change live (permission_changes.go), so the policy file is written.
+		{field: "policy.path", path: c.Policy.Path, written: true, locks: lock},
+		{field: "change record", path: c.ChangesStorePath(), written: true, locks: lock},
 		{field: "https_listener.cert", path: c.HTTPSListener.Cert},
 		{field: "https_listener.key", path: c.HTTPSListener.Key},
 		{field: "https_listener.ca_cert", path: c.HTTPSListener.CACert},

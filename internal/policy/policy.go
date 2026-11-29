@@ -28,8 +28,11 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 
+	"github.com/phoenixsec/phoenix/internal/fsutil"
 	"github.com/phoenixsec/phoenix/internal/removed"
 )
 
@@ -54,10 +57,20 @@ type RequestContext struct {
 	SessionRole string
 }
 
-// Engine loads and evaluates attestation policies.
+// Engine loads and evaluates attestation policies. Its rules can be changed
+// while the server runs (live.go); all methods are safe for concurrent use.
 type Engine struct {
+	mu sync.RWMutex
 	// rules maps path patterns to their attestation requirements.
 	rules map[string]Rule
+
+	// The file the rules came from, "" when there is none. diskSum is what it
+	// held when Phoenix last read or wrote it, so a hand edit is noticed.
+	path    string
+	diskSum string
+	dirty   bool // the last save failed; RetrySaves tries again
+	// writeFile saves the file; tests replace it to fail.
+	writeFile func(path string, data []byte, perm os.FileMode) error
 }
 
 // policyFile is the top-level JSON structure.
@@ -76,7 +89,13 @@ func LoadFile(path string) (*Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading policy file: %w", err)
 	}
-	return Load(data)
+	e, err := Load(data)
+	if err != nil {
+		return nil, err
+	}
+	// The real file, so that saving does not replace a symlink to it.
+	e.path, e.diskSum = fsutil.RealPath(path), fileSum(data)
+	return e, nil
 }
 
 // Load parses attestation policies from JSON bytes.
@@ -130,7 +149,7 @@ func strictUnmarshal(data []byte, v interface{}) error {
 // Evaluate checks whether the request context satisfies attestation
 // requirements for the given secret path. Returns nil if allowed.
 func (e *Engine) Evaluate(secretPath string, ctx *RequestContext) error {
-	rule, pattern := e.matchRule(secretPath)
+	rule, pattern := e.RuleFor(secretPath)
 	if rule == nil {
 		return nil // no policy = allow
 	}
@@ -160,19 +179,30 @@ func (e *Engine) Evaluate(secretPath string, ctx *RequestContext) error {
 // RuleFor returns the attestation rule and pattern matching a secret path,
 // or nil if no rule matches.
 func (e *Engine) RuleFor(secretPath string) (*Rule, string) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
 	return e.matchRule(secretPath)
 }
 
 // Rules returns all configured rules (for display/debugging).
 func (e *Engine) Rules() map[string]Rule {
-	out := make(map[string]Rule, len(e.rules))
-	for k, v := range e.rules {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return cloneRules(e.rules)
+}
+
+// cloneRules copies a rule map so nobody shares it.
+func cloneRules(rules map[string]Rule) map[string]Rule {
+	out := make(map[string]Rule, len(rules))
+	for k, v := range rules {
+		v.AllowedIPs = slices.Clone(v.AllowedIPs)
 		out[k] = v
 	}
 	return out
 }
 
-// matchRule finds the most specific rule matching the secret path.
+// matchRule finds the most specific rule matching the secret path. Caller
+// holds the read lock.
 // More specific = longer pattern prefix before wildcard.
 // Ties are broken lexicographically by pattern to ensure deterministic
 // evaluation regardless of map iteration order.

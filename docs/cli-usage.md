@@ -269,7 +269,9 @@ phoenix agent create deployer --token-stdin < deployer.token \
 # Update an existing agent (re-create with --force). A different token ends
 # the agent's role sessions. If it answers that it could not be saved (full disk),
 # the old token has ended and the new one is not in force: fix that, run it again.
-# (Your own old token goes on working, so that you can.)
+# (Your own old token goes on working, so that you can.) A rule change it makes
+# follows the rules of live changes and can be undone; to change only the rules,
+# use phoenix agent permissions (below), which needs no token of that agent.
 (umask 077; set -C; openssl rand -hex 32 > deployer-new.token) &&
 phoenix agent create deployer --token-stdin < deployer-new.token \
   --acl "myapp/**:list,read_value,write" --force
@@ -307,6 +309,24 @@ command lists the Always paths. `agent list` shows `(no token)`.
 If `set-token` answers that it could not be saved (full disk), the same goes as for
 `create --force`: the old token has ended and the new one is not in force, except
 that your own old token goes on working.
+
+## Permissions and rules, live
+
+```bash
+# The agent's own token is not needed, nor a restart. At once with admin on "agents"/"policy";
+# with ask there it waits for a person on the dashboard's Requests page.
+phoenix agent permissions courier                                  # show
+phoenix agent permissions courier add "infra/key:read_value" --reason "deploys"
+phoenix agent permissions courier remove "infra/key"
+phoenix policy rules
+phoenix policy set "app/*" --source-ip 192.0.2.10 --require-sealed
+phoenix changes                    # waiting and applied
+phoenix changes status chr_...     # did a person answer?
+phoenix changes undo chg_...
+phoenix reload acl                 # after a hand edit, instead of a restart
+```
+
+See [Permission changes](permission-changes.md).
 
 ## Machines
 

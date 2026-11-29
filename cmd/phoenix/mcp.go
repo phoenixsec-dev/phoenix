@@ -237,6 +237,7 @@ func mcpGetTools() []mcpTool {
 	copy(tools, mcpBaseTools)
 	tools = append(tools, mcpSessionTools...)
 	tools = append(tools, mcpAccessTools...)
+	tools = append(tools, mcpChangeTools...)
 	if mcpSealPrivKey != nil {
 		tools = append(tools, mcpUnsealTool)
 	}
@@ -351,6 +352,14 @@ func mcpDispatchTool(name string, args json.RawMessage, logger *log.Logger) (str
 		return mcpToolRequestUse(args, logger)
 	case "phoenix_request_status":
 		return mcpToolRequestStatus(args, logger)
+	case "phoenix_permissions":
+		return mcpToolPermissions(args, logger)
+	case "phoenix_policy_rule":
+		return mcpToolPolicyRule(args, logger)
+	case "phoenix_changes":
+		return mcpToolChanges(args, logger)
+	case "phoenix_reload":
+		return mcpToolReload(args, logger)
 	case "phoenix_whoami":
 		return mcpToolWhoami(args, logger)
 	default:

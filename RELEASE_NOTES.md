@@ -76,6 +76,62 @@ config that names a file like a temp file of one the server writes
 `phoenix-server --check-config` on your config before upgrading. See "One server per set of files" in
 `docs/configuration.md`.
 
+### New: change permissions and rules without a restart
+
+An agent's permissions and the rules for secrets now change while Phoenix runs,
+through the API, the CLI and MCP. No token of the agent, no file edit, no
+restart. See [Permission changes](docs/permission-changes.md).
+
+- `phoenix agent permissions <name> [add|remove|set ...]`, `phoenix policy
+  rules|set|remove`, `phoenix changes [status|undo]`, `phoenix reload
+  <acl|policy>`; MCP tools `phoenix_permissions`, `phoenix_policy_rule`,
+  `phoenix_changes`, `phoenix_reload`.
+- **Live or ask, per agent.** `admin` on `agents` / `policy` in the ACL applies
+  a change at once (existing admins keep working). The new action `ask` there
+  files it for a person: it shows on the Requests page with what changes, and
+  Approve or No.
+- **An agent giving itself more asks a person** unless
+  `permission_changes.self_widen` is `"live"` (default `"ask"`). The Settings
+  page can switch that back to asking, and can send every agent's change to a
+  person ("Changes by agents apply at once").
+- **Every change is logged**, one audit line with who, from where, before and
+  after (never a token) and the request id when a person approved it.
+  `phoenix audit` and the Audit page show it in words.
+- **Undo:** `phoenix changes undo chg_...` reverses one change unless something
+  changed the same thing since, and says what did.
+- **Guardrails:** each change passes the start-up check, can't leave nobody able
+  to change permissions, never overwrites a hand edit (it says to run
+  `phoenix reload`), and a failed save never gives access.
+- **Hand edits load live:** `phoenix reload acl` / `phoenix reload policy`.
+- **Alerts:** "Permission change alerts" on the Settings page pings
+  `notify_url` for each applied change. Off by default.
+- **Behaviour change:** `phoenix agent create --force` on an existing agent
+  changes its rules only as a live change would, and records it for undo. It
+  is refused (403) where the change would need a person, or would leave nobody
+  able to change permissions: the last admin can no longer `--force` its own
+  `*: admin` away. It still drops rules from Always answers, now logged.
+- **Behaviour change:** `phoenix-server --init` writes an empty `policy.json`
+  into the data directory and sets `policy.path` to it, so rules can change
+  live from the first start. A script that writes its own `policy.json` there
+  before the first start now has it loaded at once; give it another name.
+- **The policy file is now locked like the other data files**, because the
+  server writes it: two servers can no longer share one policy file. Give each
+  its own copy.
+- No write to `acl.json` (a new agent, an Always answer, a retry) goes over a
+  hand edit Phoenix has not loaded; it says to run `phoenix reload acl`.
+
+**Switch it on, existing install:** nothing to do for admins with `*: admin`
+or `agents: admin`. Give an agent the live right with
+`phoenix agent permissions <name> add "agents:admin;policy:admin"`, or the ask
+right with `"agents:ask;policy:ask"`. Rule changes need a policy file: if
+`policy.path` is not set, set it to a file holding `{"attestation": {}}` and
+restart once. New installs (`--init`) get a policy file, `self_widen: "ask"`,
+and these defaults.
+
+**Files:** `changes.json` next to `acl.json` keeps waiting requests and what can
+be undone. An older Phoenix ignores it, the `ask` action (it allows nothing) and
+the new Settings switches, and runs on the files as they are.
+
 ## v0.26.0 (2026-11-29)
 
 In short: a Settings page that switches each feature within what the config

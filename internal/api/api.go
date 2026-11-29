@@ -23,6 +23,7 @@ import (
 
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/audit"
+	"github.com/phoenixsec/phoenix/internal/change"
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/fsutil"
@@ -176,6 +177,7 @@ type Server struct {
 	// Test seams. The first two are nil in production; grantMatch is
 	// grants.Match.
 	afterMachineAuth func()
+	beforeReloadSwap func() // runs inside the grant lock, just before an ACL reload swaps in
 	beforeResolveRef func(index int)
 	grantMatch       func(c grant.Caller, path, action string) grant.MatchResult
 
@@ -193,6 +195,8 @@ type Server struct {
 
 	switches    *settings.Store      // settings.go; nil = nothing switched off
 	featureList func() settings.List // nil = not in /v1/status
+
+	changes changeState // live permission and policy changes (changes.go)
 }
 
 // NewServer creates a new API server with all dependencies.
@@ -386,6 +390,7 @@ func (s *Server) routes() {
 	s.machineRoutes()
 	s.sshRoutes()
 	s.removedRouteRoutes()
+	s.changeRoutes()
 }
 
 // authInfo contains authentication result and attestation evidence.
@@ -1427,16 +1432,72 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if force {
+		// Permissions change only through the guarded route (changes.go): it
+		// logs before and after, can be undone, and keeps the guardrails. So
+		// --force may replace the token, not the rules. Under the change lock,
+		// so no change slips in between the check and the replacement.
+		s.changes.mu.Lock()
+		defer s.changes.mu.Unlock()
+		release := s.switches.Hold()
+		defer release()
+		if err := s.authorize(info, "agents", acl.ActionAdmin); err != nil {
+			jsonError(w, "access denied: admin required", http.StatusForbidden)
+			return
+		}
+		forced, cond, existed, msg := s.forcedChange(info, req.Name, req.Permissions)
+		if msg != "" {
+			s.auditDenied(r, info, "update-agent", req.Name, clientIP(r), "permissions_refused")
+			jsonError(w, msg, http.StatusForbidden)
+			return
+		}
+		var cl *changeLog
+		if forced != nil {
+			cl = s.newChangeLog(r, *forced, info.Agent, clientIP(r), change.HowForce, "", "", "")
+			// Unlike a live change, a real token replacement goes ahead when
+			// the audit log can't be written (a full disk): it ends the old
+			// token, and refusing would leave a token being replaced working.
+			// Only that: with the same token, or a first one, there is no old
+			// token to end, so it is refused like a live change. Checked again
+			// under the ACL lock, with the rest of cond.
+			if err := cl.attempt(); err != nil {
+				newHash, prior := crypto.HashToken(req.Token), cond
+				cond = func(a acl.Agent, cfg *acl.ACLConfig) error {
+					if a.TokenHash == "" || a.TokenHash == newHash {
+						return errAuditDown
+					}
+					return prior(a, cfg)
+				}
+			}
+		}
 		// Try update first; if agent doesn't exist, fall through to add
 		err := s.changeAgentCredential(r, info.Agent, req.Name, "token_replaced", func() error {
-			if req.Name == info.Agent {
-				return s.acl.UpdateOwnAgent(req.Name, req.Token, req.Permissions, labels)
-			}
-			return s.acl.UpdateAgentLabeled(req.Name, req.Token, req.Permissions, labels)
+			return s.acl.ReplaceAgentIf(req.Name, req.Token, req.Permissions, labels, req.Name == info.Agent, cond)
 		})
+		if cl != nil && err != nil && !errors.Is(err, acl.ErrAgentNotFound) {
+			cl.denied(err)
+		}
 		if err == nil {
 			s.auditAgentChange(r, info.Agent, "update-agent", req.Name, labels, "")
-			jsonOK(w, map[string]any{"status": "ok", "agent": req.Name, "action": "updated", "identity": s.identityOf(req.Name)})
+			reply := map[string]any{"status": "ok", "agent": req.Name, "action": "updated", "identity": s.identityOf(req.Name)}
+			if cl != nil {
+				if !cl.attempted {
+					log.Printf("WARNING: --force replaced the token of %q without its .attempt audit line (the audit log could not be written)", req.Name)
+				}
+				c, warn := cl.finish(false)
+				reply["change_id"] = c.ID
+				if warn != "" {
+					reply["warning"] = warn
+				}
+			}
+			jsonOK(w, reply)
+			return
+		}
+		if errors.Is(err, acl.ErrChangedSince) || errors.Is(err, acl.ErrLastManager) || errors.Is(err, acl.ErrEditedOnDisk) {
+			jsonError(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if errors.Is(err, errAuditDown) {
+			jsonError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		if errors.Is(err, acl.ErrReplacedNotSaved) {
@@ -1456,6 +1517,14 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "internal error", http.StatusInternalServerError)
 			return
 		}
+		if existed {
+			// It was there when checked: removed meanwhile, not made again here.
+			if cl != nil {
+				cl.denied(err)
+			}
+			jsonError(w, req.Name+" was removed meanwhile; run this again if you still want it", http.StatusConflict)
+			return
+		}
 		// Agent doesn't exist — fall through to AddAgent below
 	}
 
@@ -1466,6 +1535,10 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	if err := add(); err != nil {
 		if errors.Is(err, acl.ErrAgentExists) {
 			jsonError(w, "agent already exists (use ?force=true to overwrite)", http.StatusConflict)
+			return
+		}
+		if errors.Is(err, acl.ErrEditedOnDisk) {
+			jsonError(w, err.Error(), http.StatusConflict)
 			return
 		}
 		log.Printf("error creating agent %q: %v", req.Name, err)

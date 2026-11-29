@@ -343,6 +343,11 @@ you back to that request. Set `access_requests.notify_url` and
 `/dashboard/approvals` and `/dashboard/grants`, the two pages this replaced,
 redirect here.
 
+Changes to an agent's permissions or to a rule for secrets that wait for a
+person show here too, under "Permission changes waiting for you": the change in
+words, the rules now and after a yes, and **Approve** or **No**. Approve applies
+it at once. See [Permission changes](permission-changes.md#approving).
+
 ### Sessions (`/dashboard/sessions`)
 
 **Dashboard logins** at the top: one row per signed-in browser with its
@@ -379,6 +384,9 @@ denied entries. The search covers the current file and the newest archive,
 up to 64 MB; when that cut it short a note above the table says older
 entries were not searched (see
 [Audit log rotation](configuration.md#audit-log-rotation)).
+
+A permission or rule change shows what changed, its change id (for
+`phoenix changes undo`) and who approved it under the path.
 
 The audit page auto-refreshes every 30 seconds via client-side fetch.
 

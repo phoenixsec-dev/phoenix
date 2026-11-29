@@ -44,7 +44,10 @@ func lockDataFiles(cfg *config.Config, logf func(string, ...any)) (*dataLocks, e
 		d.held = append(d.held, l)
 		return l, nil
 	}
-	paths := []string{cfg.ACL.Path, cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.SettingsStorePath()}
+	paths := []string{cfg.ACL.Path, cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.SettingsStorePath(), cfg.ChangesStorePath()}
+	if cfg.Policy.Path != "" { // rules change live, so it is written too
+		paths = append(paths, cfg.Policy.Path)
+	}
 	if cfg.Backend() == "file" {
 		paths = append(paths, cfg.Store.Path)
 	}
@@ -161,7 +164,7 @@ func namedFiles(cfg *config.Config) []os.FileInfo {
 	h := cfg.HTTPSListener
 	var files []os.FileInfo
 	for _, p := range []string{cfg.File(), cfg.Store.Path, cfg.Store.MasterKey, cfg.ACL.Path, cfg.Audit.Path,
-		cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.SettingsStorePath(), cfg.SessionStorePath(),
+		cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.SettingsStorePath(), cfg.SessionStorePath(), cfg.ChangesStorePath(),
 		cfg.SSHCAKeyPath(), cfg.Policy.Path, h.Cert, h.Key, h.CACert, h.CAKey} {
 		if p == "" {
 			continue

@@ -132,7 +132,9 @@ PY
   assert_eq "$(force late synthetic-full-late)" 500 "$HOW: new agent"
   assert_eq "$(force reader "$READER")" 500 "$HOW: same token"
   want 200 "$live" GET /v1/secrets/app/one
-  assert_eq "$(force admin synthetic-full-admin)" 500 "$HOW: own token"
+  # Its own rule kept: taking the last admin's *: admin away is refused (403)
+  # before any save, whatever the disk.
+  assert_eq "$(code "$ADMIN_TOKEN" POST '/v1/agents?force=true' '{"name":"admin","token":"synthetic-full-admin","permissions":[{"path":"*","actions":["admin"]}]}')" 500 "$HOW: own token"
   assert_contains "$(cat "$RUN_DIR/body")" "your old token still works" "$HOW: own token"
   assert_eq "$(code "$READER" POST '/v1/agents?force=true' '{"name":"reader","token":"synthetic-full-eve","permissions":[]}')" 403 "$HOW: refused replacement"
   want 200 "$live" GET /v1/secrets/app/one

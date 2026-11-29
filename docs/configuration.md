@@ -39,7 +39,8 @@ phoenix-server --check-config --config /data/config.json
 | `audit.path` | Audit log file | `/data/audit.log` |
 | `audit.rotate_mb` | Rotate the audit log at this size; archives are kept forever. Negative = never rotate. See [Audit log rotation](#audit-log-rotation) | `50` |
 | `auth.bearer.enabled` | Bearer token auth; must stay `true` (it is the only way to log in) | `true` |
-| `policy.path` | Attestation policy file (optional) | — |
+| `policy.path` | Attestation policy file (optional). Rules in it can be changed live ([Permission changes](permission-changes.md)) | `--init`: `<dir>/policy.json`; else — |
+| `permission_changes.self_widen` | Whether an agent with `admin` on `agents` may give itself more at once (`"live"`) or a person approves that (`"ask"`). See [Permission changes](permission-changes.md) | `ask` |
 | `session.enabled` | Enable session identity | `false` |
 | `session.ttl` | Default session lifetime | `1h` |
 | `session.roles` | Named role definitions (see below) | — |
@@ -190,7 +191,7 @@ the server logs a loud startup warning if you do.
 `phoenix-server` keeps its store, ACL, grants, sessions and machines in memory and
 rewrites each file whole, so two servers on the same files would undo each
 other's writes. At start it locks every file it rewrites (store, ACL, grants
-file, sessions file, machines file, settings file, audit log) through an empty `<file>.lock` next to it, and
+file, sessions file, machines file, settings file, policy file, change record `changes.json`, audit log) through an empty `<file>.lock` next to it, and
 refuses to start while another server holds one. Two servers may share an audit
 log if both have a negative `rotate_mb`, and a master key if their stores are
 separate. A shared key cannot be rotated (409) while both run: give the other
@@ -202,7 +203,7 @@ nothing. On a filesystem without locks the server starts and logs a `WARNING`.
 **Leftover temp files.** Each file is saved by writing `<file>.tmp-<number>` and
 renaming it into place. A server killed mid-write leaves that temp file behind.
 Once it holds the locks, the server removes those next to the store, ACL, grants
-file, sessions file, machines file, settings file and the store's `.pre-rotate`
+file, sessions file, machines file, settings file, policy file, `changes.json` and the store's `.pre-rotate`
 snapshot, and logs one line per file. Only exact names go (the number as
 `os.CreateTemp` writes it) and only plain files: a folder or symlink with such a
 name is someone else's and stays. It skips a folder while `--init` runs there.

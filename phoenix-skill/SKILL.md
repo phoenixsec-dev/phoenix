@@ -1,6 +1,6 @@
 ---
 name: phoenix
-description: Phoenix secrets manager. Use when you need a secret, API key, token or credential (phoenix exec, phoenix:// references), when Phoenix denies access and you must ask a human for temporary use, when you need root or an SSH login on another machine (phoenix ssh, approved by a human), or when asked to set Phoenix up.
+description: Phoenix secrets manager. Use when you need a secret, API key, token or credential (phoenix exec, phoenix:// references), when Phoenix denies access and you must ask a human for temporary use, when you need root or an SSH login on another machine (phoenix ssh, approved by a human), when an agent's permissions or a rule for secrets must change (phoenix agent permissions, phoenix policy set; no restart), or when asked to set Phoenix up.
 ---
 
 # Phoenix Secrets Manager
@@ -208,7 +208,9 @@ the command line: it lands in shell history and the process list.
 
 Creates a new agent with the specified ACL permissions (admin only).
 Actions: `list` (see names), `read_value` (read values), `write`, `delete`,
-`admin`. The old `read` shorthand was removed; write `list,read_value`.
+`admin`, `ask` (only on `agents` and `policy`, see below). The old `read`
+shorthand was removed; write `list,read_value`. To change an existing agent,
+use `phoenix agent permissions`, not `--force`.
 
 ### List agents
 
@@ -269,6 +271,45 @@ copy or print the key file.
 
 When sealed mode is active, `phoenix get`, `phoenix resolve`, and
 `phoenix exec` transparently encrypt/decrypt values using NaCl box.
+
+## Changing permissions or rules (no restart)
+
+Never edit `acl.json` or the policy file and ask for a restart. Change them live:
+
+```bash
+phoenix agent permissions <name>                                  # show
+phoenix agent permissions <name> add "app/**:list,read_value" --reason "why"
+phoenix agent permissions <name> remove "app/**"                  # or "app/**:write"
+phoenix agent permissions <name> set "app/*:list;logs/**:list"
+phoenix policy rules
+phoenix policy set "app/*" --source-ip 192.0.2.10,10.0.0.0/24 --require-sealed --reason "why"
+phoenix policy remove "app/*"
+```
+
+MCP: `phoenix_permissions`, `phoenix_policy_rule`, `phoenix_changes`,
+`phoenix_reload`. No token of the other agent is needed.
+
+The answer says which happened:
+
+- `Applied` with a `chg_...` id: in force now. You have `admin` on `agents`
+  (or `policy`).
+- `Asked` with a `chr_...` id: a person approves it on the dashboard's Requests
+  page, and it says why it waits (you have `ask`, not `admin`; it gives you more
+  than you have; or every change waits right now). Tell the user in chat what you
+  asked for, then check with `phoenix changes status chr_...`. Do not ask again,
+  and do not look for another way: waiting is the intended path.
+- `403 ... needs admin or ask`: you may not; ask the user.
+
+`phoenix changes undo chg_...` reverses one change if nothing changed the same
+thing since; otherwise it says what did. `phoenix changes` lists recent ones.
+
+If an answer says the file "was changed on disk since Phoenix read it", someone
+edited it by hand: `phoenix reload acl` (or `policy`) loads it after the start-up
+check, without a restart. Don't overwrite the edit. If you edited a file yourself
+(an older habit), the same command loads it.
+
+Config-file settings (listeners, paths) still need a restart; that is a person's
+job.
 
 ## When you are denied a secret
 
