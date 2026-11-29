@@ -836,16 +836,36 @@ func (s *Server) reloadACL(sum, actor, ip string) (old, loaded *acl.ACLConfig, e
 	if got != sum {
 		return nil, nil, acl.ErrFileMoved
 	}
+	agents := acl.TokenChanged(s.acl.Snapshot(), preview)
+	revoked := map[string]bool{}
+	for _, a := range agents {
+		revoked[a] = true
+	}
+	// Whose tokens the file changes is worked out again against what is in
+	// force at the swap, under the ACL lock: a token set for someone else
+	// meanwhile (say, after the old file was put back by hand) would
+	// otherwise be undone by the file, bringing back that identity's old
+	// token with grants nobody revoked. Then nothing is loaded.
+	stillSame := func(current *acl.ACLConfig) error {
+		for _, n := range acl.TokenChanged(current, preview) {
+			if !revoked[n] {
+				return fmt.Errorf("%w: the token of %s changed while the file was loading, so nothing was loaded; run phoenix reload acl again", acl.ErrChangedSince, n)
+			}
+		}
+		return nil
+	}
 	// The checked file itself goes in, not one read again: once grants are
 	// revoked for it, the swap can't fail on a file edited once more.
 	swap := func() error {
+		if s.beforeReloadSwap != nil {
+			s.beforeReloadSwap()
+		}
 		var rerr error
-		old, loaded, rerr = s.acl.InstallReload(preview, sum)
+		old, loaded, rerr = s.acl.InstallReload(preview, sum, stillSame)
 		return rerr
 	}
-	agents := acl.TokenChanged(s.acl.Snapshot(), preview)
 	if s.grants == nil || len(agents) == 0 {
-		return s.acl.InstallReload(preview, sum)
+		return s.acl.InstallReload(preview, sum, stillSame)
 	}
 	if err := s.grants.EndTokensGrants(agents, actor, ip, grant.Labels{}, swap); err != nil {
 		return nil, nil, err

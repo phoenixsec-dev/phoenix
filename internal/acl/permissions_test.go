@@ -322,9 +322,18 @@ func TestRemovalSurvivesPassingReadError(t *testing.T) {
 		t.Skip("root reads anything")
 	}
 	a, path := newFileACL(t)
-	os.Chmod(path, 0)
-	a.RemoveToken("worker")
-	os.Chmod(path, 0600)
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("the file is still readable; this user can't run the test")
+	}
+	if _, err := a.RemoveToken("worker"); err == nil {
+		t.Fatal("the save went through, so the retry is not tested")
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
 	a.retrySave()
 	again, err := New(path)
 	if err != nil {
@@ -351,7 +360,7 @@ func TestInstallReloadIsTheCheckedFile(t *testing.T) {
 	w.Permissions = perms("b/*", ActionList)
 	cfg.Agents["worker"] = w
 	os.WriteFile(path, mustMarshal(t, cfg), 0600)
-	if _, _, err := a.InstallReload(preview, sum); err != nil {
+	if _, _, err := a.InstallReload(preview, sum, nil); err != nil {
 		t.Fatal(err)
 	}
 	if a.Authorize("worker", "a/x", ActionList) != nil || a.Authorize("worker", "b/x", ActionList) == nil {

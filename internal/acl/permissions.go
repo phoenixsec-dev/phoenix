@@ -451,11 +451,20 @@ func (a *ACL) Reload(sum string) (old, loaded *ACLConfig, err error) {
 // ReadFileForReload read and checked it, without reading the file again: so a
 // caller that acted on that check (revoked grants for it) loads exactly that.
 // A newer edit on disk then simply waits for the next reload.
-func (a *ACL) InstallReload(cfg *ACLConfig, sum string) (old, loaded *ACLConfig, err error) {
+//
+// check, if not nil, sees the access list in force under the same lock just
+// before the swap, and can refuse it: what the caller decided from an earlier
+// look must still hold when the file goes in.
+func (a *ACL) InstallReload(cfg *ACLConfig, sum string, check func(current *ACLConfig) error) (old, loaded *ACLConfig, err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if sum == a.diskSum {
 		return nil, nil, ErrNothingToLoad
+	}
+	if check != nil {
+		if err := check(a.config); err != nil {
+			return nil, nil, err
+		}
 	}
 	return a.installLocked(deepCopy(cfg), sum)
 }

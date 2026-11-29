@@ -117,7 +117,7 @@ func (s *Server) handleAgentTokenRemove(w http.ResponseWriter, r *http.Request) 
 		return
 	case errors.Is(err, acl.ErrEditedOnDisk):
 		s.auditLogDenied(r, actor, "agent.token_removed", target, ip, "edited_on_disk")
-		jsonError(w, "not saved: "+err.Error()+". Its grants were revoked. Which token works now is what the file says once it is loaded; then run this again.", http.StatusConflict)
+		jsonError(w, "not saved: "+acl.ErrEditedOnDisk.Error()+". Its grants were revoked. Which token works now is what the file says once it is loaded; then run this again.", http.StatusConflict)
 		return
 	case err != nil:
 		s.tokenRemovalNotSaved(w, r, actor, target, err)
@@ -158,7 +158,7 @@ func (s *Server) handleAgentTokenSet(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "another identity already has that token", http.StatusConflict)
 	case errors.Is(err, acl.ErrEditedOnDisk):
 		s.auditDenied(r, info, "agent.token_set", body.Name, clientIP(r), "edited_on_disk")
-		jsonError(w, "not saved: "+err.Error()+". Which token works now is what the file says once it is loaded; then run this again.", http.StatusConflict)
+		jsonError(w, "not saved: "+acl.ErrEditedOnDisk.Error()+". Which token works now is what the file says once it is loaded; then run this again.", http.StatusConflict)
 	case err != nil:
 		log.Printf("error saving agent.token_set of %q: %v", body.Name, err)
 		s.auditDenied(r, info, "agent.token_set", body.Name, clientIP(r), "not_saved")

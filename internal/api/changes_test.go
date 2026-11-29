@@ -15,6 +15,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/change"
 	"github.com/phoenixsec/phoenix/internal/config"
+	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/policy"
 	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/store"
@@ -518,5 +519,48 @@ func TestAskedReloadWithoutSerial(t *testing.T) {
 	}
 	if _, _, err := e.srv.ApproveChange(asked.Request.ID, "dashboard@x", "x"); err != nil || e.can("worker", "app/x", acl.ActionList) {
 		t.Errorf("approve: %v", err)
+	}
+}
+
+// FC-01: a token set during a reload's revoke window, after the old file was
+// put back by hand, must not be undone by the file. The reload is refused and
+// the new token stays; without the check at the swap the file would bring the
+// identity's old token back, with grants nobody revoked.
+func TestReloadRefusesTokenSetMeanwhile(t *testing.T) {
+	e := newCredEnv(t)
+	cs, err := change.Open(filepath.Join(e.dir, "changes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.SetChanges(cs, config.PermissionChangesConfig{})
+	if err := e.srv.acl.AddAgent("other", "other-token", nil); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(e.dir, "acl.json")
+	orig, _ := os.ReadFile(path)
+	// The hand edit gives "other" a new token, so its grants are revoked and
+	// the swap runs inside the grant lock.
+	var cfg map[string]map[string]map[string]any
+	json.Unmarshal(orig, &cfg)
+	cfg["agents"]["other"]["token_hash"] = crypto.HashToken("other-token-2")
+	edited, _ := json.Marshal(cfg)
+	os.WriteFile(path, edited, 0600)
+	e.srv.beforeReloadSwap = func() {
+		// Meanwhile: the old file is put back by hand, so a token set for
+		// worker saves, and then the edit comes back.
+		os.WriteFile(path, orig, 0600)
+		if err := e.srv.acl.SetToken("worker", "worker-new-token"); err != nil {
+			t.Errorf("token set in the window: %v", err)
+		}
+		os.WriteFile(path, edited, 0600)
+	}
+	if code, body := e.do("POST", "/v1/reload", "admin-token", `{"file":"acl"}`); code == 200 {
+		t.Errorf("reload went through: %s", failBody(body))
+	}
+	if name, err := e.srv.acl.Authenticate("old-token"); err == nil {
+		t.Errorf("the old token of %s works again", name)
+	}
+	if _, err := e.srv.acl.Authenticate("worker-new-token"); err != nil {
+		t.Error("the token set meanwhile was undone")
 	}
 }

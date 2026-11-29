@@ -177,6 +177,7 @@ type Server struct {
 	// Test seams. The first two are nil in production; grantMatch is
 	// grants.Match.
 	afterMachineAuth func()
+	beforeReloadSwap func() // runs inside the grant lock, just before an ACL reload swaps in
 	beforeResolveRef func(index int)
 	grantMatch       func(c grant.Caller, path, action string) grant.MatchResult
 
