@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/phoenixsec/phoenix/internal/acl"
@@ -302,7 +301,7 @@ func TestAuditHistoryBackDuringPassphraseWait(t *testing.T) {
 func duringAuditScan(t *testing.T, dir string, change func() error) {
 	t.Helper()
 	pipe := filepath.Join(dir, "audit-20260102T030405.000Z.log")
-	if err := syscall.Mkfifo(pipe, 0600); err != nil {
+	if err := makeFIFO(pipe); err != nil {
 		t.Skip(err)
 	}
 	go func() {

@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -113,7 +112,7 @@ func TestCheckConfigMachinesGoneMeanwhile(t *testing.T) {
 	if err := os.Remove(aclPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(aclPath, 0600); err != nil {
+	if err := makeFIFO(aclPath); err != nil {
 		t.Skip(err)
 	}
 	go func() {
