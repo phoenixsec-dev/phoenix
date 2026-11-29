@@ -2,7 +2,8 @@
 //
 // Asks the server every two seconds what is waiting. On the Requests page new
 // cards join the list; anywhere else they pop up. A card that is on screen is
-// never redrawn, so ticks, a picked time or a half-typed note stay as they are.
+// never redrawn, so ticks, a picked time or a half-typed note stay as they are;
+// only the lines about its key can change.
 // When its request ends, the card says how.
 (function () {
     'use strict';
@@ -86,13 +87,22 @@
         container().appendChild(card);
         wire(card);
     }
-    // refreshToken gives a card the form token of the login now in use, in case
-    // someone signed in again in another tab, and touches nothing else on it.
-    function refreshToken(card, html) {
+    // refreshCard gives a card the form token of the login now in use, in case
+    // someone signed in again in another tab, and what it says about the key the
+    // request brings, in case another key was refused since. Nothing else on it
+    // is touched. New words about the key hold the buttons for a moment.
+    function refreshCard(card, html) {
         var fresh = toElement(html);
-        fresh = fresh && fresh.querySelector('input[name=_csrf]');
+        if (!fresh) return;
+        var token = fresh.querySelector('input[name=_csrf]');
         var old = card.querySelector('input[name=_csrf]');
-        if (fresh && old) old.value = fresh.value;
+        if (token && old) old.value = token.value;
+        var key = fresh.querySelector('[data-card-key]');
+        var oldKey = card.querySelector('[data-card-key]');
+        if (key && oldKey && !card.dataset.busy && !card.classList.contains('rq-done') && key.textContent !== oldKey.textContent) {
+            oldKey.replaceWith(key);
+            arm(card);
+        }
     }
     function arm(card) {
         var buttons = card.querySelectorAll('button[name=choice]');
@@ -151,6 +161,7 @@
                 say(card, err.message);
             }).then(function () {
                 delete card.dataset.busy;
+                rev = ''; // what came in meanwhile was not put on this card
                 if (!card.classList.contains('rq-done')) buttons.forEach(function (b) { b.disabled = false; });
                 poll();
             });
@@ -267,7 +278,7 @@
         feed.waiting.forEach(function (item) {
             waiting[item.id] = true;
             var there = shown(item.id);
-            if (there) refreshToken(there, item.html); else addCard(item);
+            if (there) refreshCard(there, item.html); else addCard(item);
             notifyFor(item);
         });
         var ended = {};

@@ -25,7 +25,8 @@ environment variables before use:
 - `PHOENIX_SERVER` — server URL (default: `http://127.0.0.1:9090`)
 - `PHOENIX_TOKEN` — bearer token for authentication
 - `PHOENIX_CA_CERT` — CA certificate path (for HTTPS)
-- `PHOENIX_SEAL_KEY` — seal private key file path (enables sealed mode)
+- `PHOENIX_SEAL_KEY` — seal private key file path; not needed for requests
+- `PHOENIX_KEY_DIR` — where your key is kept when your home folder is read-only
 
 ### Preferred: run a command with secrets injected
 
@@ -207,9 +208,18 @@ Query the audit log. Filter by count, agent, time range, or who, host and author
 
 ### Sealed mode
 
-An admin makes your seal key; you cannot. If you get
-`SEAL_KEY_NOT_REGISTERED`, ask the user for one. Set `PHOENIX_SEAL_KEY` to
-the private key file they give you.
+You need no key before your first request: `phoenix request` makes one, keeps the
+private half on this machine (`~/.config/phoenix/keys/`) and brings the public
+half. The human's yes registers it, and the CLI uses it from then on. Never read,
+copy or print the key file.
+
+- `SEAL_KEY_NOT_REGISTERED` with a note that the key could not be kept: set
+  `PHOENIX_KEY_DIR` to a folder only you can write, that survives restarts, and
+  ask again. Without such a note the CLI is too old: tell the user.
+- `SEAL_KEY_EXISTS`: you are registered with another key. Use that file, or ask
+  the user; only an admin can replace it.
+- `SEAL_KEY_CONFLICT`: another copy of you is already asking with a different
+  key. Tell the user; do not retry.
 
 When sealed mode is active, `phoenix get`, `phoenix resolve`, and
 `phoenix exec` transparently encrypt/decrypt values using NaCl box.
@@ -222,7 +232,8 @@ A denial that says `next: request temporary use` means a human can allow it:
 phoenix request <namespace/key> --reason "what you need it for" --wait
 ```
 
-Tell the user in chat what you asked for. The answer says how far it goes, and
+Nothing has to be set up first, not even a seal key. Tell the user in chat what
+you asked for, and that your first request brings a new key. The answer says how far it goes, and
 `phoenix request status <req_id>` shows it again:
 
 - `one use left`: one read of each secret. Use it with

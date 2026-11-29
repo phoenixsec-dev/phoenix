@@ -375,6 +375,9 @@ var grantErrStatus = map[grant.Code]int{
 	grant.CodeCredentialChanged:  http.StatusConflict,
 	grant.CodeAlwaysNotAllowed:   http.StatusBadRequest,
 	grant.CodeACLWriteFailed:     http.StatusInternalServerError,
+	grant.CodeSealKeyExists:      http.StatusConflict,
+	grant.CodeSealKeyNotShown:    http.StatusConflict,
+	grant.CodeSealKeyConflict:    http.StatusConflict,
 }
 
 // writeGrantError maps a store error to the denial shape. Only the store's
@@ -490,8 +493,9 @@ func requestNextStep(rq grant.Request, g *grant.Grant, now time.Time) (step, msg
 	return NextRequestUse, "Grant ended. Request again if still needed."
 }
 
-// requestView is the JSON for one request. full adds approver-only facts.
-func (s *Server) requestView(rq grant.Request, full bool) map[string]any {
+// requestView is the JSON for one request. approver adds what only approvers
+// see; nil is the agent's own view.
+func (s *Server) requestView(rq grant.Request, approver *authInfo) map[string]any {
 	now := s.now()
 	var g *grant.Grant
 	if rq.GrantID != "" {
@@ -549,7 +553,20 @@ func (s *Server) requestView(rq grant.Request, full bool) map[string]any {
 		v["always"] = true
 		v["granted_paths"] = always
 	}
-	if full {
+	key, _ := s.NewSealKey(rq)
+	if key != "" && rq.Status == grant.StatusPending {
+		v["new_seal_key_fingerprint"] = sealKeyFingerprint(key)
+		// Not for the agent's own request, whoever else it is: see
+		// sealKeyFingerprint. It cannot answer that one anyway.
+		if approver != nil && approver.Agent != rq.Agent {
+			v["new_seal_key"] = key
+		}
+	}
+	if approver != nil {
+		if !rq.OtherKeyAt.IsZero() {
+			v["other_key_refused_at"] = fmtTime(rq.OtherKeyAt)
+			v["other_key_refused_from"] = rq.OtherKeyIP
+		}
 		v["agent"] = rq.Agent
 		v["source_ip"] = rq.SourceIP
 		v["auth_method"] = rq.AuthMethod
@@ -638,6 +655,9 @@ type accessRequestBody struct {
 	Action string   `json:"action"`
 	Reason string   `json:"reason"`
 	TTL    string   `json:"ttl"`
+	// The public half of the agent's seal key. Registered by a yes when the
+	// agent has no key yet.
+	SealPublicKey string `json:"seal_public_key"`
 }
 
 // handleAccessRequestCreate files a request: POST /v1/access-requests.
@@ -665,7 +685,16 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 	if body.Action == "" {
 		body.Action = grant.ActionReadValue
 	}
+	// Whatever refuses a request, a different key in it is shown on the ones
+	// that wait. Only then: an accepted one was not refused.
+	var in grant.CreateInput
+	noteKey := func() {
+		if in.SealKey != "" {
+			s.grants.NoteOtherKey(in)
+		}
+	}
 	reject := func(code, detail string, status int) {
+		noteKey()
 		s.auditRequestRejected(r, info, "access_request.create", body.Paths, ip, code)
 		writeAccessError(w, code, detail, status)
 	}
@@ -685,6 +714,32 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	body.Paths = paths
+	if sshLogin && body.SealPublicKey != "" {
+		reject(CodeInvalidRequest, "a login needs no seal key", http.StatusBadRequest)
+		return
+	}
+	key, err := decodeBroughtKey(body.SealPublicKey)
+	if err != nil {
+		reject(CodeInvalidRequest, "seal_public_key is not a usable X25519 public key in base64", http.StatusBadRequest)
+		return
+	}
+	registered := s.sealKeyOf(info.Agent)
+	if s.writeLoginEnded(w, r, info) {
+		return // looked up by name, which may be another's now
+	}
+	c := s.grantCaller(info, ip)
+	in = grant.CreateInput{
+		Labels: grantLabels(info.Caller),
+		Agent:  info.Agent, Paths: paths, Action: body.Action, Reason: body.Reason,
+		SourceIP: ip, AuthMethod: c.AuthMethod, CredentialFP: c.CredentialFP, IssueFP: c.IssueFP,
+		SealKey: key, KeyRegistered: key != "" && key == registered,
+		Current: func() bool { return s.sessionCredentialCurrent(info.Agent, info.SessionFP) },
+	}
+	in.KeyRefused = key != "" && registered != "" && key != registered
+	if in.KeyRefused {
+		reject(CodeSealKeyExists, sealKeyExistsDetail, http.StatusConflict)
+		return
+	}
 	// A login is not a secret: deny_paths, the ACL and sealing do not apply to it.
 	if sshLogin {
 		if !s.sshRequestAllowed(paths) {
@@ -705,31 +760,30 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 				break
 			}
 		}
-		if allAllowed {
+		if allAllowed && (key == "" || registered != "" || !s.keyWouldHelp(r, info, paths)) {
 			reject(CodeAlreadyAllowed, "your ACL already allows this; no request needed", http.StatusConflict)
 			return
 		}
-		if cfg.RequireSealed && !s.hasSealKey(info.Agent) {
-			reject(CodeSealKeyNotRegistered, "this server hands out approved values only sealed, and this agent has no seal key yet, so nobody was asked. "+
-				"Once, an admin runs phoenix keypair generate for this agent, and the agent gets PHOENIX_SEAL_KEY set to the file it writes", http.StatusBadRequest)
+		if cfg.RequireSealed && key == "" && registered == "" {
+			reject(CodeSealKeyNotRegistered, "this server hands out approved values only sealed, and this agent has no seal key and sent none, so nobody was asked. "+
+				"The phoenix CLI and MCP server make the key and send it with the request: update the client, or fix what it says keeps it from saving a key", http.StatusBadRequest)
 			return
 		}
 	}
 	ttl, ok := parseTTL(w, body.TTL)
 	if !ok {
+		noteKey()
 		return
 	}
 	if s.writeLoginEnded(w, r, info) {
 		return
 	}
-	c := s.grantCaller(info, ip)
-	rq, created, err := s.grants.Create(grant.CreateInput{
-		Labels: grantLabels(info.Caller),
-		Agent:  info.Agent, Paths: paths, Action: body.Action, Reason: body.Reason, TTL: ttl,
-		SourceIP: ip, AuthMethod: c.AuthMethod, CredentialFP: c.CredentialFP, IssueFP: c.IssueFP,
-		Current: func() bool { return s.sessionCredentialCurrent(info.Agent, info.SessionFP) },
-	})
+	in.TTL = ttl
+	rq, created, err := s.grants.Create(in)
 	if err != nil {
+		if grant.CodeOf(err) != grant.CodeSealKeyConflict { // Create noted that itself
+			noteKey()
+		}
 		s.auditRequestRejected(r, info, "access_request.create", paths, ip, string(grant.CodeOf(err)))
 		writeGrantError(w, err)
 		return
@@ -740,13 +794,7 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 		// New requests only; a duplicate of a pending one is not news.
 		s.notifyAccessRequest(cfg, rq)
 	}
-	jsonStatus(w, status, s.requestView(rq, false))
-}
-
-// hasSealKey reports whether the agent has a registered seal key.
-func (s *Server) hasSealKey(agent string) bool {
-	k, err := s.acl.GetAgentSealKey(agent)
-	return err == nil && k != ""
+	jsonStatus(w, status, s.requestView(rq, nil))
 }
 
 // handleAccessRequestList: GET /v1/access-requests[?status=&agent=].
@@ -772,9 +820,13 @@ func (s *Server) handleAccessRequestList(w http.ResponseWriter, r *http.Request)
 		writeAccessError(w, CodeApproverRequired, "only approvers can list other agents' requests", http.StatusForbidden)
 		return
 	}
+	viewer := info
+	if !approver {
+		viewer = nil
+	}
 	items := []map[string]any{}
 	for _, rq := range s.grants.ListRequests(agent, status) {
-		items = append(items, s.requestView(rq, approver))
+		items = append(items, s.requestView(rq, viewer))
 	}
 	if s.writeLoginEnded(w, r, info) {
 		return // after the lookup: the name may be another's now
@@ -791,10 +843,14 @@ func (s *Server) handleAccessRequestGet(w http.ResponseWriter, r *http.Request) 
 	}
 	rq, found := s.grants.GetRequest(r.PathValue("id"))
 	approver := s.isApprover(info)
+	viewer := info
+	if !approver {
+		viewer = nil
+	}
 	visible := found && (approver || rq.Agent == info.Agent)
 	var view map[string]any
 	if visible {
-		view = s.requestView(rq, approver)
+		view = s.requestView(rq, viewer)
 	}
 	if s.writeLoginEnded(w, r, info) {
 		return // after the lookups: the name may be another's now
@@ -864,6 +920,10 @@ type approveBody struct {
 	// Uses allowed per path; only on approve-limited. Raw, so that one given
 	// as 0 or null is noticed and refused instead of meaning "any number".
 	Uses json.RawMessage `json:"uses"`
+	// The key the request brings, as the approver was shown it.
+	SealPublicKey string `json:"seal_public_key"`
+	// The approver was shown that another key was refused meanwhile.
+	OtherKeySeen bool `json:"other_key_seen"`
 }
 
 // approverAuth authenticates and requires an approver. Checked before the
@@ -912,7 +972,7 @@ func (s *Server) handleAccessRequestApprove(w http.ResponseWriter, r *http.Reque
 		writeAccessError(w, CodeInvalidRequest, "a use limit goes to .../approve-limited with uses of at least 1, and only there", http.StatusBadRequest)
 		return
 	}
-	nr, g, err := s.approveRequest(r.PathValue("id"), info.Agent, ip, grantLabels(info.Caller), grant.Approval{Paths: body.Paths, TTL: ttl, Uses: uses}, func(paths []string, code string) {
+	nr, g, err := s.approveRequest(r.PathValue("id"), info.Agent, ip, grantLabels(info.Caller), grant.Approval{Paths: body.Paths, TTL: ttl, Uses: uses, SealKey: body.SealPublicKey, OtherKeySeen: body.OtherKeySeen}, func(paths []string, code string) {
 		s.auditRequestRejected(r, info, "access_request.approve", paths, ip, code)
 	})
 	if err != nil {
@@ -954,8 +1014,8 @@ func (e *ApprovalError) ErrorCode() string { return e.Code }
 
 // approveRequest is the one approval path for the API and the dashboard.
 // Everything is re-checked against the CURRENT config: feature on, action
-// grantable, no path in deny_paths, require_sealed (and that the agent still
-// has a seal key), bind_source_ip, TTL clamped to max_grant_ttl, and that the
+// grantable, no path in deny_paths, require_sealed (and that the agent has a
+// seal key or this request brings its first), bind_source_ip, TTL clamped to max_grant_ttl, and that the
 // agent's token is still the one that asked. The store
 // re-checks that the agent still exists and the active-grant cap. onReject
 // audits refusals (not NOT_PENDING, which is an ordinary race).
@@ -1005,20 +1065,26 @@ func (s *Server) approveRequest(id, approver, ip string, labels grant.Labels, ho
 				return reject(CodeNotRequestable, "a path in this request now matches deny_paths", http.StatusForbidden)
 			}
 		}
-		if cfg.RequireSealed && !s.hasSealKey(rq.Agent) {
+		if cfg.RequireSealed && rq.SealKey == "" && !s.hasSealKey(rq.Agent) {
 			return reject(CodeSealKeyNotRegistered, "sealed delivery is required and the agent has no registered seal key", http.StatusBadRequest)
+		}
+	}
+	// A request already answered registers nothing more; the store says what it is.
+	if rq.Status == grant.StatusPending {
+		if kerr := s.checkNewKey(rq, how.SealKey); kerr != nil {
+			return reject(kerr.Code, kerr.Detail, kerr.Status)
 		}
 	}
 	var nr grant.Request
 	var g grant.Grant
 	if how.Always {
-		nr, err = s.grants.ApproveAlways(grant.AlwaysInput{RequestID: id, Approver: approver, ApproverIP: ip, Paths: how.Paths, Labels: labels})
+		nr, err = s.grants.ApproveAlways(grant.AlwaysInput{RequestID: id, Approver: approver, ApproverIP: ip, Paths: how.Paths, OtherKeySeen: how.OtherKeySeen, Labels: labels})
 	} else {
 		nr, g, err = s.grants.Approve(grant.ApproveInput{
 			RequestID: id, Approver: approver, ApproverIP: ip, Paths: how.Paths, TTL: how.TTL, MaxUses: how.Uses,
 			// A login is always tied to the IP that asked, whatever secrets are set to.
 			MaxTTL: cfg.MaxGrantTTL, SealedOnly: cfg.RequireSealed && !sshLogin, BindSourceIP: cfg.BindSourceIP || sshLogin,
-			Labels: labels,
+			OtherKeySeen: how.OtherKeySeen, Labels: labels,
 		})
 	}
 	if err != nil {
@@ -1104,12 +1170,14 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 		"attested":  info.Caller.Attested,
 		"source_ip": clientIP(r),
 		"access_requests": map[string]any{
-			"enabled":             enabled,
-			"grantable_actions":   grantable,
-			"sealed_required":     cfg.RequireSealed,
-			"seal_key_registered": s.hasSealKey(info.Agent),
+			"enabled":           enabled,
+			"grantable_actions": grantable,
+			"sealed_required":   cfg.RequireSealed,
 		},
 	}
+	access := resp["access_requests"].(map[string]any)
+	key := s.sealKeyOf(info.Agent)
+	access["seal_key_registered"] = key != ""
 	if info.UsedSession {
 		resp["auth_method"] = "session"
 		resp["session"] = map[string]any{
@@ -1121,9 +1189,13 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 		resp["grants"] = []any{}
 		resp["pending_requests"] = []any{}
 		resp["note"] = "grants are used through the agent's own bearer token, not a session"
+		if s.writeLoginEnded(w, r, info) {
+			return
+		}
 		jsonOK(w, resp)
 		return
 	}
+	access["seal_key_fingerprint"] = sealKeyFingerprint(key)
 	resp["auth_method"] = s.bootstrapMethod(info)
 	resp["acl"] = []map[string]any{}
 	if a, err := s.acl.GetAgent(info.Agent); err == nil {

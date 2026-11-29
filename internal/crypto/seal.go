@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/curve25519"
@@ -57,6 +59,20 @@ type SealedPayload struct {
 	IssuedAt string `json:"issued_at"`
 }
 
+// ErrSealKeyWeak means a public key that protects nothing: whatever is sealed to
+// it, anybody can open.
+var ErrSealKeyWeak = errors.New("seal public key is one of the few that protect nothing")
+
+// CheckSealPublicKey refuses the low-order points. A key exchange with one gives
+// the same, publicly known result whoever does it.
+func CheckSealPublicKey(pub *[32]byte) error {
+	scalar := [32]byte{1} // any will do: a low-order point gives zero with all of them
+	if _, err := curve25519.X25519(scalar[:], pub[:]); err != nil {
+		return ErrSealKeyWeak
+	}
+	return nil
+}
+
 // GenerateSealKeyPair creates a new X25519 key pair for sealed responses.
 func GenerateSealKeyPair() (*SealKeyPair, error) {
 	pub, priv, err := box.GenerateKey(rand.Reader)
@@ -73,6 +89,9 @@ func GenerateSealKeyPair() (*SealKeyPair, error) {
 // It creates an ephemeral X25519 key pair, encrypts the payload, and discards
 // the ephemeral private key.
 func SealValue(path, ref, value string, recipientPubKey *[32]byte) (*SealedEnvelope, error) {
+	if err := CheckSealPublicKey(recipientPubKey); err != nil {
+		return nil, err
+	}
 	payload := SealedPayload{
 		Path:     path,
 		Ref:      ref,
@@ -169,9 +188,60 @@ func OpenSealedEnvelope(env *SealedEnvelope, recipientPrivKey *[32]byte) (*Seale
 	return &payload, nil
 }
 
-// LoadSealPrivateKey reads a base64-encoded 32-byte X25519 private key from a file.
+// LoadSealPrivateKey reads a base64-encoded 32-byte X25519 private key from a
+// file: one keypair generate wrote, or one the CLI keeps (KeptKeyFile).
 func LoadSealPrivateKey(path string) (*[32]byte, error) {
-	f, err := os.Open(path)
+	data, err := ReadSealKeyFile(path, nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, key, err := ParseKeptKey(data); err == nil {
+		return key, nil
+	}
+	key, err := DecodeSealKey(string(data))
+	if err != nil {
+		return nil, fmt.Errorf("decoding seal key from %s: %w", path, err)
+	}
+	return key, nil
+}
+
+// keptKeyHeader starts a key file the CLI keeps for an agent.
+const keptKeyHeader = "phoenix kept seal key\n"
+
+// KeptKeyFile is the file the CLI keeps agent's private key in: a header line,
+// the agent's name, the key. The name is what lets the CLI tell its own file
+// from one somebody saved under that name.
+func KeptKeyFile(agent string, key *[32]byte) []byte {
+	return []byte(keptKeyHeader + "agent " + strconv.Quote(agent) + "\n" + EncodeSealKey(key) + "\n")
+}
+
+// ParseKeptKey reads a KeptKeyFile: whose key it is, and the key.
+func ParseKeptKey(data []byte) (agent string, key *[32]byte, err error) {
+	rest, ok := strings.CutPrefix(string(data), keptKeyHeader)
+	if !ok {
+		return "", nil, errors.New("not a key file the phoenix CLI keeps")
+	}
+	line, encoded, _ := strings.Cut(rest, "\n")
+	quoted, ok := strings.CutPrefix(line, "agent ")
+	if ok {
+		agent, err = strconv.Unquote(quoted)
+	}
+	if !ok || err != nil {
+		return "", nil, errors.New("kept key file names no agent")
+	}
+	key, err = DecodeSealKey(strings.TrimSpace(encoded))
+	return agent, key, err
+}
+
+// ReadSealKeyFile reads a seal private key file that only its owner can read.
+// ok, when set, is one more check made on the very file that is read.
+func ReadSealKeyFile(path string, ok func(os.FileInfo) error) ([]byte, error) {
+	return ReadSealKeyFileWith(os.Open, path, ok)
+}
+
+// ReadSealKeyFileWith is ReadSealKeyFile that opens the file with open.
+func ReadSealKeyFileWith(open func(string) (*os.File, error), path string, ok func(os.FileInfo) error) ([]byte, error) {
+	f, err := open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrSealKeyFileNotFound
 	}
@@ -188,16 +258,17 @@ func LoadSealPrivateKey(path string) (*[32]byte, error) {
 		return nil, fmt.Errorf("%w: %s has mode %04o", ErrSealKeyInsecurePerm, path, info.Mode().Perm())
 	}
 
+	if ok != nil {
+		if err := ok(info); err != nil {
+			return nil, err
+		}
+	}
+
 	data, err := io.ReadAll(f)
 	if err != nil {
 		return nil, fmt.Errorf("reading seal key file: %w", err)
 	}
-
-	key, err := DecodeSealKey(string(data))
-	if err != nil {
-		return nil, fmt.Errorf("decoding seal key from %s: %w", path, err)
-	}
-	return key, nil
+	return data, nil
 }
 
 // DeriveSealPublicKey derives the X25519 public key from a private key.

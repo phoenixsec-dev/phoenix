@@ -428,6 +428,7 @@ Environment:
   PHOENIX_CA_CERT      CA certificate for TLS verification
   PHOENIX_ALLOW_PLAINTEXT Hosts (comma list) to skip the plaintext http:// warning for
   PHOENIX_SEAL_KEY     Seal private key file (enables sealed mode)
+  PHOENIX_KEY_DIR      Where phoenix request keeps the key it makes (default ~/.config/phoenix/keys)
   PHOENIX_POLICY       Path to attestation policy file (JSON)
   PHOENIX_ROLE         Role name for auto-mint session identity`)
 }
@@ -604,29 +605,11 @@ func cmdGet(args []string) error {
 		return handleErrorForPath(resp, args[0])
 	}
 
-	if sealPrivKey != nil {
-		var sealed struct {
-			SealedValue interface{} `json:"sealed_value"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&sealed); err != nil {
-			return fmt.Errorf("decoding response: %w", err)
-		}
-		if sealed.SealedValue == nil {
-			return fmt.Errorf("expected sealed_value in response but got none")
-		}
-		value, err := decryptSealedValue(sealed.SealedValue, sealPrivKey)
-		if err != nil {
-			return err
-		}
-		fmt.Print(value)
-		return nil
+	value, err := readSecretValue(resp.Body, args[0], sealPrivKey)
+	if err != nil {
+		return err
 	}
-
-	var secret struct {
-		Value string `json:"value"`
-	}
-	json.NewDecoder(resp.Body).Decode(&secret)
-	fmt.Print(secret.Value)
+	fmt.Print(value)
 	return nil
 }
 
@@ -1821,10 +1804,14 @@ func cmdExec(args []string) error {
 
 	// Check for resolution errors
 	if len(resolveErrors) > 0 {
+		sealed := false
 		for ref, errMsg := range resolveErrors {
 			fmt.Fprintf(os.Stderr, "error resolving %s: %s\n", displayRef(ref), formatRefError(ref, errMsg, resolveErrorCodes))
-			if resolveErrorCodes[ref].Code == "SEALED_REQUIRED" && os.Getenv("PHOENIX_SEAL_KEY") == "" {
-				fmt.Fprintln(os.Stderr, "  set PHOENIX_SEAL_KEY to this agent's seal key file, then run the same command again")
+			sealed = sealed || resolveErrorCodes[ref].Code == "SEALED_REQUIRED"
+		}
+		if sealed {
+			if hint := missingKeyHint(ctx); hint != "" {
+				fmt.Fprintln(os.Stderr, hint)
 			}
 		}
 		return fmt.Errorf("failed to resolve %d reference(s)", len(resolveErrors))
@@ -1908,11 +1895,20 @@ func loadSealKey() (*[32]byte, error) {
 	return crypto.LoadSealPrivateKey(keyPath)
 }
 
-// loadSealKeyForRequest loads the seal private key for normal CLI requests.
+// loadSealKeyForRequest loads the seal private key for normal CLI requests: the
+// one set up, or the one phoenix request made for this agent (keptkey.go).
+func loadSealKeyForRequest() (*[32]byte, error) {
+	if os.Getenv("PHOENIX_ROLE") != "" || usesSocket() {
+		return configuredSealKey()
+	}
+	return ownSealKey()
+}
+
+// configuredSealKey loads the seal private key somebody set up.
 //
 // For role-bound sessions, this includes the per-role session key location
 // (~/.phoenix/session-seal-<role>.key) so request headers match session binding.
-func loadSealKeyForRequest() (*[32]byte, error) {
+func configuredSealKey() (*[32]byte, error) {
 	if role := os.Getenv("PHOENIX_ROLE"); role != "" && !usesSocket() {
 		priv, _, err := ensureSealKey(role)
 		if err != nil {
@@ -2339,6 +2335,17 @@ func cacheSessionToken(role, tok string, expiresAt time.Time) {
 	}
 }
 
+// loadRoleKey reads a per-role key file. Only the format keypair generate
+// writes: one the CLI kept for an agent may sit at the same path when
+// PHOENIX_KEY_DIR points here, and is that agent's, not the role's.
+func loadRoleKey(path string) (*[32]byte, error) {
+	data, err := crypto.ReadSealKeyFile(path, nil)
+	if err != nil {
+		return nil, err
+	}
+	return crypto.DecodeSealKey(string(data))
+}
+
 // ensureSealKey resolves the seal key for session binding.
 // Priority: PHOENIX_SEAL_KEY env > ~/.phoenix/session-seal-<role>.key > none.
 func ensureSealKey(role string) (*[32]byte, string, error) {
@@ -2363,7 +2370,7 @@ func ensureSealKey(role string) (*[32]byte, string, error) {
 	keyPath := filepath.Join(keyDir, "session-seal-"+role+".key")
 
 	if _, statErr := os.Stat(keyPath); statErr == nil {
-		priv, loadErr := crypto.LoadSealPrivateKey(keyPath)
+		priv, loadErr := loadRoleKey(keyPath)
 		if loadErr != nil {
 			return nil, "", fmt.Errorf("loading seal key %s: %w", keyPath, loadErr)
 		}

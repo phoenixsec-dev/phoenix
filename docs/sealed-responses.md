@@ -26,6 +26,16 @@ private key can decrypt.
 
 ---
 
+## Where the key comes from
+
+An agent that uses [access requests](access-requests.md) needs no setup: its
+first request makes the pair on its machine and brings the public half, a yes
+registers it, and the CLI then uses it by itself. Where it is kept and the rules
+are under [The agent's key](access-requests.md#the-agents-key).
+
+For anything else (MCP tools that return sealed tokens, the SDKs, agents that
+never ask), or to replace a key, an admin makes the pair.
+
 ## Key pair generation
 
 Generate an X25519 key pair per agent (admin token required):
@@ -67,7 +77,8 @@ responses are ephemeral transport encryption, not archival.
 
 ### CLI
 
-Set `PHOENIX_SEAL_KEY` to the path of the agent's private key file:
+A key the agent's request brought is used without any setting. Otherwise set
+`PHOENIX_SEAL_KEY` to the path of the agent's private key file:
 
 ```bash
 export PHOENIX_SEAL_KEY="/etc/phoenix/keys/myagent.seal.key"

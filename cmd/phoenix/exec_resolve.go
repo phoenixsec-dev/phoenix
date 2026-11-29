@@ -61,14 +61,14 @@ func resolveForExec(ctx context.Context, refs []string, sealKey *[32]byte) (exec
 		switch {
 		case res.errs[r] == "":
 			rest = append(rest, r)
-		case slices.Contains([]string{"SCOPE_EXCEEDED", "ACTION_DENIED", "ACL_DENIED"}, res.codes[r].Code):
+		case slices.Contains([]string{"SCOPE_EXCEEDED", "ACTION_DENIED", "ACL_DENIED", "SEALED_REQUIRED"}, res.codes[r].Code):
 			refused = append(refused, r)
 		default:
 			return res, nil
 		}
 	}
 	// Grants are sealed to the agent's registered key, not to the role's.
-	own, err := loadSealKey()
+	own, err := ownSealKey()
 	if err != nil {
 		return res, fmt.Errorf("loading seal key: %w", err)
 	}

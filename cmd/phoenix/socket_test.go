@@ -29,7 +29,10 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	cleanup := useTestKeyDir()
+	code := m.Run()
+	cleanup()
+	os.Exit(code)
 }
 
 // ran is how a run of the program ended.

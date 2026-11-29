@@ -37,6 +37,9 @@ func TestExecUsesApprovalsUnderARole(t *testing.T) {
 				if r.URL.Path == "/v1/resolve" && strings.Contains(ref, "infra/") {
 					code = "SCOPE_EXCEEDED"
 				}
+				if r.URL.Path == "/v1/resolve" && strings.Contains(ref, "sealed/") {
+					code = "SEALED_REQUIRED" // the role may read it, but its session has no key
+				}
 				if r.URL.Path == "/v1/resolve-approved" && !strings.HasSuffix(ref, approved) {
 					code = "ACL_DENIED"
 				}
@@ -68,6 +71,12 @@ func TestExecUsesApprovalsUnderARole(t *testing.T) {
 		if c.path != "/v1/resolve" || c.auth != "phxs_old" {
 			t.Fatalf("calls = %+v", calls)
 		}
+	}
+	if _, res, err := run("sealed/a", "phoenix://sealed/a"); err != nil || len(res.values) != 1 {
+		t.Fatalf("approved but sealed: %+v %v", res, err)
+	}
+	if _, res, err := run("something/else", "phoenix://sealed/a"); err != nil || res.codes["phoenix://sealed/a"].Code != "SEALED_REQUIRED" {
+		t.Fatalf("not approved: the role's answer must stand: %+v %v", res, err)
 	}
 	// Not approved, or a server that cannot say: the role's answer stands, and
 	// the agent's own token never goes to the ordinary address.

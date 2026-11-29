@@ -200,7 +200,9 @@ func (a *ACL) AuthorizeSerial(name, serial, secretPath string, action Action) er
 	return agent.authorize(secretPath, action)
 }
 
-// SealKeyBySerial is GetAgentSealKey that also requires the serial to match.
+// SealKeyBySerial is the key an admin registered for the identity, when the
+// serial matches. A key that came with an access request is not one: it belongs
+// to the token that asked, and a machine's caller is not that token.
 func (a *ACL) SealKeyBySerial(name, serial string) (string, error) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()

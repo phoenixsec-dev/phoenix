@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### An agent's first request brings its key
+
+On a fresh install an agent could not ask for anything until an admin had made
+it a seal key. Now it needs only its token.
+
+- `phoenix request` and MCP `phoenix_request_use` make the agent's seal key on
+  its machine, keep the private half in `~/.config/phoenix/keys/` (mode 0600) and
+  send the public half. `PHOENIX_KEY_DIR` moves the folder for hosts whose home
+  folder is read-only. With `PHOENIX_SEAL_KEY` set, that key is used as before.
+- The card says **Brings a new key** on its own line. Once, 15 minutes or Always
+  approves and registers it in one tap, and `phoenix exec` uses it by itself.
+- The key belongs to the token that asked. A No, an expiry or a new token leaves
+  none behind. A request never replaces a key (`SEAL_KEY_EXISTS`): that stays
+  `phoenix keypair generate <agent> --force`. A second key while one waits is
+  refused (`SEAL_KEY_CONFLICT`), and Phoenix tries to note that on the waiting card.
+- `phoenix approve` shows the key and confirms it; an older CLI gets
+  `SEAL_KEY_NOT_SHOWN` for such a request. `phoenix whoami` prints the
+  fingerprint of the registered key.
+- Seal keys that protect nothing (low-order points) are refused.
+
+**Upgrading:** nothing to change; it is on wherever access requests are. Agents
+with a key keep it. Update the CLI where agents run. **Going back:** an older
+server opens the files and works, but knows no key that came with a request: it
+refuses those agents' sealed requests until it is updated again or an admin makes
+them a key. Details in
+[docs/access-requests.md](docs/access-requests.md#the-grants-file-and-older-servers).
 ### Machines and identities without a token
 
 A small per-machine service that hands secrets to containers and services
