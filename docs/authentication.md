@@ -59,9 +59,25 @@ approvals given to it.
 
 Each identity's token is its own. Giving an identity a token another one
 already has (`agent create`, `--force`, `set-token`) is refused, and an
-`acl.json` edited by hand to give two identities one token does not load: set
-`"token_hash": ""` on all but one of them, start or `phoenix reload acl`, then
-`phoenix agent set-token` the others.
+`acl.json` edited by hand to give two identities one token does not load.
+
+### One token per identity: fixing a file that shares one
+
+Treat the shared token as known to everyone who had it, and retire it on every
+identity that has it:
+
+1. In `acl.json`, set `"token_hash": ""` on **each** identity the error names.
+2. If that leaves no identity with a token and `admin` on `agents`, give one
+   such manager a fresh token first, as root, where no agent can read it:
+
+   ```bash
+   T="$(openssl rand -hex 32)"; echo "$T"   # the new token: keep it safe
+   printf 'sha256:%s\n' "$(printf %s "$T" | openssl dgst -sha256 -binary | base64)"
+   ```
+
+   Put the second line in that manager's `"token_hash"`.
+3. Start the server, or run `phoenix reload acl`.
+4. Give the others new tokens: `phoenix agent set-token <name>`.
 
 ## Who, authority and kind
 

@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/fsutil"
 )
 
@@ -240,5 +241,29 @@ func TestSharedTokenInFileRefused(t *testing.T) {
 	_, err := New(path)
 	if err == nil || !strings.Contains(err.Error(), "box, svc") || strings.Contains(err.Error(), svc.TokenHash) {
 		t.Errorf("start: %v", err)
+	}
+}
+
+// The documented fix for a shared token (docs/authentication.md, "One token
+// per identity"): blank it on every identity, give a manager a fresh one. The
+// file then loads, the shared token logs in as nobody, the fresh one works.
+func TestSharedTokenRecovery(t *testing.T) {
+	_, path := machineACL(t)
+	fresh := crypto.HashToken("fresh-manager-token")
+	data := `{"agents": {"svc": {"name": "svc", "token_hash": "", "permissions": [{"path": "agents", "actions": ["admin"]}]},
+		"box": {"name": "box", "token_hash": "", "permissions": []},
+		"ops": {"name": "ops", "token_hash": "` + fresh + `", "permissions": [{"path": "agents", "actions": ["admin"]}]}}}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name, _ := b.Authenticate("fake-1"); name != "" {
+		t.Errorf("the shared token logs in as %s", name)
+	}
+	if name, _ := b.Authenticate("fresh-manager-token"); name != "ops" {
+		t.Errorf("the fresh token logs in as %q", name)
 	}
 }

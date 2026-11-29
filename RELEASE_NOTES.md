@@ -9,9 +9,10 @@ when another identity already had it; that token then logged in as whichever
 of the two the server found first. Both are now refused (409), as `agent
 set-token` already was. An `acl.json` that gives two identities one token no
 longer loads: the server refuses to start and `phoenix reload acl` refuses it,
-naming the identities. To fix such a file, set `"token_hash": ""` on all but
-one of them, start the server or run `phoenix reload acl`, then give the others
-new tokens with `phoenix agent set-token`.
+naming the identities. To fix such a file, retire the shared token on every
+one of them (`"token_hash": ""`), giving a manager a fresh token first if none
+would be left; [Authentication](docs/authentication.md#one-token-per-identity-fixing-a-file-that-shares-one)
+has the steps. Then give the others new tokens with `phoenix agent set-token`.
 
 ### Fixed: a misspelled field in `POST /v1/agents` was ignored
 

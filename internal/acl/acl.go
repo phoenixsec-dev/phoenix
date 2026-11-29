@@ -223,7 +223,8 @@ func refuseSharedTokens(config *ACLConfig) error {
 	}
 	sort.Strings(groups)
 	return fmt.Errorf("ACL file gives the same token to more than one identity, so that token would log in as any of them. "+
-		"Edit the file: set \"token_hash\" to \"\" on all but one of them, start the server or run phoenix reload acl, then give the others new tokens with phoenix agent set-token: %s",
+		"Treat that token as known: set \"token_hash\" to \"\" on every one of them (if that leaves no manager, give one a fresh token first; "+
+		"docs/authentication.md, \"One token per identity\"), start the server or run phoenix reload acl, then give them new tokens with phoenix agent set-token: %s",
 		strings.Join(groups, "; "))
 }
 
