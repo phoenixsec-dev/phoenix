@@ -494,7 +494,7 @@ func (s *Server) authenticateInfo(r *http.Request) (*authInfo, error) {
 		}
 		identifyCaller(r, info, labels)
 		if rc, ok := r.Context().Value(callerKey{}).(*requestCaller); ok {
-			rc.session = true
+			rc.session, rc.sessionID = true, sess.ID
 		}
 		return info, nil
 	}
@@ -889,6 +889,9 @@ func (s *Server) writeLoginEnded(w http.ResponseWriter, r *http.Request, info *a
 	if reason == CodeLocalServiceOff {
 		s.refuseLocalServiceOff(w, r)
 		return true
+	}
+	if reason == CodeSessionsOff {
+		markRefused(r)
 	}
 	if reason == reasonTokenReplaced {
 		handleAuthError(w, acl.ErrUnauthorized)

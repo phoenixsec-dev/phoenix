@@ -2,8 +2,10 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -401,4 +403,52 @@ func TestLastCheckCoversErrors(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), CodeSessionsOff) {
 		t.Errorf("%d %s", rec.Code, rec.Body.String())
 	}
+}
+
+// The refusal looks the same whatever the swallowed answer was, and a refusal
+// already written goes out once, with the session's own id in the audit line.
+func TestRefusalIsAlwaysTheSame(t *testing.T) {
+	e := newGrantEnv(t)
+	sw := e.switches(t)
+	e.addSessions(t)
+	tok := e.mintSession(t, "")
+	answer := func(status int, hdr map[string]string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := withRequestCaller(httptest.NewRequest("GET", "/v1/secrets/dev/db", nil))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		cw := e.srv.lastCheck(rec, req)
+		if _, err := e.srv.authenticateInfo(req); err != nil {
+			t.Fatal(err)
+		}
+		sw.Set(settings.Sessions, false)
+		for k, v := range hdr {
+			cw.Header().Set(k, v)
+		}
+		cw.WriteHeader(status)
+		sw.Set(settings.Sessions, true)
+		return rec
+	}
+	a, b := answer(200, map[string]string{"Cache-Control": "no-store", "Allow": "GET"}), answer(404, nil)
+	if a.Code != b.Code || a.Body.String() != b.Body.String() || fmt.Sprint(a.Header()) != fmt.Sprint(b.Header()) {
+		t.Errorf("%d %v\n%d %v", a.Code, a.Header(), b.Code, b.Header())
+	}
+
+	// Switched off during the read: one denial line, with the session id.
+	e.srv.backend = switchingBackend{e.srv.backend, func() { sw.Set(settings.Sessions, false) }}
+	before := strings.Count(readAudit(t, e), `"reason":"SESSIONS_OFF"`)
+	e.do("GET", "/v1/secrets/dev/db", tok, "")
+	log := readAudit(t, e)
+	if n := strings.Count(log, `"reason":"SESSIONS_OFF"`) - before; n != 1 || !strings.Contains(log, `"session_id":"`) {
+		t.Errorf("%d denial lines", n)
+	}
+}
+
+// readAudit is the server's audit log so far.
+func readAudit(t *testing.T, e *grantEnv) string {
+	t.Helper()
+	b, err := os.ReadFile(e.srv.auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

@@ -1,7 +1,10 @@
 package settings
 
 import (
+	"bytes"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"regexp"
@@ -96,12 +99,46 @@ func refused(data []byte, file string, before *config.Config) string {
 			return f.name
 		}
 	}
-	if !certNew && !keyNew {
+	switch {
+	case !certNew && !keyNew:
 		if _, _, err := ca.LoadServerPair(hl.Cert, hl.Key); err != nil {
 			return "https_listener.cert and https_listener.key"
 		}
+	case !certNew && !holds(hl.Cert, "CERTIFICATE"):
+		return "https_listener.cert"
+	case !keyNew && !holds(hl.Key, "PRIVATE KEY"):
+		return "https_listener.key"
 	}
 	return ""
+}
+
+// holds reports whether the file at path has a PEM block of this kind that
+// parses: a certificate, or a private key. For when its partner is not known yet.
+func holds(path, kind string) bool {
+	data, err := os.ReadFile(path)
+	for err == nil {
+		var b *pem.Block
+		if b, data = pem.Decode(data); b == nil {
+			return false
+		}
+		switch {
+		case kind == "CERTIFICATE" && b.Type == kind:
+			if _, err := x509.ParseCertificate(b.Bytes); err == nil {
+				return true
+			}
+		case kind == "PRIVATE KEY" && strings.HasSuffix(b.Type, kind):
+			if _, err := x509.ParsePKCS8PrivateKey(b.Bytes); err == nil {
+				return true
+			}
+			if _, err := x509.ParseECPrivateKey(b.Bytes); err == nil {
+				return true
+			}
+			if _, err := x509.ParsePKCS1PrivateKey(b.Bytes); err == nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // topLevel counts the file's top-level keys that the decoder reads as name.
@@ -141,7 +178,6 @@ func applyEdit(raw []byte, f Feature) (out []byte, ok bool) {
 	if name == nil {
 		return nil, false
 	}
-	var at regexp.Regexp
 	line := f.Line
 	switch {
 	case strings.Contains(f.How, "replacing what is there"):
@@ -174,28 +210,71 @@ func applyEdit(raw []byte, f Feature) (out []byte, ok bool) {
 		return b, err == nil
 	case strings.Contains(f.How, "Put this in the file"):
 		return []byte(line), true
-	case strings.Contains(f.How, ": null to"):
-		at = *regexp.MustCompile(`(?i)"` + block + `"\s*:\s*null`)
-	case strings.Contains(f.How, "change \""):
-		start := regexp.MustCompile(`(?i)"` + block + `"\s*:\s*\{`).FindStringIndex(content)
-		if start == nil {
-			return nil, false
-		}
-		loc := regexp.MustCompile(`(?i)"` + name[1] + `"\s*:\s*(\[[^\]]*\]|"[^"]*"|[^,}\s]+)`).FindStringIndex(content[start[1]:])
-		if loc == nil {
-			return nil, false
-		}
-		return []byte(content[:start[1]+loc[0]] + line + content[start[1]+loc[1]:]), true
-	case strings.Contains(f.How, "right after \""), strings.Contains(f.How, "which is empty"):
-		at, line = *regexp.MustCompile(`(?i)"` + block + `"\s*:\s*\{`), `"`+block+`": {`+line
 	case strings.Contains(f.How, "after the first {"):
-		at, line = *regexp.MustCompile(`\{`), "{"+line
-	default:
+		at := strings.Index(content, "{")
+		if at < 0 {
+			return nil, false
+		}
+		return []byte(content[:at] + "{" + line + content[at+1:]), true
+	}
+	// The other edits are in the top-level block, never in something nested
+	// that happens to have the same name.
+	key, val, ok := member(raw, 0, block)
+	if !ok {
 		return nil, false
 	}
-	loc := at.FindStringIndex(content)
-	if loc == nil {
-		return nil, false
+	switch {
+	case strings.Contains(f.How, ": null to"):
+		if strings.TrimSpace(content[val.start:val.end]) != "null" {
+			return nil, false
+		}
+		return []byte(content[:key] + line + content[val.end:]), true
+	case strings.Contains(f.How, "change \""):
+		fkey, fval, ok := member(raw[:val.end], val.start, name[1])
+		if !ok {
+			return nil, false
+		}
+		return []byte(content[:fkey] + line + content[fval.end:]), true
+	case strings.Contains(f.How, "right after \""), strings.Contains(f.How, "which is empty"):
+		if content[val.start] != '{' {
+			return nil, false
+		}
+		return []byte(content[:val.start+1] + line + content[val.start+1:]), true
 	}
-	return []byte(content[:loc[0]] + line + content[loc[1]:]), true
+	return nil, false
+}
+
+// span is where a value is in the file.
+type span struct{ start, end int }
+
+// member finds, in the object that starts at from, the direct member the
+// decoder reads as name (any case): where its key starts, and its value. ok is
+// false when there is none, or the object can't be read.
+func member(raw []byte, from int, name string) (key int, val span, ok bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw[from:]))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return 0, span{}, false
+	}
+	found := false
+	for dec.More() {
+		before := from + int(dec.InputOffset())
+		tok, err := dec.Token()
+		if err != nil {
+			return 0, span{}, false
+		}
+		var v json.RawMessage
+		if dec.Decode(&v) != nil {
+			return 0, span{}, false
+		}
+		end := from + int(dec.InputOffset())
+		if k, _ := tok.(string); strings.EqualFold(k, name) {
+			if found {
+				return 0, span{}, false // twice: can't tell which counts
+			}
+			found = true
+			key = before + strings.IndexByte(string(raw[before:end]), '"')
+			val = span{end - len(v), end}
+		}
+	}
+	return key, val, found
 }

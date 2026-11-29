@@ -59,7 +59,7 @@ func TestSaveLeavesAPipeAlone(t *testing.T) {
 
 // A block written twice counts however it is spelled, and only at the top.
 func TestBlockWrittenTwice(t *testing.T) {
-	if n := topLevel([]byte(`{"session": {"enabled": false}, "session": {"enabled": false}}`), "session"); n != 2 {
+	if n := topLevel([]byte(`{"session": {"enabled": false}, "sess\u0069on": {"enabled": false}}`), "session"); n != 2 {
 		t.Errorf("escaped: %d", n)
 	}
 	if n := topLevel([]byte(`{"session": {"enabled": false, "roles": {"session": {}}}}`), "session"); n != 1 {
@@ -73,5 +73,42 @@ func TestHTTPSFilesOneByOne(t *testing.T) {
 	cfg := `{"https_listener": {"enabled": false, "listen": "127.0.0.1:1", "cert": "/nonexistent/c"}}`
 	if f := feature(t, Features(loadConfig(t, cfg), noSwitches(t), ""), "HTTPS"); f.Line != "" || !strings.Contains(f.How, "https_listener.cert") {
 		t.Errorf("%q %q", f.How, f.Line)
+	}
+}
+
+// A nested object with a block's name (a role called https_listener) is never
+// what an edit changes.
+func TestEditFindsTheTopLevelBlock(t *testing.T) {
+	raw := []byte(`{"session": {"enabled": false, "roles": {"https_listener": {"enabled": false}}}, "https_listener": {"enabled": false, "listen": "127.0.0.1:1"}}`)
+	for _, f := range []Feature{
+		{Key: "https_listener.enabled", How: `Inside "https_listener", change "enabled" to:`, Line: `"enabled": true`},
+		{Key: "https_listener.enabled", How: `Put this right after "https_listener": {`, Line: `"cert": "/c",`},
+	} {
+		out, ok := applyEdit(raw, f)
+		var got struct {
+			Session struct {
+				Roles map[string]map[string]any `json:"roles"`
+			} `json:"session"`
+			HTTPS map[string]any `json:"https_listener"`
+		}
+		if !ok || json.Unmarshal(out, &got) != nil || len(got.Session.Roles["https_listener"]) != 1 || len(got.HTTPS) < 2 {
+			t.Errorf("%s: %s", f.How, out)
+		}
+	}
+	if out, _ := applyEdit(raw, Feature{Key: "https_listener.enabled", How: `Inside "https_listener", change "enabled" to:`, Line: `"enabled": true`}); !strings.Contains(string(out), `"https_listener": {"enabled": true`) {
+		t.Errorf("%s", out)
+	}
+}
+
+// A file that is there but holds no certificate (or key) is named, also when
+// its partner is still a placeholder.
+func TestHTTPSFileThatIsNoCertificate(t *testing.T) {
+	junk := filepath.Join(t.TempDir(), "junk.pem")
+	os.WriteFile(junk, []byte("not a certificate\n"), 0600)
+	for _, field := range []string{"cert", "key"} {
+		cfg := `{"https_listener": {"enabled": false, "listen": "127.0.0.1:1", "` + field + `": "` + junk + `"}}`
+		if f := feature(t, Features(loadConfig(t, cfg), noSwitches(t), ""), "HTTPS"); f.Line != "" || !strings.Contains(f.How, "https_listener."+field) {
+			t.Errorf("%s: %q", field, f.How)
+		}
 	}
 }

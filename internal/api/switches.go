@@ -42,7 +42,8 @@ func (c *checkedWriter) WriteHeader(code int) {
 	if !c.decided {
 		c.decided = true
 		// Errors too: "no such session" and "not yours" say different things.
-		if reason := c.s.switchedOff(c.r); reason != "" {
+		// A refusal for the switch, written already, goes out once as it is.
+		if reason := c.s.switchedOff(c.r); reason != "" && !alreadyRefused(c.r) {
 			c.swallow = true
 			c.s.refuseSwitchedOff(c.ResponseWriter, c.r, reason)
 			return
@@ -76,28 +77,43 @@ func (s *Server) switchedOff(r *http.Request) string {
 	return ""
 }
 
-// refuseSwitchedOff answers in place of a read that would have gone out.
+// markRefused notes that the answer is a switch refusal already.
+func markRefused(r *http.Request) {
+	if rc, ok := r.Context().Value(callerKey{}).(*requestCaller); ok {
+		rc.refused = true
+	}
+}
+
+func alreadyRefused(r *http.Request) bool {
+	rc, ok := r.Context().Value(callerKey{}).(*requestCaller)
+	return ok && rc.refused
+}
+
+// refuseSwitchedOff answers in place of a read that would have gone out. Not
+// one header of that answer stays: which ones it had would tell something.
 func (s *Server) refuseSwitchedOff(w http.ResponseWriter, r *http.Request, code string) {
-	for _, h := range []string{"Content-Type", "Content-Length", "Content-Encoding"} {
+	for h := range w.Header() {
 		w.Header().Del(h)
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	if code == CodeLocalServiceOff {
 		s.refuseLocalServiceOff(w, r)
 		return
 	}
-	agent := ""
+	agent, sessionID := "", ""
 	if rc, ok := r.Context().Value(callerKey{}).(*requestCaller); ok {
-		agent = rc.agent
+		agent, sessionID = rc.agent, rc.sessionID
 	}
 	// After the handler's own line: the answer it describes did not go out.
 	s.logAudit(s.writeAudit(r, audit.Entry{Agent: agent, Action: "request", Path: r.Method + " " + r.URL.Path,
-		Status: "denied", IP: clientIP(r), Reason: code}))
+		Status: "denied", IP: clientIP(r), Reason: code, SessionID: sessionID}))
 	handleAuthError(w, &sessionAuthError{code: code, err: errSessionsOff})
 }
 
 // refuseLocalServiceOff is the gate's own refusal, so the local service on the
 // machine treats it as the gate's.
 func (s *Server) refuseLocalServiceOff(w http.ResponseWriter, r *http.Request) {
+	markRefused(r)
 	md, host := map[string]string{}, ""
 	if rc, ok := r.Context().Value(callerKey{}).(*requestCaller); ok {
 		for k, v := range rc.machine {

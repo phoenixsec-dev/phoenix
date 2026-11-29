@@ -727,7 +727,8 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 			reject(CodeNotRequestable, "SSH logins are switched off on this server", http.StatusForbidden)
 			return
 		}
-		if !s.sshRequestAllowed(paths) {
+		// Whether SSH is on is createRequest's call, under the lock.
+		if !s.sshHostKnown(paths) {
 			reject(CodeNotRequestable, "ask for one configured SSH host per request, with no other paths", http.StatusForbidden)
 			return
 		}

@@ -240,6 +240,9 @@ func (s *Server) writeDataDenial(w http.ResponseWriter, r *http.Request, info *a
 			s.denialNextStep(info, CodeActionDenied, path, action), http.StatusForbidden)
 	case "SESSION_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED", CodeSessionsOff, CodeLocalServiceOff:
 		// The session stopped being valid while this request ran.
+		if reason == CodeSessionsOff || reason == CodeLocalServiceOff {
+			markRefused(r)
+		}
 		s.auditDenied(r, info, action, path, ip, reason)
 		handleAuthError(w, &sessionAuthError{code: reason, err: errors.New(endedText(reason))})
 	case reasonTokenReplaced:

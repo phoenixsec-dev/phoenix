@@ -49,6 +49,16 @@ func (s *Server) sshOn() bool {
 	return s.sshCA != nil && !s.switches.Off(settings.SSHLogins)
 }
 
+// sshHostKnown is sshRequestAllowed without the switch: one configured machine.
+func (s *Server) sshHostKnown(paths []string) bool {
+	if s.sshCA == nil || len(paths) != 1 {
+		return false
+	}
+	name, ok := strings.CutPrefix(paths[0], sshPathPrefix)
+	_, known := s.sshHosts[name]
+	return ok && known
+}
+
 // sshRequestAllowed checks a login request: one configured machine per request,
 // so one approval can never carry a second machine or a secret along with it.
 func (s *Server) sshRequestAllowed(paths []string) bool {
