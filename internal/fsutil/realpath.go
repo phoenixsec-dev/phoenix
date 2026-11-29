@@ -40,3 +40,22 @@ func RealPath(path string) string {
 	}
 	return p // its directory is missing, so writing there fails
 }
+
+// realParent returns the folder path's last element is in, found as the
+// kernel finds it (each symlink followed before a ".." after it), and path
+// inside that folder. Writers put their temp file there and rename into
+// file, so temp, rename and directory sync all use one folder. Cleaning
+// path first would not do: "link/../x" is not always "x". If the folder
+// can't be resolved, path comes back unchanged with its raw folder, so the
+// kernel reports why.
+func realParent(path string) (dir, file string) {
+	d, base := filepath.Split(path)
+	if d == "" {
+		d = "."
+	}
+	real, err := filepath.EvalSymlinks(d)
+	if err != nil {
+		return d, path
+	}
+	return real, filepath.Join(real, base)
+}

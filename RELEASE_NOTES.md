@@ -60,6 +60,15 @@ which missed a key written with JSON escapes and then checked port 9090
 instead. The installer needs a release that has the flag (v0.27.0 or later)
 and says so if `PHOENIX_VERSION` names an older one.
 
+### Fixed: a configured path like `link/../store.json` saved through the wrong folder
+
+When a file's configured path went through a symlinked folder and then `..`,
+Phoenix made its temporary file in the folder the path looks like, while the
+rename and the lock went to the folder the system actually reaches. On another
+disk the save failed; otherwise the directory sync and the temp file were in
+the wrong folder. The real folder is now worked out once and used for all
+three.
+
 ### New: the recommended install on the same machine as your agents
 
 Agents run as your login, so whatever your login owns, they can read. On the
