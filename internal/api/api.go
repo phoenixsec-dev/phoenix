@@ -1394,10 +1394,11 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Unknown fields are refused, not ignored: a misspelled "permissions"
+	// would otherwise make an identity with no rules and look as if it worked.
 	var req createAgentRequest
-	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		jsonError(w, "invalid request body", http.StatusBadRequest)
+	if err := decodeStrict(http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes), &req); err != nil {
+		jsonError(w, "invalid request body: "+err.Error()+" (send name, token or no_token, permissions, and any of who, authority, kind, formerly)", http.StatusBadRequest)
 		return
 	}
 

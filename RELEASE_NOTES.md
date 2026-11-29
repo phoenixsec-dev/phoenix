@@ -11,6 +11,13 @@ set-token` already was. An `acl.json` that gives two identities one token no
 longer loads: the server refuses to start and `phoenix reload acl` refuses it,
 naming the identities. Give each its own token with `phoenix agent set-token`.
 
+### Fixed: a misspelled field in `POST /v1/agents` was ignored
+
+A body with `"permisions"` (or any field Phoenix does not know) made the
+identity with no rules and answered as if it worked. It is now refused with
+400, naming the field, as the newer routes already do. The `phoenix` CLI sends
+only known fields, so it is not affected.
+
 ### New: the recommended install on the same machine as your agents
 
 Agents run as your login, so whatever your login owns, they can read. On the

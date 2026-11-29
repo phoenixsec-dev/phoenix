@@ -614,3 +614,25 @@ func TestCreateAgentSharedTokenRefused(t *testing.T) {
 		t.Error("the refused identity was made")
 	}
 }
+
+// P-03: POST /v1/agents refuses a field it does not know, so a misspelled
+// "permissions" never makes an identity with no rules.
+func TestCreateAgentUnknownFieldRefused(t *testing.T) {
+	srv, adminToken := setupTestServer(t)
+	for _, body := range []string{
+		`{"name":"new","token":"new-token","permisions":[{"path":"a/*","actions":["list"]}]}`,
+		`{"name":"new","token":"new-token","permissions":[{"path":"a/*","action":["list"]}]}`,
+		`{"name":"new","token":"new-token","permissions":[]} {}`,
+	} {
+		req := httptest.NewRequest("POST", "/v1/agents", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request body") {
+			t.Errorf("%s: %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	if _, err := srv.acl.GetAgent("new"); err == nil {
+		t.Error("an identity was made from a refused body")
+	}
+}

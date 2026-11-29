@@ -78,6 +78,10 @@ Query params:
 - `name` (required)
 - `token` (required)
 - `permissions` (array of `{path, actions[]}`; validated server-side)
+- `no_token` instead of `token`, and any of `who`, `authority`, `kind`, `formerly`
+
+Any other field, here or in a rule, is refused with 400, so a misspelled
+`permissions` never makes an identity with no rules.
 
 With `?force=true`, the permissions part changes only as a live change would
 (see [Permission changes](permission-changes.md)): 403 where it would need a
