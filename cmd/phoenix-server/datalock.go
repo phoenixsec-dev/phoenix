@@ -173,9 +173,24 @@ func sweepTemps(p string, follow bool, inUse func(os.FileInfo) bool, logf func(s
 // any of the temp names, so the caller removes nothing.
 func namedFiles(cfg *config.Config) (files []os.FileInfo, unsure string) {
 	h := cfg.HTTPSListener
-	for _, p := range []string{cfg.File(), cfg.Store.Path, cfg.Store.MasterKey, cfg.ACL.Path, cfg.Audit.Path,
+	paths := []string{cfg.File(), cfg.Store.Path, cfg.Store.MasterKey, cfg.ACL.Path, cfg.Audit.Path,
 		cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.SettingsStorePath(), cfg.SessionStorePath(), cfg.ChangesStorePath(),
-		cfg.SSHCAKeyPath(), cfg.Policy.Path, h.Cert, h.Key, h.CACert, h.CAKey} {
+		cfg.SSHCAKeyPath(), cfg.Policy.Path, h.Cert, h.Key, h.CACert, h.CAKey,
+		// Also as written: where a folder can't be resolved those helpers
+		// clean the path, and the cleaned one may hide the folder's error.
+		cfg.Machines.Path, cfg.Dashboard.SettingsPath}
+	if cfg.AccessRequests != nil {
+		paths = append(paths, cfg.AccessRequests.StorePath)
+	}
+	if cfg.SSHCA != nil {
+		paths = append(paths, cfg.SSHCA.KeyPath)
+	}
+	aclDir, _ := filepath.Split(cfg.ACL.Path) // not cleaned, as the kernel reads it
+	for _, p := range []string{cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.SettingsStorePath(),
+		cfg.SessionStorePath(), cfg.ChangesStorePath(), cfg.SSHCAKeyPath()} {
+		paths = append(paths, aclDir+filepath.Base(p))
+	}
+	for _, p := range paths {
 		if p == "" {
 			continue
 		}
