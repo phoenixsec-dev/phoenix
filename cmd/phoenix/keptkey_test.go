@@ -333,7 +333,10 @@ func TestKeptKeyMustBeOurs(t *testing.T) {
 // the key back and says what to do.
 func TestKeyIsDurableBeforeItIsSent(t *testing.T) {
 	s := useKeyServer(t)
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir()) // the real path is what is synced
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(root, "a", "b")
 	t.Setenv("PHOENIX_KEY_DIR", dir)
 	defer func() { syncDir = fsutil.SyncDir }()
@@ -461,6 +464,60 @@ func TestKeyBehindALinkIsDurableToo(t *testing.T) {
 	t.Setenv("PHOENIX_KEY_DIR", "more")
 	if s.ask(t) != "" {
 		t.Error("a relative path below a link sent the key")
+	}
+}
+
+// A link at a registered key's name is refused too, on every path that reads it.
+func TestRegisteredKeyFileIsNoLink(t *testing.T) {
+	s := useKeyServer(t)
+	pub := s.ask(t)
+	s.registered = &pub
+	path, _ := keptKeyPath(s.agent)
+	moved := filepath.Join(filepath.Dir(path), "moved")
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, path); err != nil {
+		t.Fatal(err)
+	}
+	if k, err := loadSealKeyForRequest(); k != nil || err == nil || !strings.Contains(err.Error(), "link") {
+		t.Fatalf("read through a link: %v", err)
+	}
+	out, _ := mcpDispatchTool("phoenix_request_use", json.RawMessage(`{"paths":["infra/a"],"reason":"x"}`), nil)
+	if !strings.Contains(out, "is a link") {
+		t.Fatal("a registered request took a link")
+	}
+}
+
+// "../keys" below a working folder reached through a link is beside the real
+// folder, where the system makes it, and the key is kept and found there.
+func TestRelativeKeyFolderUpFromALink(t *testing.T) {
+	s := useKeyServer(t)
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	work := filepath.Join(base, "store", "work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(work, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(base, "kept"), 0o700); err != nil { // the twin a lexical ".." would pick
+		t.Fatal(err)
+	}
+	t.Chdir(alias)
+	t.Setenv("PWD", alias)
+	t.Setenv("PHOENIX_KEY_DIR", "../kept")
+	pub := s.ask(t)
+	if pub == "" {
+		t.Fatal("no key")
+	}
+	if files, _ := os.ReadDir(filepath.Join(base, "kept")); len(files) != 0 {
+		t.Fatal("kept the key beside the link")
+	}
+	s.registered = &pub
+	if k, err := loadSealKeyForRequest(); err != nil || k == nil || publicOf(k) != pub {
+		t.Fatalf("not found again: %v", err)
 	}
 }
 

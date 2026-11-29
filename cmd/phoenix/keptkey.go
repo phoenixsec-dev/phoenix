@@ -76,6 +76,9 @@ func loadKeptKey(path, agent string) (*[32]byte, error) {
 		}
 		return nil, err
 	}
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%s is a link; a kept key must be a file of its own", path)
+	}
 	data, err := crypto.ReadSealKeyFile(path, func(fi os.FileInfo) error {
 		if !trustedOwner(fi) {
 			return fmt.Errorf("%s belongs to another account", path)
@@ -123,17 +126,11 @@ func ensureKeptKey(path, agent string) (*[32]byte, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	dir, err := filepath.Abs(filepath.Dir(path))
-	if err == nil {
-		dir, err = filepath.EvalSymlinks(dir)
-	}
+	dir, err := realDir(filepath.Dir(path))
 	if err != nil {
 		return nil, err
 	}
 	path = filepath.Join(dir, filepath.Base(path))
-	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%s is a link; a kept key must be a file of its own", path)
-	}
 	priv, err := loadKeptKey(path, agent)
 	if errors.Is(err, crypto.ErrSealKeyFileNotFound) {
 		priv, err = makeKeptKey(path, agent)
@@ -147,6 +144,23 @@ func ensureKeptKey(path, agent string) (*[32]byte, error) {
 		return nil, fmt.Errorf("making sure the key is saved: %w. Set PHOENIX_KEY_DIR to a folder whose parent folders this account can read", err)
 	}
 	return priv, nil
+}
+
+// realDir is dir with every link resolved. A relative dir is taken from the real
+// working folder, as the system does: "../keys" below a folder reached through a
+// link is beside the folder the link points at.
+func realDir(dir string) (string, error) {
+	if !filepath.IsAbs(dir) {
+		wd, err := os.Getwd()
+		if err == nil {
+			wd, err = filepath.EvalSymlinks(wd)
+		}
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(wd, dir)
+	}
+	return filepath.EvalSymlinks(dir)
 }
 
 // makeKeptKey writes a new key for agent to path, or returns the one that got
