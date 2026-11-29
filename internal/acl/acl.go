@@ -209,12 +209,14 @@ func (a *ACL) saveLocked() error {
 		return errors.New("no file path set for ACL")
 	}
 
+	// Whatever is in memory now is to be saved, also if this try is refused:
+	// RetrySaves tries again (a removal must not be lost to a passing error).
+	a.dirty = true
 	// Never over a hand edit Phoenix has not loaded (phoenix reload acl).
 	if err := a.editedLocked(); err != nil { // strict: a file it can't read is not overwritten either
 		return err
 	}
 	a.fillSerialsLocked()
-	a.dirty = true
 	data, err := json.MarshalIndent(a.config, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling ACL: %w", err)

@@ -314,3 +314,50 @@ func TestTokenChangedBothWays(t *testing.T) {
 		t.Errorf("unchanged: %v", got)
 	}
 }
+
+// A removal refused only because the file could not be read is saved by the
+// retry once it can be: the token stays gone after a restart.
+func TestRemovalSurvivesPassingReadError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads anything")
+	}
+	a, path := newFileACL(t)
+	os.Chmod(path, 0)
+	a.RemoveToken("worker")
+	os.Chmod(path, 0600)
+	a.retrySave()
+	again, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := again.Authenticate("worker-token"); err == nil {
+		t.Error("the removed token came back")
+	}
+}
+
+// InstallReload loads exactly the file that was checked, also when it was
+// edited once more since: that edit waits for the next reload.
+func TestInstallReloadIsTheCheckedFile(t *testing.T) {
+	a, path := newFileACL(t)
+	cfg := a.Snapshot()
+	w := cfg.Agents["worker"]
+	w.Permissions = perms("a/*", ActionList)
+	cfg.Agents["worker"] = w
+	os.WriteFile(path, mustMarshal(t, cfg), 0600)
+	preview, sum, err := a.ReadFileForReload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Permissions = perms("b/*", ActionList)
+	cfg.Agents["worker"] = w
+	os.WriteFile(path, mustMarshal(t, cfg), 0600)
+	if _, _, err := a.InstallReload(preview, sum); err != nil {
+		t.Fatal(err)
+	}
+	if a.Authorize("worker", "a/x", ActionList) != nil || a.Authorize("worker", "b/x", ActionList) == nil {
+		t.Error("not the checked file")
+	}
+	if _, _, err := a.ReadFileForReload(); err != nil {
+		t.Errorf("the newer edit can't be loaded next: %v", err)
+	}
+}

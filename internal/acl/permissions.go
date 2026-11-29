@@ -444,6 +444,24 @@ func (a *ACL) Reload(sum string) (old, loaded *ACLConfig, err error) {
 	if got != sum {
 		return nil, nil, ErrFileMoved
 	}
+	return a.installLocked(cfg, got)
+}
+
+// InstallReload puts in force cfg, the file with checksum sum as
+// ReadFileForReload read and checked it, without reading the file again: so a
+// caller that acted on that check (revoked grants for it) loads exactly that.
+// A newer edit on disk then simply waits for the next reload.
+func (a *ACL) InstallReload(cfg *ACLConfig, sum string) (old, loaded *ACLConfig, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if sum == a.diskSum {
+		return nil, nil, ErrNothingToLoad
+	}
+	return a.installLocked(deepCopy(cfg), sum)
+}
+
+func (a *ACL) installLocked(cfg *ACLConfig, sum string) (old, loaded *ACLConfig, err error) {
+	got := sum
 	old = deepCopy(a.config)
 	a.config, a.diskSum = cfg, got
 	a.dirty, a.unsaved, a.unsavedSerials, a.unsavedTokens = false, nil, false, nil // the file is what is in force now

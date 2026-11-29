@@ -81,7 +81,7 @@ func (s *Server) RemoveAlwaysAs(agent, path, requestID, by, ip string) error {
 		return &ApprovalError{CodeNotFound, "that access was already removed", http.StatusNotFound}
 	case errors.Is(err, acl.ErrEditedOnDisk):
 		s.logAudit(s.audit.LogDeniedWithMetadata(by, "always.remove", path, ip, "edited_on_disk", md))
-		return &ApprovalError{CodeACLEdited, "refused, and the access is still on: acl.json was edited by hand; load it with phoenix reload acl, then remove it again", http.StatusConflict}
+		return &ApprovalError{CodeACLEdited, "not saved: acl.json was edited by hand. Load it with phoenix reload acl (the file then decides), and remove it again if it is still there", http.StatusConflict}
 	case err != nil:
 		s.logAudit(s.audit.LogDeniedWithMetadata(by, "always.remove", path, ip, "store_write_failed", md))
 		return &grant.Error{Code: grant.CodeRevokeNotDurable,

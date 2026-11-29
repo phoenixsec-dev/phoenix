@@ -836,14 +836,16 @@ func (s *Server) reloadACL(sum, actor, ip string) (old, loaded *acl.ACLConfig, e
 	if got != sum {
 		return nil, nil, acl.ErrFileMoved
 	}
+	// The checked file itself goes in, not one read again: once grants are
+	// revoked for it, the swap can't fail on a file edited once more.
 	swap := func() error {
 		var rerr error
-		old, loaded, rerr = s.acl.Reload(sum)
+		old, loaded, rerr = s.acl.InstallReload(preview, sum)
 		return rerr
 	}
 	agents := acl.TokenChanged(s.acl.Snapshot(), preview)
 	if s.grants == nil || len(agents) == 0 {
-		return old, loaded, swap()
+		return s.acl.InstallReload(preview, sum)
 	}
 	if err := s.grants.EndTokensGrants(agents, actor, ip, grant.Labels{}, swap); err != nil {
 		return nil, nil, err
