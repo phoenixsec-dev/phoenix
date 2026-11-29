@@ -1,6 +1,7 @@
 package acl
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -8,8 +9,10 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/fsutil"
@@ -863,4 +866,46 @@ func TestFailedRemovalIsRetried(t *testing.T) {
 	if len(a.ListAlways()) != 0 {
 		t.Error("the saved removal is still listed as unsaved")
 	}
+}
+
+// R2-01: when the file holds a refused change (the rename happened, the
+// directory sync failed) and taking it back cannot be saved either, it is
+// retried at once and then every refusedRetry, not at the next interval.
+func TestRefusedChangeOnDiskRetriedSoon(t *testing.T) {
+	defer func(d time.Duration) { refusedRetry = d }(refusedRetry) // runs after the worker ended
+	refusedRetry = 5 * time.Millisecond
+	path := filepath.Join(t.TempDir(), "acl.json")
+	a, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := a.writeFile
+	var calls atomic.Int32
+	a.writeFile = func(p string, d []byte, m os.FileMode) error {
+		switch n := calls.Add(1); {
+		case n == 1: // the change: renamed in, the sync failed
+			return errors.Join(write(p, d, m), fsutil.ErrDirSyncFailed)
+		case n <= 4: // taking it back, then the worker's first two tries
+			return syscall.ENOSPC
+		}
+		return write(p, d, m)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.RetrySaves(ctx, time.Hour); close(done) }()
+	defer func() { cancel(); <-done }()
+	if a.AddAgent("late", "fake-late", nil) == nil {
+		t.Fatal("no error")
+	}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if again, err := New(path); err == nil {
+			if _, err := again.GetAgent("late"); err != nil {
+				if calls.Load() < 5 {
+					t.Errorf("saved after %d writes", calls.Load())
+				}
+				return
+			}
+		}
+	}
+	t.Errorf("the file still holds the refused identity after %d writes", calls.Load())
 }

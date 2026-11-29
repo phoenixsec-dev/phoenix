@@ -2,6 +2,83 @@
 
 ## Unreleased
 
+### Fixed: one token could log in as two identities
+
+`agent create` and `agent create --force` gave a token to an identity even
+when another identity already had it; that token then logged in as whichever
+of the two the server found first. Both are now refused (409), as `agent
+set-token` already was. An `acl.json` that gives two identities one token no
+longer loads: the server refuses to start and `phoenix reload acl` refuses it,
+naming the identities. To fix such a file, retire the shared token on every
+one of them (`"token_hash": ""`), giving a manager a fresh token first if none
+would be left; [Authentication](docs/authentication.md#one-token-per-identity-fixing-a-file-that-shares-one)
+has the steps. Then give the others new tokens with `phoenix agent set-token`.
+
+### Fixed: a misspelled field in `POST /v1/agents` was ignored
+
+A body with `"permisions"` (or any field Phoenix does not know) made the
+identity with no rules and answered as if it worked. It is now refused with
+400 with the fields it takes (without repeating what was sent), as the newer routes do. The `phoenix` CLI sends
+only known fields, so it is not affected.
+
+### Fixed: an approval could land just after the token that asked was replaced
+
+Approving an access request checks that the agent still has the token that
+asked. If `agent set-token` or `agent create --force` replaced that token in
+the moment between that check and the approval being saved, the approval still
+went in. The grant matched no token, so nobody could use it, but it should not
+exist: the check is now made again as the approval is saved, and such an
+approval answers that the agent has to ask again.
+
+### Fixed: a refused access-list change could wait 30 s on disk
+
+When saving `acl.json` half-failed (the new file was in place but the disk did
+not confirm it) Phoenix refused the change and wrote the old list back. If that
+write failed too, the refused change stayed in the file until the next retry,
+30 seconds later, and a restart in that time loaded it. Phoenix now tries again
+at once and then every second until the old list is back.
+
+### Fixed: MCP cut long rule paths
+
+`phoenix_permissions` and `phoenix_policy_rule` (list) cut a rule's path after
+512 characters, so two long rules that differed only at the end looked the
+same. Paths are now shown whole, and one with invisible characters is shown
+quoted, as `phoenix_list` already does.
+
+### Changed: `phoenix set` no longer shows any of the value
+
+When you type or paste a value at the prompt, `phoenix set` used to answer
+`Received 32 chars: sk-l…WXYZ`, the first and last 4 characters. When an agent
+runs it, those 8 characters landed in its transcript. It now answers
+`Received 32 chars, sha256 9f86d081…`: the length and the first 8 hex digits of
+the value's SHA-256, which you can compare with `sha256sum` of a known copy.
+Values under 20 characters still show only their length. Scripts that read
+this line need updating.
+
+### Smaller things
+
+- `GET /v1/changes` and the dashboard filter change requests before copying
+  them, and stop at the number asked for.
+- `cmd/phoenix-server`'s tests compile again on systems without named pipes in
+  Go's `syscall` package (Solaris, Windows).
+
+### `phoenix-server --print-listen`
+
+Prints `server.listen` as the server reads it, then exits. `install-server.sh`
+now uses it to find the server's address instead of its own pattern match,
+which missed a key written with JSON escapes and then checked port 9090
+instead. For an older release (`PHOENIX_VERSION` before v0.27.0), which has no
+such flag, the installer still reads the address the old way.
+
+### Fixed: a configured path like `link/../store.json` saved through the wrong folder
+
+When a file's configured path went through a symlinked folder and then `..`,
+Phoenix made its temporary file in the folder the path looks like, while the
+rename and the lock went to the folder the system actually reaches. On another
+disk the save failed; otherwise the directory sync and the temp file were in
+the wrong folder. The real folder is now worked out once and used for all
+three.
+
 ### New: the recommended install on the same machine as your agents
 
 Agents run as your login, so whatever your login owns, they can read. On the
@@ -70,7 +147,9 @@ A server killed mid-write left
 `<file>.tmp-<number>` next to the store, ACL, grants, sessions, machines or
 settings file, and those ended up in backups. The server now removes them at
 start, once it holds each file's lock, with one log line per file. Ones next to
-the master key may hold a key, so they stay and get a `WARNING` instead. A
+the master key may hold a key, so they stay and get a `WARNING` instead. If
+the server cannot check a file the config names (a folder on its way it may
+not read), it removes nothing and the log says which. A
 config that names a file like a temp file of one the server writes
 (`store.json.tmp-7`) is now refused by the config check; run the new
 `phoenix-server --check-config` on your config before upgrading. See "One server per set of files" in

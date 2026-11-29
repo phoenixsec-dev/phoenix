@@ -84,11 +84,12 @@ func newGrantEnv(t *testing.T, opts ...func(*grant.Options)) *grantEnv {
 	seedSecret(t, srv, adminTok, "dev/db", "dev-db-value")
 
 	o := grant.Options{
-		Path:        filepath.Join(e.dir, "grants.json"),
-		Audit:       NewGrantAuditSink(srv.audit),
-		Now:         e.clock.Now,
-		AgentExists: func(n string) bool { _, err := srv.acl.GetAgent(n); return err == nil },
-		Logf:        t.Logf,
+		Path:         filepath.Join(e.dir, "grants.json"),
+		Audit:        NewGrantAuditSink(srv.audit),
+		Now:          e.clock.Now,
+		AgentExists:  func(n string) bool { _, err := srv.acl.GetAgent(n); return err == nil },
+		TokenCurrent: NewTokenCheck(srv.acl),
+		Logf:         t.Logf,
 	}
 	for _, f := range opts {
 		f(&o)
@@ -897,5 +898,57 @@ func TestRequestUseFollowsCurrentSettingsEverywhere(t *testing.T) {
 	e.set(func(s *config.AccessRequestsSettings) { s.DenyPaths = nil; s.Enabled = false })
 	if got, want := observe(), (steps{NextRemintSession, NextRemintSession, NextAskUser, NextAskUser, NextAskUser, NextAskUser}); got != want {
 		t.Fatalf("disabled: got %+v, want %+v", got, want)
+	}
+}
+
+// R5-04: an approval that passed its token check before the token was
+// replaced (set-token or create --force) does not commit a grant after.
+func TestApprovalRecheckedAtCommit(t *testing.T) {
+	for how, replace := range map[string]func(*acl.ACL) error{
+		"set-token": func(a *acl.ACL) error { return a.SetToken("courier", "courier-token-2") },
+		"force": func(a *acl.ACL) error {
+			return a.UpdateAgent("courier", "courier-token-2", []acl.Permission{{Path: "dev/**", Actions: []acl.Action{acl.ActionList, acl.ActionReadValue}}})
+		},
+	} {
+		e := newGrantEnv(t)
+		id := e.request(t, courierTok, "infra/b2/app-key")
+		if err := replace(e.srv.acl); err != nil {
+			t.Fatal(err)
+		}
+		// The store's own commit, as the API reaches it after its earlier check.
+		_, g, err := e.store.Approve(grant.ApproveInput{RequestID: id, Approver: "approver"})
+		if grant.CodeOf(err) != grant.CodeCredentialChanged || g.ID != "" {
+			t.Errorf("%s: grant %q, err %v", how, g.ID, err)
+		}
+		if rq, _ := e.store.GetRequest(id); rq.Status != grant.StatusPending {
+			t.Errorf("%s: request is %s", how, rq.Status)
+		}
+	}
+}
+
+// R5-04: a token replaced while the approval's attempt line is being written
+// (the audit log may wait on the disk) gets no grant either.
+func TestApprovalRecheckedAfterAuditAttempt(t *testing.T) {
+	var e *grantEnv
+	replaced := false
+	e = newGrantEnv(t, func(o *grant.Options) {
+		inner := o.Audit
+		o.Audit = sinkFunc(func(ev grant.Event) error {
+			if ev.Phase == grant.PhaseAttempt && ev.GrantID != "" && !replaced { // the approval's attempt line
+				replaced = true
+				if err := e.srv.acl.SetToken("courier", "courier-token-2"); err != nil {
+					t.Error(err)
+				}
+			}
+			return inner.Append(ev)
+		})
+	})
+	id := e.request(t, courierTok, "infra/b2/app-key")
+	_, g, err := e.store.Approve(grant.ApproveInput{RequestID: id, Approver: "approver"})
+	if !replaced || grant.CodeOf(err) != grant.CodeCredentialChanged || g.ID != "" {
+		t.Errorf("replaced %v: grant %q, err %v", replaced, g.ID, err)
+	}
+	if rq, _ := e.store.GetRequest(id); rq.Status != grant.StatusPending {
+		t.Errorf("request is %s", rq.Status)
 	}
 }

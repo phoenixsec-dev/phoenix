@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -579,6 +580,95 @@ func TestTokenReplacedWhileAllOrNothingRefuses(t *testing.T) {
 		}
 		if !ran || w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "error_codes") || uses != 0 {
 			t.Errorf("%s: ran %v, %d, %d uses", target, ran, w.Code, uses)
+		}
+	}
+}
+
+// P-01: agent create and --force refuse a token another identity already
+// has, so one token never logs in as two identities.
+func TestCreateAgentSharedTokenRefused(t *testing.T) {
+	srv, adminToken := setupTestServer(t)
+	readerRules := []acl.Permission{{Path: "test/*", Actions: []acl.Action{acl.ActionList, acl.ActionReadValue}}}
+	for _, c := range []struct {
+		how, query, name, token string
+	}{
+		{"create", "", "new", "reader-token"},
+		{"force on a new name", "?force=true", "new", "reader-token"},
+		{"force on another identity", "?force=true", "reader", "admin-token"},
+	} {
+		body, _ := json.Marshal(createAgentRequest{Name: c.name, Token: c.token, Permissions: readerRules})
+		req := httptest.NewRequest("POST", "/v1/agents"+c.query, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "another identity already has that token") {
+			t.Errorf("%s: %d %s", c.how, w.Code, w.Body.String())
+		}
+	}
+	for tok, want := range map[string]string{"reader-token": "reader", "admin-token": "admin"} {
+		if name, err := srv.acl.Authenticate(tok); name != want {
+			t.Errorf("%s logs in as %q (%v)", want, name, err)
+		}
+	}
+	if _, err := srv.acl.GetAgent("new"); err == nil {
+		t.Error("the refused identity was made")
+	}
+}
+
+// P-03: POST /v1/agents refuses a field it does not know, so a misspelled
+// "permissions" never makes an identity with no rules.
+func TestCreateAgentUnknownFieldRefused(t *testing.T) {
+	srv, adminToken := setupTestServer(t)
+	for _, body := range []string{
+		`{"name":"new","token":"new-token","permisions":[{"path":"a/*","actions":["list"]}]}`,
+		`{"name":"new","token":"new-token","permissions":[{"path":"a/*","action":["list"]}]}`,
+		`{"name":"new","token":"new-token","permissions":[]} {}`,
+		`{"name":"new","token":"new-token","SYNTHETIC-MARK-1":1,"permissions":[]}`,
+		`{"name":"new","token":"new-token","permissions":[{"path":"a","actions":["list"],"always":{"at":"SYNTHETIC-MARK-2"}}]}`,
+	} {
+		req := httptest.NewRequest("POST", "/v1/agents", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request body") {
+			t.Errorf("%s: %d %s", body, w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "SYNTHETIC-MARK") { // never repeats what was sent
+			t.Errorf("%s: the reply repeats the body: %s", body, w.Body.String())
+		}
+	}
+	if _, err := srv.acl.GetAgent("new"); err == nil {
+		t.Error("an identity was made from a refused body")
+	}
+}
+
+// Plain agent create checks the caller's admin right again after the body is
+// read: one taken away meanwhile makes nothing, with a token or without.
+func TestCreateAgentRecheckedAfterBody(t *testing.T) {
+	for _, body := range []string{`{"name":"new","token":"new-token","permissions":[]}`, `{"name":"new","no_token":true,"permissions":[]}`} {
+		srv, _ := setupTestServer(t)
+		if err := srv.acl.AddAgent("ops", "ops-token", []acl.Permission{{Path: "agents", Actions: []acl.Action{acl.ActionAdmin}}}); err != nil {
+			t.Fatal(err)
+		}
+		rest := strings.NewReader(body)
+		taken := false
+		req := httptest.NewRequest("POST", "/v1/agents", readerFunc(func(p []byte) (int, error) {
+			if !taken { // while the body is read, another admin takes the right away
+				taken = true
+				if err := srv.acl.UpdateAgent("ops", "ops-token", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return rest.Read(p)
+		}))
+		req.Header.Set("Authorization", "Bearer ops-token")
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s: %d %s", body, w.Code, w.Body.String())
+		}
+		if _, err := srv.acl.GetAgent("new"); err == nil {
+			t.Errorf("%s: the identity was made", body)
 		}
 	}
 }

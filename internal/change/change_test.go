@@ -154,3 +154,21 @@ func TestProposalCheckIsStrict(t *testing.T) {
 		}
 	}
 }
+
+// Select copies only what it keeps, newest first, and stops at n.
+func TestSelectStopsAtN(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "changes.json"))
+	var ids []string
+	for _, who := range []string{"a", "b", "c", "d"} {
+		rq, err := s.Ask(proposal("x"), who, "", "", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, rq.ID)
+	}
+	asked := 0
+	got := s.Select(func(r *Request) bool { asked++; return r.Agent != "c" }, 2)
+	if len(got) != 2 || got[0].ID != ids[3] || got[1].ID != ids[1] || asked != 3 {
+		t.Errorf("got %d (asked %d): %+v", len(got), asked, got)
+	}
+}

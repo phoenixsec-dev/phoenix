@@ -5,9 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 
+	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/fsutil"
 )
 
@@ -187,5 +189,81 @@ func TestEnsureSerialIsOnDisk(t *testing.T) {
 	}
 	if _, err := reload(t, path).IdentityBySerial("a", serial); err != nil || serial == "s1" {
 		t.Error("the serial did not last:", err)
+	}
+}
+
+// P-01: one token never belongs to two identities, whichever path sets it.
+func TestSharedTokenRefused(t *testing.T) {
+	cond := func(Agent, *ACLConfig) error { return nil }
+	for how, set := range map[string]func(*ACL) error{
+		"add":       func(a *ACL) error { return a.AddAgent("new", "fake-1", nil) },
+		"update":    func(a *ACL) error { return a.UpdateAgent("other", "fake-1", nil) },
+		"own":       func(a *ACL) error { return a.UpdateOwnAgent("other", "fake-1", nil, LabelChange{}) },
+		"force":     func(a *ACL) error { return a.ReplaceAgentIf("other", "fake-1", nil, LabelChange{}, false, cond) },
+		"set":       func(a *ACL) error { return a.SetToken("other", "fake-1") },
+		"set own":   func(a *ACL) error { return a.SetOwnToken("other", "fake-1") },
+		"tokenless": func(a *ACL) error { return a.SetToken("box", "fake-1") },
+	} {
+		a, path := machineACL(t)
+		if err := a.AddAgent("other", "fake-2", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := set(a); !errors.Is(err, ErrTokenInUse) {
+			t.Errorf("%s: %v", how, err)
+		}
+		if name, _ := a.Authenticate("fake-1"); name != "svc" {
+			t.Errorf("%s: fake-1 logs in as %q", how, name)
+		}
+		if name, _ := reload(t, path).Authenticate("fake-1"); name != "svc" {
+			t.Errorf("%s: after a restart fake-1 logs in as %q", how, name)
+		}
+	}
+	// Its own token again is not someone else's.
+	a, _ := machineACL(t)
+	if err := a.UpdateAgent("svc", "fake-1", nil); err != nil {
+		t.Error(err)
+	}
+}
+
+// P-01: a file that gives two identities one token does not load, at a start
+// or a reload, and the error names them without the hash.
+func TestSharedTokenInFileRefused(t *testing.T) {
+	a, path := machineACL(t)
+	svc, _ := a.GetAgent("svc")
+	data := `{"agents": {"svc": {"name": "svc", "token_hash": "` + svc.TokenHash + `", "permissions": []},
+		"box": {"name": "box", "token_hash": "` + svc.TokenHash + `", "permissions": []}}}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.ReadFileForReload(); err == nil || !strings.Contains(err.Error(), "box, svc") {
+		t.Errorf("reload: %v", err)
+	}
+	_, err := New(path)
+	if err == nil || !strings.Contains(err.Error(), "box, svc") || strings.Contains(err.Error(), svc.TokenHash) {
+		t.Errorf("start: %v", err)
+	}
+}
+
+// The documented fix for a shared token (docs/authentication.md, "One token
+// per identity"): blank it on every identity, give a manager a fresh one. The
+// file then loads, the shared token logs in as nobody, the fresh one works.
+func TestSharedTokenRecovery(t *testing.T) {
+	_, path := machineACL(t)
+	fresh := crypto.HashToken("fresh-manager-token")
+	data := `{"agents": {"svc": {"name": "svc", "token_hash": "", "permissions": [{"path": "agents", "actions": ["admin"]}]},
+		"box": {"name": "box", "token_hash": "", "permissions": []},
+		"ops": {"name": "ops", "token_hash": "` + fresh + `", "permissions": [{"path": "agents", "actions": ["admin"]}]}}}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name, _ := b.Authenticate("fake-1"); name != "" {
+		t.Errorf("the shared token logs in as %s", name)
+	}
+	if name, _ := b.Authenticate("fresh-manager-token"); name != "ops" {
+		t.Errorf("the fresh token logs in as %q", name)
 	}
 }

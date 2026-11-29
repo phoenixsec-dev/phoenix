@@ -98,11 +98,18 @@ func TestMaskedPreview(t *testing.T) {
 	cases := map[string]string{
 		"short":                      "5 chars",
 		"nineteen-chars-xxxx":        "19 chars",
-		"sk-proj-abcdefghij1234WXYZ": "26 chars: sk-p…WXYZ",
+		"sk-proj-abcdefghij1234WXYZ": "26 chars, sha256 d3ddafa8…",
 	}
 	for in, want := range cases {
-		if got := maskedPreview(in); got != want {
-			t.Error("wrong preview")
+		got := maskedPreview(in)
+		if got != want {
+			t.Errorf("preview of a %d-char value: %q, want %q", len(in), got, want)
+		}
+		// No piece of the value is shown, not even 4 characters.
+		for i := 0; len(in) >= 20 && i+4 <= len(in); i++ {
+			if strings.Contains(got, in[i:i+4]) {
+				t.Errorf("preview shows %q of the value", in[i:i+4])
+			}
 		}
 	}
 }

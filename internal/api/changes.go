@@ -974,11 +974,14 @@ func (s *Server) handleListChanges(w http.ResponseWriter, r *http.Request) {
 			changes = append(changes, c)
 		}
 	}
-	requests := []change.Request{}
-	for _, rq := range s.changes.store.Requests("", false) {
-		if len(requests) < n && (may[rightPath(rq.Kind)] || s.ownRequest(info, rq)) {
-			requests = append(requests, rq)
-		}
+	// Worked out first: the filter runs under the change store's lock.
+	myID := s.identityID(info.Agent)
+	requests := s.changes.store.Select(func(rq *change.Request) bool {
+		own := rq.Agent == info.Agent && rq.AgentID != "" && rq.AgentID == myID
+		return may[rightPath(rq.Kind)] || own
+	}, n)
+	if requests == nil {
+		requests = []change.Request{}
 	}
 	jsonOK(w, map[string]any{"changes": changes, "requests": requests})
 }
@@ -1203,13 +1206,10 @@ func (s *Server) RecentChangeRequests(n int) []change.Request {
 	if s.changes.store == nil {
 		return nil
 	}
-	var out []change.Request
-	for _, rq := range s.changes.store.Requests("", false) {
-		if rq.Status != change.Pending && len(out) < n {
-			out = append(out, rq)
-		}
+	if n <= 0 { // Select reads 0 as "all"
+		return nil
 	}
-	return out
+	return s.changes.store.Select(func(rq *change.Request) bool { return rq.Status != change.Pending }, n)
 }
 
 // ApproveChange applies a waiting change request as a person approved it on

@@ -37,6 +37,9 @@ RECORD=$CONFIG_DIR/install-server.record
 SELF=/root/install-server.sh
 SELF_URL="https://raw.githubusercontent.com/$REPO/main/scripts/install-server.sh"
 TMP=""
+# server.listen as the new server reads it (--print-listen); set before the
+# service starts.
+LISTEN=""
 
 die() { printf 'install-server: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "$1 is needed and not installed"; }
@@ -316,15 +319,35 @@ UNIT_END
   systemctl daemon-reload
 }
 
-# health_url prints the server's health address from the config: the listen
-# address inside the "server" object (never https_listener's), with a wildcard
-# host turned into loopback.
-health_url() {
-  local listen
+# read_listen PROGRAM sets LISTEN to server.listen from the config, read by
+# that phoenix-server itself (--print-listen, v0.27.0 and later): a script's
+# own JSON parsing misses what Go accepts, such as an escaped key, and falls
+# back to the wrong port. A release without the flag gets the old pattern
+# match, which reads plainly written keys.
+read_listen() {
+  if has_print_listen "$1"; then
+    LISTEN="$(as_phoenix "$1" --print-listen --config "$CONFIG")" && [[ -n "$LISTEN" ]]
+    return
+  fi
   # Go reads JSON keys in any case, so this does too.
-  listen="$(tr -d '\n' <"$CONFIG" | grep -io '"server"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n1 |
+  LISTEN="$(tr -d '\n' <"$CONFIG" | grep -io '"server"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n1 |
     grep -io '"listen"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/')" || true
-  [[ -n "$listen" ]] || listen=127.0.0.1:9090
+  [[ -n "$LISTEN" ]] || LISTEN=127.0.0.1:9090
+}
+
+# has_print_listen PROGRAM: that phoenix-server has --print-listen.
+has_print_listen() {
+  local help
+  # Read whole first: grep -q leaving a pipe early would fail it under pipefail.
+  help="$(as_phoenix "$1" -h 2>&1)" || true
+  [[ "$help" == *-print-listen* ]]
+}
+
+# health_url prints the server's health address: server.listen (never
+# https_listener's), with a wildcard host turned into loopback.
+health_url() {
+  local listen="$LISTEN"
+  [[ -n "$listen" ]] || die "internal error: the server address was not read"
   case "$listen" in
     0.0.0.0:*) listen="127.0.0.1:${listen#0.0.0.0:}" ;;
     "[::]:"*) listen="[::1]:${listen#\[::\]:}" ;;
@@ -364,6 +387,12 @@ rollback() {
   install -o root -g root -m 0644 "$TMP/old/unit" "$UNIT" || return 1
   systemctl daemon-reload || return 1
   systemctl start "$NAME.service" || return 1
+  # The restored server's own reading, when it has one: the failed release may
+  # have read the address the old way. Only a program this script installed
+  # is run; otherwise the address read so far stands.
+  if ours && has_print_listen "$BIN/phoenix-server"; then
+    read_listen "$BIN/phoenix-server" || return 1
+  fi
   wait_healthy
 }
 
@@ -500,6 +529,7 @@ install_or_upgrade() {
     mv -f "$BIN/phoenix.new" "$BIN/phoenix"
     first_init
     write_record
+    read_listen "$BIN/phoenix-server" || die "the new server could not read $CONFIG; see above"
     start_service || die "Phoenix did not start; see why: journalctl -u $NAME -n 50"
     printf '\nPhoenix %s is installed and running as the %s service.\n' "$new" "$NAME"
   else
@@ -509,6 +539,10 @@ install_or_upgrade() {
     if ! as_phoenix "$BIN/phoenix-server.new" --check-config --config "$CONFIG"; then
       rm -f "$BIN/phoenix-server.new" "$BIN/phoenix.new"
       die "the new version refuses this config (above); nothing was changed${old:+, and $old keeps running}"
+    fi
+    if ! read_listen "$BIN/phoenix-server.new"; then
+      rm -f "$BIN/phoenix-server.new" "$BIN/phoenix.new"
+      die "the new version could not read server.listen from $CONFIG (above); nothing was changed${old:+, and $old keeps running}"
     fi
     write_record
     # Saved while the old server still runs, so any failure below can go back.

@@ -76,13 +76,23 @@ Query params:
 
 `POST /v1/agents` body (use `?force=true` to update an existing agent):
 - `name` (required)
-- `token` (required)
+- `token`, or `"no_token": true` for an identity no token logs in as (one of
+  the two, not both; `no_token` does not go with `?force=true`)
 - `permissions` (array of `{path, actions[]}`; validated server-side)
+- any of `who`, `authority`, `kind`, `formerly`
+
+Any other field, here or in a rule, is refused with 400, so a misspelled
+`permissions` never makes an identity with no rules.
 
 With `?force=true`, the permissions part changes only as a live change would
 (see [Permission changes](permission-changes.md)): 403 where it would need a
 person or leave nobody able to change permissions. It drops rules from Always
 answers, as before. A rule change it makes is logged and recorded for undo.
+
+A token another identity already has is refused with 409, here and in
+`POST /v1/agent-tokens/set`: one token never logs in as two identities. An
+`acl.json` that gives two identities one token does not load, at a start or a
+`phoenix reload acl`; the error names them.
 
 Deleting an agent, or updating it with a different token, ends its role sessions
 (see [Session identity](session-identity.md#ended-with-the-agents-token)).

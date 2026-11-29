@@ -94,10 +94,8 @@ func (a *ACL) setToken(name, token string, own bool) error {
 		return err
 	}
 	hash := crypto.HashToken(token)
-	for other, o := range a.config.Agents {
-		if other != name && o.TokenHash == hash {
-			return ErrTokenInUse
-		}
+	if a.tokenTakenLocked(name, hash) {
+		return ErrTokenInUse
 	}
 	old := agent
 	agent.TokenHash, agent.CredentialID = hash, newRandomID()
@@ -119,6 +117,18 @@ func (a *ACL) setToken(name, token string, own bool) error {
 		return fmt.Errorf("%w: %w", ErrOwnNotSaved, err)
 	}
 	return fmt.Errorf("%w: %w", ErrReplacedNotSaved, err)
+}
+
+// tokenTakenLocked reports whether an identity other than name already has
+// the token hash, so giving it to name would let one token log in as either.
+// Every path that sets a token asks this first. Caller holds a.mu.
+func (a *ACL) tokenTakenLocked(name, hash string) bool {
+	for other, o := range a.config.Agents {
+		if other != name && o.TokenHash == hash {
+			return true
+		}
+	}
+	return false
 }
 
 // tokenUnsavedLocked remembers that name lost its token in memory while the

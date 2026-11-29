@@ -62,6 +62,15 @@ func (r alwaysRules) Drop(requestID string) error { return r.acl.DropStaged(requ
 
 func (r alwaysRules) Staged() []string { return r.acl.StagedRequests() }
 
+// NewTokenCheck gives the grant store (grant.Options.TokenCurrent) its check
+// that the token which asked is still the agent's, made again at commit time.
+func NewTokenCheck(a *acl.ACL) func(grant.Request) bool {
+	return func(rq grant.Request) bool {
+		ag, err := a.GetAgent(rq.Agent)
+		return err == nil && tokenAsked(rq, ag)
+	}
+}
+
 // RequestTokenCurrent reports whether the agent still has the token that made
 // rq, so that answering yes could reach it.
 func (s *Server) RequestTokenCurrent(rq grant.Request) bool {

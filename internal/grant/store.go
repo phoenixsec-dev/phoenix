@@ -62,6 +62,12 @@ type Options struct {
 	// the store lock at create/approve and outside it at Match. nil = always.
 	// It must not call back into the Store.
 	AgentExists func(name string) bool
+	// TokenCurrent reports whether the agent still has the token, and the
+	// same issue of it, that made the request. Approve asks it under the store
+	// lock just before it commits, so an approval checked before a token was
+	// replaced does not commit after. nil = always. It must not call back
+	// into the Store.
+	TokenCurrent func(Request) bool
 	// Always puts what an answer adds on the agent's record: the standing
 	// access of an "always", and a key a request brings. nil = both are refused.
 	Always AlwaysRules
@@ -877,6 +883,9 @@ func (s *Store) Approve(in ApproveInput) (Request, Grant, error) {
 	if !s.exist(r.Agent) {
 		return Request{}, Grant{}, newErr(CodeUnknownAgent, "requesting agent no longer exists")
 	}
+	if s.opts.TokenCurrent != nil && !s.opts.TokenCurrent(*r) {
+		return Request{}, Grant{}, newErr(CodeCredentialChanged, "this agent's token was replaced after it asked; it has to ask again")
+	}
 	if err := s.otherKeyShown(r, in.OtherKeySeen); err != nil {
 		return Request{}, Grant{}, err
 	}
@@ -914,8 +923,16 @@ func (s *Store) Approve(in ApproveInput) (Request, Grant, error) {
 			return Request{}, Grant{}, newErr(CodeInvalidRequest, "this request brings a key and keys cannot be registered here")
 		}
 		err = s.commitStaged(next, &nr, ev, nil)
-	} else {
-		err = s.commit(next, opApprove, ev)
+	} else if err = s.auditAttempt(opApprove, ev); err == nil {
+		// Asked again after the attempt line, which may wait on the disk: a
+		// token replaced meanwhile gets nothing (commitStaged's Stage checks
+		// the same, at the same point).
+		if s.opts.TokenCurrent != nil && !s.opts.TokenCurrent(*r) {
+			err = newErr(CodeCredentialChanged, "this agent's token was replaced after it asked; it has to ask again")
+			s.appendFailed(ev, opApprove, err)
+		} else {
+			err = s.commitAudited(next, opApprove, ev)
+		}
 	}
 	if err != nil {
 		return Request{}, Grant{}, err

@@ -720,3 +720,30 @@ func TestListPathKeepsPathsExact(t *testing.T) {
 		t.Fatal("long path was shortened")
 	}
 }
+
+// Rule paths in phoenix_permissions and phoenix_policy_rule are shown whole:
+// two long rules that differ only at the end never print the same.
+func TestMCPRulePathsNotCut(t *testing.T) {
+	long := "ns/" + strings.Repeat("x", 600)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rule := []map[string]any{{"path": long + "a", "actions": []string{"list"}}, {"path": long + "b", "actions": []string{"list"}}}
+		if strings.HasPrefix(r.URL.Path, "/v1/policy") {
+			json.NewEncoder(w).Encode(map[string]any{"rules": map[string]any{long + "a": map[string]any{}, long + "b": map[string]any{}}})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"permissions": rule, "always": []any{}})
+	})
+	for _, call := range []map[string]any{
+		{"name": "phoenix_permissions", "arguments": map[string]any{"agent": "app"}},
+		{"name": "phoenix_policy_rule", "arguments": map[string]any{"op": "list"}},
+	} {
+		responses := mcpExchange(t, handler, jsonMsg(1, "tools/call", call))
+		b, _ := json.Marshal(responses[0].Result)
+		var result mcpCallToolResult
+		json.Unmarshal(b, &result)
+		text := result.Content[0].Text
+		if !strings.Contains(text, long+"a") || !strings.Contains(text, long+"b") {
+			t.Errorf("%s cut a path: %q", call["name"], text)
+		}
+	}
+}

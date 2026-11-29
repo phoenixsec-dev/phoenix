@@ -324,3 +324,82 @@ func testWriteFileNew(t *testing.T) {
 		t.Errorf("%d files left, want 1", len(ents))
 	}
 }
+
+// "link/../x" is the x in the folder above where link leads, not the x next
+// to link. The temp file, the rename and the directory sync all use that real
+// folder, the one the kernel and the lock file resolve to.
+func TestWriteUsesRealParent(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "a", "b"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("a", "b"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "link") + "/../store.json" // not cleaned
+	realDir, _ := filepath.EvalSymlinks(filepath.Join(root, "a"))
+	var renamedFrom, synced string
+	ops := AtomicOps{
+		Rename:  func(from, to string) error { renamedFrom = from; return os.Rename(from, to) },
+		SyncDir: func(d string) error { synced = d; return SyncDir(d) },
+	}
+	if err := WriteFileAtomicStrictOps(path, []byte("new"), 0600, ops); err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(renamedFrom) != realDir || synced != realDir {
+		t.Errorf("temp in %s, synced %s; want both %s", filepath.Dir(renamedFrom), synced, realDir)
+	}
+	if got, err := os.ReadFile(filepath.Join(realDir, "store.json")); err != nil || string(got) != "new" {
+		t.Errorf("real file: %q %v", got, err)
+	}
+
+	defer func(l func(string, string) error) { linkFile = l }(linkFile)
+	var linkedFrom string
+	linkFile = func(from, to string) error { linkedFrom = from; return os.Link(from, to) }
+	if err := WriteFileNew(filepath.Join(root, "link")+"/../new.json", []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(linkedFrom) != realDir {
+		t.Errorf("WriteFileNew temp in %s, want %s", filepath.Dir(linkedFrom), realDir)
+	}
+	if _, err := os.Stat(filepath.Join(realDir, "new.json")); err != nil {
+		t.Error(err)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 2 {
+		t.Errorf("something was left next to link: %v", entries)
+	}
+}
+
+// A folder the kernel cannot search as written ("locked/../x" with locked
+// mode 000) is not written through by either writer, though the resolved
+// name would be reachable.
+func TestWriteRefusesUnsearchableParent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root searches every folder")
+	}
+	root := t.TempDir()
+	locked := filepath.Join(root, "locked")
+	if err := os.Mkdir(locked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	existing := filepath.Join(root, "store.json")
+	if err := os.WriteFile(existing, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(locked, 0700)
+	if err := WriteFileAtomic(locked+"/../store.json", []byte("new"), 0600); err == nil {
+		t.Error("WriteFileAtomic wrote through a folder it cannot search")
+	}
+	if got, _ := os.ReadFile(existing); string(got) != "old" {
+		t.Errorf("the file became %q", got)
+	}
+	if err := WriteFileNew(locked+"/../fresh.json", []byte("x"), 0600); err == nil {
+		t.Error("WriteFileNew wrote through a folder it cannot search")
+	}
+	if _, err := os.Lstat(filepath.Join(root, "fresh.json")); err == nil {
+		t.Error("fresh.json was made")
+	}
+}

@@ -1381,6 +1381,9 @@ type createAgentRequest struct {
 	acl.LabelChange
 }
 
+// errAdminGone: the caller lost admin on "agents" while its request ran.
+var errAdminGone = errors.New("admin required")
+
 func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	info, err := s.authenticate(r)
 	if err != nil {
@@ -1394,10 +1397,13 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Unknown fields are refused, not ignored: a misspelled "permissions"
+	// would otherwise make an identity with no rules and look as if it worked.
 	var req createAgentRequest
-	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		jsonError(w, "invalid request body", http.StatusBadRequest)
+	if err := decodeStrict(http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes), &req); err != nil {
+		// Fixed text: the decoder's error repeats what was sent (an unknown
+		// key, a bad value), and this body carries a token.
+		jsonError(w, "invalid request body: send only name, token or no_token, permissions (each rule only path and actions), and any of who, authority, kind, formerly", http.StatusBadRequest)
 		return
 	}
 
@@ -1492,6 +1498,10 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 			jsonOK(w, reply)
 			return
 		}
+		if errors.Is(err, acl.ErrTokenInUse) {
+			jsonError(w, "another identity already has that token: give each identity its own", http.StatusConflict)
+			return
+		}
 		if errors.Is(err, acl.ErrChangedSince) || errors.Is(err, acl.ErrLastManager) || errors.Is(err, acl.ErrEditedOnDisk) {
 			jsonError(w, err.Error(), http.StatusConflict)
 			return
@@ -1532,9 +1542,31 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	if req.NoToken {
 		add = func() error { return s.acl.AddTokenlessAgent(req.Name, req.Permissions, labels) }
 	}
+	if !force { // the force branch holds the change lock already
+		// Checked again under the change lock, as in that branch: the caller's
+		// admin right may have been taken away while the body was read. The
+		// lock is held for the check and the add only, not the replies.
+		added := add
+		add = func() error {
+			s.changes.mu.Lock()
+			defer s.changes.mu.Unlock()
+			if err := s.authorize(info, "agents", acl.ActionAdmin); err != nil {
+				return errAdminGone
+			}
+			return added()
+		}
+	}
 	if err := add(); err != nil {
+		if errors.Is(err, errAdminGone) {
+			jsonError(w, "access denied: admin required", http.StatusForbidden)
+			return
+		}
 		if errors.Is(err, acl.ErrAgentExists) {
 			jsonError(w, "agent already exists (use ?force=true to overwrite)", http.StatusConflict)
+			return
+		}
+		if errors.Is(err, acl.ErrTokenInUse) {
+			jsonError(w, "another identity already has that token: give each identity its own", http.StatusConflict)
 			return
 		}
 		if errors.Is(err, acl.ErrEditedOnDisk) {
