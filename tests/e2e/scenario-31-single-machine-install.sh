@@ -117,7 +117,7 @@ fi
 ok "installed $PREV: running, enabled, files closed, a first secret"
 
 # --- An ordinary login is kept out ---
-useradd --create-home --shell /bin/sh "$PLAIN"
+useradd --shell /bin/sh "$PLAIN"
 denied() { # WHAT COMMAND...
   local what="$1" out; shift
   if out="$(runuser -u "$PLAIN" -- env LC_ALL=C "$@" 2>&1)"; then die "$PLAIN could $what"; fi

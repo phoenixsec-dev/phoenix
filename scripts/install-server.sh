@@ -61,7 +61,8 @@ check_login() {
   fi
   if [[ ${#reasons[@]} -eq 0 ]]; then
     printf 'Wall: %s needs a password to become root, so programs running as %s cannot read Phoenix'"'"'s files.\n' "$login" "$login"
-    printf 'It stays a wall while your agents never learn that password.\n'
+    printf 'It stays a wall while your agents never learn that password. sudo remembers it in this\n'
+    printf 'terminal for a few minutes: run sudo -k before an agent runs commands here.\n'
     return 0
   fi
   printf '\nLABEL, NOT A WALL: %s can become root, and so phoenix, without a password.\n' "$login"
@@ -239,7 +240,7 @@ wait_healthy() {
 
 # as_phoenix runs a command as the phoenix login with a clean environment.
 as_phoenix() {
-  (cd / && runuser -u "$NAME" -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$DATA" TERM="${TERM:-dumb}" "$@")
+  (cd / && runuser -u "$NAME" -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$DATA" TERM="${TERM:-dumb}" PHOENIX_INIT_SERVICE="$NAME" "$@")
 }
 
 # first_init runs --init as the phoenix login. It asks for the dashboard

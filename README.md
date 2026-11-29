@@ -107,7 +107,7 @@ your agents' tokens: [Single machine](docs/single-machine.md).
 On the same machine as your agents, these steps leave Phoenix's files readable by
 your agents: fine for a try-out, a label rather than a wall.
 
-### 1. Install
+#### 1. Install
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install.sh | sh
@@ -117,7 +117,7 @@ git clone https://github.com/phoenixsec-dev/phoenix.git && cd phoenix
 go build -o bin/ ./cmd/...
 ```
 
-### 2. Initialize
+#### 2. Initialize
 
 ```bash
 phoenix-server --init ~/.phoenix
@@ -127,18 +127,18 @@ It asks for a dashboard password (Enter generates one and shows it) and whether
 the dashboard may show secrets (Enter means no), and prints the admin token. What it prints is shown only once, so save it immediately. Run
 it yourself, not through an agent.
 
-### 3. Start the server
+#### 3. Start the server
 
 ```bash
 phoenix-server --config ~/.phoenix/config.json
 ```
 
-### 4. Store and use a secret
+#### 4. Store and use a secret
 
 In a second terminal:
 
 ```bash
-export PHOENIX_TOKEN="<your-admin-token>"
+read -rs PHOENIX_TOKEN && export PHOENIX_TOKEN   # paste the admin token, then Enter
 
 phoenix set myapp/api-key -d "API key"   # paste at the hidden prompt
 phoenix exec --env API_KEY=phoenix://myapp/api-key -- env | grep API_KEY

@@ -417,7 +417,9 @@ the server as the `phoenix` login under systemd:
 It makes them with `phoenix-server --init /var/lib/phoenix --config
 /etc/phoenix/config.json`: given with `--init`, `--config` says where the new
 config goes (default `<dir>/config.json`), and `--init` refuses if a file is
-already there. Change settings with `sudoedit /etc/phoenix/config.json` and
+already there. The installer also sets `PHOENIX_INIT_SERVICE=phoenix`, so
+`--init`'s closing lines say the service starts it instead of how to start a
+server by hand. Change settings with `sudoedit /etc/phoenix/config.json` and
 `sudo systemctl restart phoenix`; the server cannot change its own config. Its
 logs are in the journal: `journalctl -u phoenix`.
 

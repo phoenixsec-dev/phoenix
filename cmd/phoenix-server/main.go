@@ -122,7 +122,8 @@ func main() {
 		if err != nil {
 			log.Fatalf("init failed: %v", err)
 		}
-		opts := initOptions{Passphrase: passphrase, DashboardPassword: password, ShowPassword: generated, HTTPS: *initHTTPS, Reveal: initReveal(), ConfigPath: *configPath}
+		opts := initOptions{Passphrase: passphrase, DashboardPassword: password, ShowPassword: generated, HTTPS: *initHTTPS, Reveal: initReveal(), ConfigPath: *configPath,
+			Service: os.Getenv("PHOENIX_INIT_SERVICE")}
 		if err := runInit(*initDir, opts); err != nil {
 			log.Fatalf("init failed: %v", err)
 		}
@@ -582,6 +583,11 @@ type initOptions struct {
 	HTTPS             bool   // write https_listener switched on
 	Reveal            bool   // let the dashboard show secret values
 	ConfigPath        string // where the config goes; empty = <dir>/config.json
+	// Service is the systemd unit that will run this server, set by
+	// scripts/install-server.sh (PHOENIX_INIT_SERVICE). The closing lines then
+	// say it starts there, instead of how to start a server by hand: a second
+	// server on the same files would be refused.
+	Service string
 }
 
 // initConfigPath is where --init writes the config: configPath if given (the
@@ -758,8 +764,14 @@ func runInit(dir string, opts initOptions) error {
 		fmt.Printf("\n*** DASHBOARD PASSWORD (save this — it won't be shown again): ***\n%s\n", opts.DashboardPassword)
 	}
 
-	fmt.Println("\nPhoenix initialized. Start the server with:")
-	fmt.Printf("  phoenix-server --config %s\n", cfgPath)
+	restart := "restart"
+	if opts.Service != "" {
+		fmt.Printf("\nPhoenix initialized. It runs as the %s service; the installer starts it next.\n", opts.Service)
+		restart = "run: sudo systemctl restart " + opts.Service
+	} else {
+		fmt.Println("\nPhoenix initialized. Start the server with:")
+		fmt.Printf("  phoenix-server --config %s\n", cfgPath)
+	}
 	dashURL := "http://" + cfg.Server.Listen
 	if opts.HTTPS {
 		dashURL = "https://127.0.0.1:9443"
@@ -768,7 +780,7 @@ func runInit(dir string, opts initOptions) error {
 	if opts.Reveal {
 		fmt.Printf("The dashboard can show and copy secrets. To turn that off, set \"reveal\": false inside \"dashboard\" in %s.\n", cfgPath)
 	} else {
-		fmt.Printf("The dashboard can find and add secrets, not show them. To turn that on, set \"reveal\": true inside \"dashboard\" in %s and restart.\n", cfgPath)
+		fmt.Printf("The dashboard can find and add secrets, not show them. To turn that on, set \"reveal\": true inside \"dashboard\" in %s and %s.\n", cfgPath, restart)
 	}
 	fmt.Println("Keep the dashboard password and the admin token away from agents.")
 

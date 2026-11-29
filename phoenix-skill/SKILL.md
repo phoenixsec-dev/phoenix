@@ -37,7 +37,8 @@ What you hand to the person, in their own terminal:
 - typing the dashboard password;
 - keeping the admin token it shows, in a password manager;
 - creating your token (`phoenix agent create`, see `docs/single-machine.md#your-agents`)
-  and telling you which file holds it.
+  in a file named after you, and telling you its path and which secret paths to ask for;
+- approving your requests on the dashboard (the admin token alone can't).
 
 If the installer says `LABEL, NOT A WALL`, tell the person and stop there; the
 fix is theirs to choose.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -222,6 +223,29 @@ func TestInitConfigElsewhere(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(fresh, "master.key")); !os.IsNotExist(err) {
 		t.Errorf("the refused --init made a key: %v", err)
+	}
+}
+
+// Under the installer the closing lines name the service, never a second
+// server to start by hand.
+func TestInitForService(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = w
+	err = runInit(t.TempDir(), initOptions{DashboardPassword: "synthetic-dash-password", Service: "phoenix"})
+	os.Stdout = stdout
+	w.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := io.ReadAll(r)
+	text := string(out)
+	if strings.Contains(text, "Start the server with") || !strings.Contains(text, "runs as the phoenix service") ||
+		!strings.Contains(text, "sudo systemctl restart phoenix") {
+		t.Error("the closing lines do not point at the service")
 	}
 }
 

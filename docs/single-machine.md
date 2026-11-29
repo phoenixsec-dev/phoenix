@@ -72,7 +72,11 @@ unset PHOENIX_TOKEN
 ```
 
 Sign in to the dashboard at `http://127.0.0.1:9090/dashboard/` with the dashboard
-password. That is where you answer your agents' requests.
+password. That is where you answer your agents' requests: the admin token alone
+can't approve them (only agents listed in `access_requests.approvers` can, with
+`phoenix approve`; see [Access Requests](access-requests.md)). No browser on this
+machine? From your own computer: `ssh -L 9090:127.0.0.1:9090 <this machine>`, then
+open the same address there.
 
 `unset` matters: an agent started from a shell that still holds the admin token
 inherits it.
@@ -148,16 +152,20 @@ in your own terminal:
 read -rs PHOENIX_TOKEN && export PHOENIX_TOKEN   # the admin token
 mkdir -p ~/.config/phoenix
 (umask 077; set -C; openssl rand -hex 32 > ~/.config/phoenix/claude.token) &&
-phoenix agent create claude --token-stdin --acl 'claude/*:list' < ~/.config/phoenix/claude.token
+phoenix agent create claude --token-stdin --acl 'claude/*:list,read_value' < ~/.config/phoenix/claude.token
 unset PHOENIX_TOKEN
 ```
 
-The agent then runs with `PHOENIX_TOKEN` set from its file, for example
+Name the file after the agent and tell the agent its path. It runs with
+`PHOENIX_TOKEN` set from that file, for example
 `export PHOENIX_TOKEN="$(cat ~/.config/phoenix/claude.token)"` in the script or
-settings that start it. When it is denied a secret, it asks with
-`phoenix request`, and you answer on the dashboard
-([Access Requests](access-requests.md)). Its own token file is the only Phoenix
-credential an agent should ever hold.
+settings that start it. Its own token file is the only Phoenix credential an
+agent should ever hold.
+
+This agent may read what you put under `claude/`. Everything else it must ask
+for: when it is denied a secret, it asks with `phoenix request`, and you answer
+on the dashboard ([Access Requests](access-requests.md)). It can't list paths
+outside `claude/`, so tell it the path it should ask for (`demo/api-key`).
 
 **Tokens under one login are labels.** Every agent that runs as your login can
 read every token file of that login, so one agent can use another's token. The
