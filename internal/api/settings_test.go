@@ -497,6 +497,22 @@ func TestPausedRequestsStillNoteAKey(t *testing.T) {
 	if v := expect(t, e.do("GET", "/v1/access-requests/"+keyless, approverTok, ""), http.StatusOK, ""); v["other_key_refused_from"] != "10.0.0.66" {
 		t.Errorf("another key not noted: %v", v)
 	}
+
+	// A request that brought key A waits; then B is registered. B itself, sent
+	// during a pause for another path, is not a competing key.
+	e = newKeyEnv(t)
+	sw = e.switches(t)
+	waiting := e.ask(t, e.sealPub, "infra/other")
+	b := otherKey()
+	if err := e.srv.acl.SetAgentSealKey("fresh", b); err != nil {
+		t.Fatal(err)
+	}
+	sw.Set(settings.Requests, false)
+	expect(t, e.do("POST", "/v1/access-requests", freshTok, askBody(b, "infra/b2/app-key"), "RemoteAddr: 10.0.0.88"), http.StatusNotImplemented, CodeRequestsDisabled)
+	sw.Set(settings.Requests, true)
+	if v := expect(t, e.do("GET", "/v1/access-requests/"+waiting, approverTok, ""), http.StatusOK, ""); v["other_key_refused_from"] != nil {
+		t.Errorf("the registered key was noted: %v", v)
+	}
 }
 
 // A machine refused after the gate: one audit line, the one the answer names.
