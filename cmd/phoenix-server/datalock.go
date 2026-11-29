@@ -92,13 +92,16 @@ func lockDataFiles(cfg *config.Config, logf func(string, ...any)) (*dataLocks, e
 	}
 	// Only now, with every lock held: a server refused above removes nothing,
 	// and no write of another server can be in flight on these files.
-	inUse := func(fi os.FileInfo) bool {
-		named, unsure := namedFiles(cfg)
-		if unsure != "" {
+	named := func(fi os.FileInfo) bool { // known to be a file the config names
+		files, _ := namedFiles(cfg)
+		return slices.ContainsFunc(files, sameAs(fi))
+	}
+	inUse := func(fi os.FileInfo) bool { // or may be one: never removed
+		if _, unsure := namedFiles(cfg); unsure != "" {
 			logf("WARNING: cannot check %s, so leftover temp files are left alone: one may be it", unsure)
 			return true
 		}
-		return slices.ContainsFunc(named, sameAs(fi))
+		return named(fi)
 	}
 	for _, p := range sweep {
 		sweepTemps(p, true, inUse, logf)
@@ -109,7 +112,7 @@ func lockDataFiles(cfg *config.Config, logf func(string, ...any)) (*dataLocks, e
 		}
 	}
 	if cfg.Backend() == "file" {
-		warnKeyTemps(cfg, inUse, logf)
+		warnKeyTemps(cfg, named, logf) // a file it can't rule out still gets its warning
 	}
 	return d, nil
 }
@@ -217,11 +220,12 @@ func sameAs(fi os.FileInfo) func(os.FileInfo) bool {
 // key, its rotation backup and the store's emergency key. One may hold the
 // only copy of a new key from a rotation that was cut off, or belong to a
 // --protect-key running now, so only the owner may decide.
-func warnKeyTemps(cfg *config.Config, inUse func(os.FileInfo) bool, logf func(string, ...any)) {
+// named says which are files the config names; those get no warning.
+func warnKeyTemps(cfg *config.Config, named func(os.FileInfo) bool, logf func(string, ...any)) {
 	key := fsutil.RealPath(cfg.Store.MasterKey)
 	for _, p := range []string{key, cfg.Store.MasterKey + ".prev.new", fsutil.RealPath(cfg.Store.Path) + ".emergency-key"} {
 		for _, name := range fsutil.FindTemps(p, logf) {
-			if fi, err := os.Lstat(name); err == nil && inUse(fi) {
+			if fi, err := os.Lstat(name); err == nil && named(fi) {
 				continue // a file the config names
 			}
 			logf("WARNING: %s looks like a temp file of a key write that never finished, and may hold a master key. "+

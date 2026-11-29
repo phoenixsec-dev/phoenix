@@ -463,3 +463,44 @@ func TestSweepLeavesAllWhenANamedPathIsUnreadable(t *testing.T) {
 		}
 	}
 }
+
+// A named path the server can't check keeps every leftover, but a temp file
+// next to the master key is still named in its warning: it may hold the only
+// copy of a key.
+func TestKeyTempWarnedWhenANamedPathIsUnreadable(t *testing.T) {
+	needLocking(t)
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	dir := t.TempDir()
+	cfg := lockTestConfig(dir)
+	keyTemp := cfg.Store.MasterKey + ".tmp-9"
+	if err := os.WriteFile(keyTemp, []byte("fake"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(dir, "locked")
+	if err := os.Mkdir(locked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Policy.Path = filepath.Join(locked, "policy.json")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(locked, 0700)
+	warned := false
+	held, err := lockDataFiles(cfg, func(f string, a ...any) {
+		if strings.Contains(f, "may hold a master key") && a[0] == keyTemp {
+			warned = true
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.release()
+	if !warned {
+		t.Error("the key's temp file got no warning")
+	}
+	if _, err := os.Stat(keyTemp); err != nil {
+		t.Error(err)
+	}
+}
