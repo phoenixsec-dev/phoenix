@@ -52,6 +52,14 @@ the value's SHA-256, which you can compare with `sha256sum` of a known copy.
 Values under 20 characters still show only their length. Scripts that read
 this line need updating.
 
+### `phoenix-server --print-listen`
+
+Prints `server.listen` as the server reads it, then exits. `install-server.sh`
+now uses it to find the server's address instead of its own pattern match,
+which missed a key written with JSON escapes and then checked port 9090
+instead. The installer needs a release that has the flag (v0.27.0 or later)
+and says so if `PHOENIX_VERSION` names an older one.
+
 ### New: the recommended install on the same machine as your agents
 
 Agents run as your login, so whatever your login owns, they can read. On the

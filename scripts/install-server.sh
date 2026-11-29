@@ -37,6 +37,9 @@ RECORD=$CONFIG_DIR/install-server.record
 SELF=/root/install-server.sh
 SELF_URL="https://raw.githubusercontent.com/$REPO/main/scripts/install-server.sh"
 TMP=""
+# server.listen as the new server reads it (--print-listen); set before the
+# service starts.
+LISTEN=""
 
 die() { printf 'install-server: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "$1 is needed and not installed"; }
@@ -316,15 +319,18 @@ UNIT_END
   systemctl daemon-reload
 }
 
-# health_url prints the server's health address from the config: the listen
-# address inside the "server" object (never https_listener's), with a wildcard
-# host turned into loopback.
+# read_listen PROGRAM sets LISTEN to server.listen from the config, read by
+# that phoenix-server itself: a script's own JSON parsing would miss what Go
+# accepts, such as an escaped key, and fall back to the wrong port.
+read_listen() {
+  LISTEN="$(as_phoenix "$1" --print-listen --config "$CONFIG")" && [[ -n "$LISTEN" ]]
+}
+
+# health_url prints the server's health address: server.listen (never
+# https_listener's), with a wildcard host turned into loopback.
 health_url() {
-  local listen
-  # Go reads JSON keys in any case, so this does too.
-  listen="$(tr -d '\n' <"$CONFIG" | grep -io '"server"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n1 |
-    grep -io '"listen"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/')" || true
-  [[ -n "$listen" ]] || listen=127.0.0.1:9090
+  local listen="$LISTEN"
+  [[ -n "$listen" ]] || die "internal error: the server address was not read"
   case "$listen" in
     0.0.0.0:*) listen="127.0.0.1:${listen#0.0.0.0:}" ;;
     "[::]:"*) listen="[::1]:${listen#\[::\]:}" ;;
@@ -467,7 +473,7 @@ publish_config() {
 
 # install_or_upgrade is the default mode.
 install_or_upgrade() {
-  local version first=1 old="" path new
+  local version first=1 old="" path new help
   need curl; need tar; need sha256sum; need runuser; need useradd; need install; need ss; need timeout
   [[ -d /run/systemd/system ]] || die "systemd is not running here; see $GUIDE for other setups"
   lock
@@ -494,12 +500,19 @@ install_or_upgrade() {
   install -o root -g root -m 0755 "$TMP/x/phoenix-server" "$BIN/phoenix-server.new"
   install -o root -g root -m 0755 "$TMP/x/phoenix" "$BIN/phoenix.new"
   new="$(as_phoenix "$BIN/phoenix-server.new" --version | awk '{print $2}')"
+  # Read whole first: grep -q leaving a pipe early would fail it under pipefail.
+  help="$(as_phoenix "$BIN/phoenix-server.new" -h 2>&1)" || true
+  if [[ "$help" != *-print-listen* ]]; then
+    rm -f "$BIN/phoenix-server.new" "$BIN/phoenix.new"
+    die "Phoenix $new is too old for this script (it needs v0.27.0 or later); nothing was changed"
+  fi
 
   if [[ "$first" == 1 ]]; then
     mv -f "$BIN/phoenix-server.new" "$BIN/phoenix-server"
     mv -f "$BIN/phoenix.new" "$BIN/phoenix"
     first_init
     write_record
+    read_listen "$BIN/phoenix-server" || die "the new server could not read $CONFIG; see above"
     start_service || die "Phoenix did not start; see why: journalctl -u $NAME -n 50"
     printf '\nPhoenix %s is installed and running as the %s service.\n' "$new" "$NAME"
   else
@@ -509,6 +522,10 @@ install_or_upgrade() {
     if ! as_phoenix "$BIN/phoenix-server.new" --check-config --config "$CONFIG"; then
       rm -f "$BIN/phoenix-server.new" "$BIN/phoenix.new"
       die "the new version refuses this config (above); nothing was changed${old:+, and $old keeps running}"
+    fi
+    if ! read_listen "$BIN/phoenix-server.new"; then
+      rm -f "$BIN/phoenix-server.new" "$BIN/phoenix.new"
+      die "the new version could not read server.listen from $CONFIG (above); nothing was changed${old:+, and $old keeps running}"
     fi
     write_record
     # Saved while the old server still runs, so any failure below can go back.

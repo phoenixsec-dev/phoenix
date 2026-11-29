@@ -285,6 +285,7 @@ keep a backup of `/var/lib/phoenix` and `/etc/phoenix` if you may want them back
 | `a first install asks for the dashboard password ...` | Run it yourself in a terminal: `sudo bash /root/install-server.sh`, not piped, not from an agent |
 | `something else already answers at ...` | Another program uses Phoenix's address. Stop it, or change `server.listen` |
 | `another install-server.sh is running` | Wait for it to finish |
+| `Phoenix ... is too old for this script` | `PHOENIX_VERSION` names a release before v0.27.0. Nothing was changed; pick v0.27.0 or later |
 | `does not match its checksum` | The download is damaged or not the release. Nothing was installed; try again later |
 | `the new version refuses this config` | The lines above it name each setting. Fix them with `sudoedit /etc/phoenix/config.json`; the old version keeps running meanwhile |
 | `Phoenix did not start` | `journalctl -u phoenix -n 50` says why |

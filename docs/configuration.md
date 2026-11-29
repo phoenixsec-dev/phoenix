@@ -496,6 +496,10 @@ phoenix-server --check-config --config /data/config.json
 
 Exit status is 0 when the config would start, 1 otherwise, with the reason.
 
+`phoenix-server --print-listen --config <config>` prints `server.listen` as the
+server reads it (its default when the field is left out) and exits. Scripts use
+it instead of parsing the JSON themselves; `scripts/install-server.sh` does.
+
 Settings that Phoenix no longer has are never silently ignored. If the
 config, the policy file, or a role still uses one, startup (and
 `--check-config`) stops with one line per field saying what was removed, why,

@@ -62,6 +62,7 @@ func main() {
 	protectKey := flag.Bool("protect-key", false, "Add, change, or remove passphrase on existing master key")
 	hashPassword := flag.Bool("hash-password", false, "Generate a bcrypt hash for dashboard password_hash config")
 	checkConfig := flag.Bool("check-config", false, "Check the config file, the policy file and HTTPS certificate it names, then exit without starting")
+	printListen := flag.Bool("print-listen", false, "Print server.listen from the config, as the server reads it, then exit (for install scripts)")
 	reissueCert := flag.Bool("reissue-cert", false, "Re-issue the server TLS certificate with new SANs")
 	var sans sanList
 	flag.Var(&sans, "san", "Subject Alternative Name for --reissue-cert (repeatable: IPs and hostnames)")
@@ -139,6 +140,16 @@ func main() {
 		if err := runProtectKey(cfg.Store.MasterKey); err != nil {
 			log.Fatalf("protect-key failed: %v", err)
 		}
+		return
+	}
+
+	if *printListen {
+		listen, err := listenAddress(*configPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "reading the config: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println(listen)
 		return
 	}
 
@@ -516,6 +527,17 @@ func realConfigPath(path string) string {
 		path = abs
 	}
 	return path
+}
+
+// listenAddress is --print-listen: server.listen read the way the server
+// reads it (Go's JSON rules, escapes and any key case, and its default), so
+// scripts never parse the config themselves.
+func listenAddress(configFlag string) (string, error) {
+	cfg, err := loadConfig(configFlag)
+	if err != nil {
+		return "", err
+	}
+	return cfg.Server.Listen, nil
 }
 
 // runCheckConfig is --check-config: it runs the same checks startup does on
