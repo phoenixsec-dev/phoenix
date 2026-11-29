@@ -1398,7 +1398,9 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	// would otherwise make an identity with no rules and look as if it worked.
 	var req createAgentRequest
 	if err := decodeStrict(http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes), &req); err != nil {
-		jsonError(w, "invalid request body: "+err.Error()+" (send name, token or no_token, permissions, and any of who, authority, kind, formerly)", http.StatusBadRequest)
+		// Fixed text: the decoder's error repeats what was sent (an unknown
+		// key, a bad value), and this body carries a token.
+		jsonError(w, "invalid request body: send only name, token or no_token, permissions (each rule only path and actions), and any of who, authority, kind, formerly", http.StatusBadRequest)
 		return
 	}
 

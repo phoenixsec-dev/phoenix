@@ -15,7 +15,7 @@ naming the identities. Give each its own token with `phoenix agent set-token`.
 
 A body with `"permisions"` (or any field Phoenix does not know) made the
 identity with no rules and answered as if it worked. It is now refused with
-400, naming the field, as the newer routes already do. The `phoenix` CLI sends
+400 with the fields it takes (without repeating what was sent), as the newer routes do. The `phoenix` CLI sends
 only known fields, so it is not affected.
 
 ### Fixed: an approval could land just after the token that asked was replaced

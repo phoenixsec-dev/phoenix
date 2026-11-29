@@ -623,6 +623,8 @@ func TestCreateAgentUnknownFieldRefused(t *testing.T) {
 		`{"name":"new","token":"new-token","permisions":[{"path":"a/*","actions":["list"]}]}`,
 		`{"name":"new","token":"new-token","permissions":[{"path":"a/*","action":["list"]}]}`,
 		`{"name":"new","token":"new-token","permissions":[]} {}`,
+		`{"name":"new","token":"new-token","SYNTHETIC-MARK-1":1,"permissions":[]}`,
+		`{"name":"new","token":"new-token","permissions":[{"path":"a","actions":["list"],"always":{"at":"SYNTHETIC-MARK-2"}}]}`,
 	} {
 		req := httptest.NewRequest("POST", "/v1/agents", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+adminToken)
@@ -630,6 +632,9 @@ func TestCreateAgentUnknownFieldRefused(t *testing.T) {
 		srv.ServeHTTP(w, req)
 		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request body") {
 			t.Errorf("%s: %d %s", body, w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "SYNTHETIC-MARK") { // never repeats what was sent
+			t.Errorf("%s: the reply repeats the body: %s", body, w.Body.String())
 		}
 	}
 	if _, err := srv.acl.GetAgent("new"); err == nil {
