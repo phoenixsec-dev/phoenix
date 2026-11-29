@@ -162,7 +162,7 @@ func TestMCPStatusUnderARoleShowsOnlyOwnRequests(t *testing.T) {
 			setupCachedSession(t, "r1")
 			text, isErr := mcpToolRequestStatus(json.RawMessage(`{"request_id":"`+testReqID+`"}`), nil)
 			if isErr == want || strings.Contains(text, "infra/a") != want {
-				t.Errorf("%s: %v %s", owner, isErr, text)
+				t.Errorf("%s: isErr %v", owner, isErr)
 			}
 		})
 	}
@@ -205,7 +205,7 @@ func TestNextHintSkipsSpentPath(t *testing.T) {
 func TestMCPRequestUsesOwnIdentityUnderARole(t *testing.T) {
 	withMockServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer bootstrap-token" {
-			t.Errorf("asked with %q", got)
+			t.Error("asked with another token")
 		}
 		rq := pendingRequestJSON("why")
 		delete(rq, "agent") // a plain agent's view does not name the owner
@@ -215,7 +215,7 @@ func TestMCPRequestUsesOwnIdentityUnderARole(t *testing.T) {
 		setupCachedSession(t, "r1")
 		text, isErr := mcpToolRequestStatus(json.RawMessage(`{"request_id":"`+testReqID+`"}`), nil)
 		if isErr || !strings.Contains(text, "granted: infra/a, always") {
-			t.Fatalf("%v %s", isErr, text)
+			t.Fatalf("isErr %v", isErr)
 		}
 	})
 }

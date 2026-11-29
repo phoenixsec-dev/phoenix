@@ -83,7 +83,8 @@ func TestEmergencyGetWithConfirmFlag(t *testing.T) {
 	dir := setupEmergencyDir(t, "")
 
 	// With --confirm flag, should succeed
-	err := cmdEmergencyGet([]string{"test/secret", "--data-dir", dir, "--confirm"})
+	var err error
+	captureStdout(t, func() { err = cmdEmergencyGet([]string{"test/secret", "--data-dir", dir, "--confirm"}) })
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

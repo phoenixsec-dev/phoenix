@@ -193,6 +193,24 @@ func validateTokenNoExpiry(tokenStr string, signingKey []byte) (*Claims, error) 
 	return &claims, nil
 }
 
+// unprovenClaims reads a token's claims without checking its signature. They
+// prove nothing about the sender.
+func unprovenClaims(tokenStr string) (*Claims, bool) {
+	payloadB64, _, ok := strings.Cut(strings.TrimPrefix(tokenStr, TokenPrefix), ".")
+	if !ok {
+		return nil, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(payloadB64)
+	if err != nil {
+		return nil, false
+	}
+	var claims Claims
+	if json.Unmarshal(payload, &claims) != nil {
+		return nil, false
+	}
+	return &claims, true
+}
+
 // sign computes HMAC-SHA256 of the payload.
 func sign(payload, key []byte) []byte {
 	mac := hmac.New(sha256.New, key)

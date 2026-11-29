@@ -16,17 +16,16 @@ import (
 	"github.com/phoenixsec/phoenix/internal/fsutil"
 )
 
-// TestMain keeps every test away from the keys of whoever runs them.
-func TestMain(m *testing.M) {
+// useTestKeyDir keeps every test away from the keys of whoever runs them. It
+// returns what removes the folder. TestMain calls it.
+func useTestKeyDir() (cleanup func()) {
 	dir, err := os.MkdirTemp("", "phoenix-keys-")
 	if err != nil {
 		panic(err)
 	}
 	os.Setenv("PHOENIX_KEY_DIR", filepath.Join(dir, "keys"))
 	os.Unsetenv("PHOENIX_SEAL_KEY")
-	code := m.Run()
-	os.RemoveAll(dir)
-	os.Exit(code)
+	return func() { os.RemoveAll(dir) }
 }
 
 // keyServer is a server that knows one agent. registered is its seal key; nil

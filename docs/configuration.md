@@ -3,6 +3,8 @@
 ## Configuration reference
 
 The server reads a JSON config file. `config.example.json` is a starter template.
+It is the one named with `--config`, else with `PHOENIX_CONFIG`, else
+`/data/config.json`. A named file must exist, or the server refuses to start.
 The example binds to loopback (`127.0.0.1`), where plaintext HTTP is the safe,
 supported default. `server.listen` always serves plain HTTP; anything that
 crosses a wire uses the HTTPS endpoint, `https_listener`. The server starts
@@ -39,6 +41,7 @@ phoenix-server --check-config --config /data/config.json
 | `session.roles` | Named role definitions (see below) | — |
 | `access_requests.*` | Request-use grants: agents ask a human for temporary use of exact secrets (see below) | block missing = off |
 | `ssh_ca.*` | Short-lived SSH login certificates, approved through grants. See [SSH certificates](ssh-certificates.md) | block missing = off |
+| `machines.path` | Records of machines that run the [local service](local-service.md): hashes of their keys and what their sockets are. Made by `--init`, or when the first machine is added | `machines.json` next to the ACL file |
 | `onepassword.vault` | 1Password vault name | — |
 | `onepassword.service_account_token_env` | Token env var name | `OP_SERVICE_ACCOUNT_TOKEN` |
 | `onepassword.cache_ttl` | Runtime read/list cache duration | `60s` |
@@ -176,10 +179,10 @@ the server logs a loud startup warning if you do.
 
 ## One server per set of files
 
-`phoenix-server` keeps its store, ACL, grants and sessions in memory and
+`phoenix-server` keeps its store, ACL, grants, sessions and machines in memory and
 rewrites each file whole, so two servers on the same files would undo each
 other's writes. At start it locks every file it rewrites (store, ACL, grants
-file, sessions file, audit log) through an empty `<file>.lock` next to it, and
+file, sessions file, machines file, audit log) through an empty `<file>.lock` next to it, and
 refuses to start while another server holds one. Two servers may share an audit
 log if both have a negative `rotate_mb`, and a master key if their stores are
 separate. A shared key cannot be rotated (409) while both run: give the other
@@ -187,6 +190,36 @@ server its own copy of the key file first, because after a rotation the old key
 is the only one that opens its store.
 The lock ends with the process, however it ends; a leftover `.lock` file blocks
 nothing. On a filesystem without locks the server starts and logs a `WARNING`.
+
+**Upgrading and going back:** only v0.25.0 and newer lock. An older server neither
+makes nor checks a lock, so the two can run on the same files without an error and
+undo each other's writes. The same goes for an older server's `rotate-master` or
+`--protect-key`. Stop the old server before you start the new one on its files; to
+roll back, stop the new one before you start the old one.
+
+## A missing store, access list or machines file
+
+The server refuses to start, and `--check-config` fails, when `acl.path` is not
+there, or `store.path` or `machines.json` is not there although there was one
+before. That looks the same as an unmounted volume or a wrong path, and the next write would put an empty
+file in the place of the real one. Mount it, fix the path, or restore a backup; the
+message also says how to start empty on purpose. If the last check of a start finds
+`store.json` or `machines.json` after it was opened as missing, the server stops too:
+start it again.
+
+`phoenix-server --init` makes all three. Before v0.25.0 the first secret made the
+store, so an older install without secrets has none. The audit log and its archives
+tell that apart: a line about a secret that was written, handed over, changed or
+deleted means there was a store. Servers that share a log see each other's lines, so
+there an older one without secrets is refused until you make the empty store. If you
+delete audit archives, log to something that is not a file, or lose the log together
+with the store, the server cannot know and starts empty.
+
+`machines.json` goes by the same rule: a server from before v0.26.0 has none until
+its first machine is added, and a line about a machine that was added, enrolled,
+changed or removed, or about a request through its socket, means there was one. Until it exists every start reads the audit
+log and all its archives once more; if that takes long, or an archive cannot be
+read, make the file with `{"machines":{}}` in it.
 
 ## Audit log rotation
 
@@ -272,7 +305,8 @@ Set `"enabled": true` and point clients at `https://<host>:9443` with
 `PHOENIX_CA_CERT` set to `ca.crt`. Keep `server.listen` on loopback for local
 tools and health checks. `ca_cert` and `ca_key` are only read by
 `phoenix-server --reissue-cert`, which signs a new server certificate with
-extra names (SANs).
+extra names (SANs). If that is cut off, the server finds the new pair at the
+end of the key file, uses it and logs a warning: run `--reissue-cert` again.
 
 If you bind `server.listen` to a non-loopback address, the server still
 starts but logs a prominent `INSECURE TRANSPORT` warning: bearer tokens and
@@ -428,7 +462,7 @@ Removed in this release (see `RELEASE_NOTES.md` for why each went):
 | config | `tls` | `https_listener` |
 | config | `auth.mtls` | bearer tokens over `https_listener`; move `ca_cert`/`ca_key` into `https_listener` to keep `--reissue-cert` |
 | config | `attestation.token`, `attestation.nonce` | session roles; `source_ip` rules |
-| config | `attestation.local_agent` | nothing yet; the planned local Phoenix service replaces it |
+| config | `attestation.local_agent` | the [local service](local-service.md) on each machine |
 | config | `onepassword.enabled` | `store.backend: "1password"` (the connector stays) |
 | role | `step_up`, `step_up_ttl`, `elevates_acl`, `allowed_agents` | [access requests](access-requests.md) |
 | config | `dashboard.pin` | `dashboard.password_hash` (`phoenix-server --hash-password`) |

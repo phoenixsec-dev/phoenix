@@ -123,7 +123,7 @@ func TestReadOnlyBackendRejectsWrite(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("expected 405, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 405, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]string
@@ -145,7 +145,7 @@ func TestReadOnlyBackendRejectsDelete(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("expected 405, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 405, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -161,13 +161,13 @@ func TestReadOnlyBackendAllowsRead(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp store.Secret
 	json.NewDecoder(w.Body).Decode(&resp)
 	if resp.Value != "secret-val" {
-		t.Fatalf("expected 'secret-val', got %q", resp.Value)
+		t.Fatal("wrong value")
 	}
 }
 
@@ -184,7 +184,7 @@ func TestReadOnlyBackendAllowsList(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]interface{}
@@ -209,7 +209,7 @@ func TestListErrorReturns500(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("expected 500, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 500, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -223,7 +223,7 @@ func TestNonFileBackendRotationReturns501(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != http.StatusNotImplemented {
-		t.Fatalf("expected 501, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 501, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]string
@@ -265,7 +265,7 @@ func TestFileBackendParityViaInterface(t *testing.T) {
 		t.Fatalf("Get: %v", err)
 	}
 	if secret.Value != "value1" {
-		t.Fatalf("expected 'value1', got %q", secret.Value)
+		t.Fatal("wrong value")
 	}
 
 	// List via backend

@@ -197,12 +197,12 @@ func TestSSHRequestRules(t *testing.T) {
 		"login and a secret": {"ssh/build-1", "infra/other"},
 	} {
 		if r := post(paths...); r.code != http.StatusForbidden || r.body["code"] != CodeNotRequestable {
-			t.Errorf("%s: %d %v", name, r.code, r.body)
+			t.Errorf("%s: %d", name, r.code)
 		}
 	}
 	// deny_paths ["*"] keeps secrets out of this flow.
 	if r := post("infra/other"); r.body["code"] != CodeNotRequestable {
-		t.Errorf("secret under deny-all: %v", r.body)
+		t.Error("secret under deny-all")
 	}
 	// A denied secret read does not advertise request_use.
 	w := e.do("GET", "/v1/secrets/infra/other", deployerTok, "")
@@ -219,7 +219,7 @@ func TestSSHLoginAndSecretGrantsNeverCross(t *testing.T) {
 	const ip = "192.0.2.1"
 	e.loginGrant(t, deployerTok, "build-1", ip)
 	if w := e.do("GET", "/v1/secrets/ssh/build-1", deployerTok, "", "RemoteAddr: "+ip); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "planted") {
-		t.Fatalf("read through a login grant: %d %s", w.Code, w.Body.String())
+		t.Fatalf("read through a login grant: %d %s", w.Code, failBody(w.Body.String()))
 	}
 
 	// Same path as a login, approved for reading only, as an older server would
@@ -297,7 +297,7 @@ func TestSSHPrefixIsOrdinaryWhenOff(t *testing.T) {
 	id := e.request(t, courierTok, "ssh/deploy-key")
 	e.approve(t, id, "")
 	if w := e.sealedGet("ssh/deploy-key", courierTok); w.Code != http.StatusOK {
-		t.Fatalf("granted secret under ssh/: %d %s", w.Code, w.Body.String())
+		t.Fatalf("granted secret under ssh/: %d %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -394,14 +394,14 @@ func TestSSHMachinesList(t *testing.T) {
 	// not from another IP.
 	for _, c := range []struct{ tok, ip string }{{approverTok, ip}, {deployerTok, "192.0.2.9"}} {
 		if _, ok := e.machines(t, c.tok, c.ip)["machines"].([]any)[0].(map[string]any)["approved_until"]; ok {
-			t.Fatalf("approval shown to %s from %s", c.tok, c.ip)
+			t.Fatalf("approval shown to another caller from %s", c.ip)
 		}
 	}
 
 	body := e.do("GET", "/v1/ssh/machines", deployerTok, "", "RemoteAddr: "+ip).Body.String()
 	for _, leak := range []string{"192.0.2.20", "192.0.2.21", `"agent":"agent"`, "address", "user"} {
 		if strings.Contains(body, leak) {
-			t.Fatalf("list leaks %q: %s", leak, body)
+			t.Fatalf("list leaks %q", leak)
 		}
 	}
 	entries, _ := queryAPIAuditEntries(t, e.srv, adminTok)

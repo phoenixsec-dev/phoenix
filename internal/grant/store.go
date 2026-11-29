@@ -512,7 +512,8 @@ type CreateInput struct {
 
 // Create files a new pending request. It returns created=true for a new
 // request, or the existing request with created=false when the agent already
-// has an identical pending one (same sorted paths and action). While a request
+// has an identical pending one (same sorted paths, action and address: a grant
+// can be bound to the address). While a request
 // that brings a key is waiting, the same token asking with a different key is
 // refused and noted on it (SEAL_KEY_CONFLICT). A key on an identical request
 // that brought none makes a new request in place of the old one, so what a human
@@ -591,7 +592,7 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 			continue
 		}
 		if pending {
-			identical := r.Action == in.Action && slices.Equal(r.Paths, paths)
+			identical := r.Action == in.Action && r.SourceIP == in.SourceIP && slices.Equal(r.Paths, paths)
 			if keyConflict(r, in, paths) {
 				otherKey = append(otherKey, r)
 			}

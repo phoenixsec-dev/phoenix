@@ -372,8 +372,8 @@ Dashboard -> **Requests** -> **Revoke** (a grant) or **Remove** (an Always), or
 `phoenix grants revoke gnt_...` (the owning agent, or an approver). Revoke is
 idempotent. The very next use gets `403 GRANT_REVOKED` with next step
 `ask_user`. If either cannot be saved, the page says `REVOKE_NOT_DURABLE` in
-red: access is denied until the next restart but that is not saved, so fix the
-disk and do it again, or rotate the secret.
+red: access is denied but that is not saved, and a restart may bring it back. Fix
+the disk: the save is retried every 30 seconds, or do it again.
 
 Expiry and revoke are checked on every request (no cache). Replacing an agent's
 bearer token ends its grants: a grant is bound to the exact token that asked.
@@ -387,8 +387,8 @@ Deleting an agent revokes its grants first.
   child process) may have kept it. Rotate the secret if that matters.
 - It does not stop a process that is already running with the value in its
   environment.
-- If a revoke cannot be saved (`REVOKE_NOT_DURABLE`), it holds only until the
-  server restarts.
+- A revoke that cannot be saved (`REVOKE_NOT_DURABLE`) denies at once, but a
+  restart before a retry succeeds may bring the access back.
 
 ## Notifications
 
@@ -479,6 +479,10 @@ requests, so a restart does not reset them.
 
 ## The grants file and older servers
 
+Never run an older server and this one on the same files at once, also not for the
+moment of an upgrade or rollback: see
+[One server per set of files](configuration.md#one-server-per-set-of-files).
+
 `grants.json` keeps grants with a use limit in their own `limited_grants` map.
 A server older than use limits does not know that map: it opens the file, runs
 normally, never honours one of those grants, and drops them when it next saves.
@@ -537,7 +541,8 @@ Each denial has a `code` and a `next_step`. Full table:
 Other things to check:
 
 - **Grant approved but reads still fail:** same IP as the request
-  (`bind_source_ip`)? Same credential (a rotated token ends grants)?
+  (`bind_source_ip`)? Asked from two addresses, there are two requests: was the
+  right one approved? Same credential (a rotated token ends grants)?
   The same key file as the request? Any uses left (`phoenix whoami`)?
 - **No notification:** look for `access requests: notify for req_... failed`
   in the server log. Check `notify_url`, the token reference and that the
@@ -553,7 +558,7 @@ except `GET /v1/whoami`, which answers for a session too, showing its scope and 
 
 | Method + path | Does |
 |---|---|
-| `POST /v1/access-requests` | `{"paths":[...],"action":"read_value","reason":"...","ttl":"30m"}` -> `201` new, `200` identical one already pending. Optional `seal_public_key`: the agent's key, registered by a yes when it has none. The answer has `new_seal_key_fingerprint` when a yes will do that |
+| `POST /v1/access-requests` | `{"paths":[...],"action":"read_value","reason":"...","ttl":"30m"}` -> `201` new, `200` identical one already pending (same paths, action and address). Optional `seal_public_key`: the agent's key, registered by a yes when it has none. The answer has `new_seal_key_fingerprint` when a yes will do that |
 | `GET /v1/access-requests[?status=pending]` | Your own requests |
 | `GET /v1/access-requests/{id}` | One of yours (anything else is `404`), with `next_step` and `message` |
 | `GET /v1/grants[?include=inactive]` | Your own grants |

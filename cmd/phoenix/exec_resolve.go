@@ -24,8 +24,11 @@ type execResolved struct {
 
 // ownToken is the agent's own token when this process is working through a
 // role session minted from it, else "". Requests and grants belong to the
-// agent, never to a session.
+// agent, never to a session. A run that uses a socket has none.
 func ownToken() string {
+	if usesSocket() {
+		return ""
+	}
 	boot := os.Getenv("PHOENIX_TOKEN")
 	if os.Getenv("PHOENIX_ROLE") == "" || boot == "" || strings.HasPrefix(boot, "phxs_") {
 		return ""

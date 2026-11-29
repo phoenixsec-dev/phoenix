@@ -5,8 +5,8 @@
 # read-only, a restart, a second key, a lost key, No, and a replaced token.
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
-scenario_start 25 first-request-brings-the-key
-init_scenario 25
+scenario_start 29 first-request-brings-the-key
+init_scenario 29
 password="$(password_from_init "$RUN_DIR/init.out")"
 start_server
 
@@ -107,4 +107,4 @@ assert_contains "$(cat "$RUN_DIR/ask")" "$key" "the kept key is brought again"
 tap "$r4" time demo/first
 assert_secret "$(agent exec --env V=phoenix://demo/first -- sh -c 'printf %s "$V"')" synthetic-first "use with the new token"
 
-ok "Scenario 25 PASS"
+ok "Scenario 29 PASS"

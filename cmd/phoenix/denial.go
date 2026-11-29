@@ -84,6 +84,12 @@ var knownDenialCodes = map[string]bool{
 	"STORE_WRITE_FAILED": true, "REVOKE_NOT_DURABLE": true, "AGENT_DELETE_ACL_FAILED": true,
 	"CREDENTIAL_CHANGED": true, "ALWAYS_NOT_ALLOWED": true, "ACL_WRITE_FAILED": true,
 	"SEAL_KEY_EXISTS": true, "SEAL_KEY_CONFLICT": true, "SEAL_KEY_NOT_SHOWN": true,
+	// Machines.
+	"MACHINE_TLS_REQUIRED": true, "MACHINE_REQUEST_INVALID": true, "CALLER_FACTS_INVALID": true, "MACHINE_UNKNOWN": true,
+	"MACHINE_NOT_CONFIRMED": true, "MACHINE_ADDRESS": true, "NOT_RECOGNIZED": true, "IDENTITY_CHANGED": true,
+	"OPERATION_NOT_AVAILABLE": true, "MACHINE_RATE_LIMITED": true, "ENROL_CODE_INVALID": true, "ENROL_CODE_USED": true,
+	"ENROL_FINGERPRINT_MISMATCH": true, "ENROL_NOT_PENDING": true, "ENROL_ADDRESS_NEW": true, "MACHINE_EXISTS": true,
+	"MACHINE_ID_MISMATCH": true, "MACHINE_NOT_FOUND": true, "IDENTITY_NOT_FOUND": true, "SAVE_FAILED": true,
 }
 
 // denialHint returns the hint for a denial. The server's next_step is used

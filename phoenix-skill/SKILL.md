@@ -185,7 +185,7 @@ nothing, and no header or argument of yours can set them for your own calls.
 ### Export secrets
 
 ```bash
-phoenix export <prefix> -f env
+phoenix export <folder/> -f env
 ```
 
 Exports secrets under a prefix as `KEY=VALUE` pairs.
@@ -248,6 +248,9 @@ you asked for, and that your first request brings a new key. The answer says how
 
 When the time or uses run out, reads say `GRANT_EXPIRED`; request again only if
 you still need it.
+
+If `phoenix` says the local service doesn't recognize the caller or isn't set up,
+tell your human; don't look for another way in.
 
 ## Root on another machine
 

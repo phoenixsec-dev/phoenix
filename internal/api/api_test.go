@@ -98,7 +98,7 @@ func TestSetAndGetSecret(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("SET: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("SET: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	// Get the secret
@@ -108,13 +108,13 @@ func TestSetAndGetSecret(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("GET: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("GET: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var secret store.Secret
 	json.NewDecoder(w.Body).Decode(&secret)
 	if secret.Value != "my-secret-value" {
-		t.Fatalf("expected 'my-secret-value', got %q", secret.Value)
+		t.Fatal("wrong value")
 	}
 }
 
@@ -161,7 +161,7 @@ func TestAccessDenied(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 403 {
-		t.Fatalf("expected 403 for reader, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 403 for reader, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -182,7 +182,7 @@ func TestReaderCanReadAllowed(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("expected 200 for reader, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200 for reader, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -322,7 +322,7 @@ func TestGetInvalidPath(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 400 {
-		t.Fatalf("expected 400 for invalid path, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 400 for invalid path, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -335,7 +335,7 @@ func TestDeleteInvalidPath(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 400 {
-		t.Fatalf("expected 400 for invalid delete path, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 400 for invalid delete path, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -349,7 +349,7 @@ func TestSetInvalidPath(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 400 {
-		t.Fatalf("expected 400 for invalid set path, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 400 for invalid set path, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -387,7 +387,7 @@ func TestOversizedRequestBody(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for oversized body, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 400 for oversized body, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -415,7 +415,7 @@ func TestBearerDisabledRejectsTokenAuth(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 401 {
-		t.Fatalf("bearer disabled: expected 401, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("bearer disabled: expected 401, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -441,7 +441,7 @@ func TestRotateMasterKeyEndpoint(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("rotate: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("rotate: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]interface{}
@@ -462,13 +462,13 @@ func TestRotateMasterKeyEndpoint(t *testing.T) {
 		srv.ServeHTTP(w, req)
 
 		if w.Code != 200 {
-			t.Fatalf("GET %s after rotation: expected 200, got %d: %s", path, w.Code, w.Body.String())
+			t.Fatalf("GET %s after rotation: expected 200, got %d: %s", path, w.Code, failBody(w.Body.String()))
 		}
 
 		var secret store.Secret
 		json.NewDecoder(w.Body).Decode(&secret)
 		if secret.Value != "value-"+path {
-			t.Fatalf("GET %s after rotation: expected 'value-%s', got %q", path, path, secret.Value)
+			t.Fatalf("GET %s after rotation: wrong value", path)
 		}
 	}
 }
@@ -483,7 +483,7 @@ func TestRotateMasterKeyRequiresAdmin(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 403 {
-		t.Fatalf("reader rotate: expected 403, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("reader rotate: expected 403, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -516,7 +516,7 @@ func TestRotateMasterKeyBackupCreated(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("rotate: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("rotate: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]interface{}
@@ -547,7 +547,7 @@ func TestRotateMasterKeyEmptyStore(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("rotate empty: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("rotate empty: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]interface{}
@@ -583,7 +583,7 @@ func TestRotateMasterKeyFileWriteFailureRollsBack(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 500 {
-		t.Fatalf("expected 500 on key write failure, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 500 on key write failure, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	// Restore write permissions
@@ -596,13 +596,13 @@ func TestRotateMasterKeyFileWriteFailureRollsBack(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("GET after failed rotation: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("GET after failed rotation: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var secret store.Secret
 	json.NewDecoder(w.Body).Decode(&secret)
 	if secret.Value != "precious" {
-		t.Fatalf("secret value after rollback = %q, want 'precious'", secret.Value)
+		t.Fatal("wrong value")
 	}
 
 	// A subsequent rotation should succeed (state is clean)
@@ -612,7 +612,7 @@ func TestRotateMasterKeyFileWriteFailureRollsBack(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("retry rotation: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("retry rotation: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -632,7 +632,7 @@ func TestRotateMasterKeyPersistenceWithNewKey(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 200 {
-		t.Fatalf("rotate: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("rotate: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	// Load the new key from disk and verify it matches the provider
@@ -685,7 +685,7 @@ func TestResolveEndpoint(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("resolve: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("resolve: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]interface{}
@@ -693,13 +693,13 @@ func TestResolveEndpoint(t *testing.T) {
 
 	values := resp["values"].(map[string]interface{})
 	if values["phoenix://test/key1"] != "value1" {
-		t.Fatalf("key1 = %v, want 'value1'", values["phoenix://test/key1"])
+		t.Fatal("wrong value")
 	}
 	if values["phoenix://test/key2"] != "value2" {
-		t.Fatalf("key2 = %v, want 'value2'", values["phoenix://test/key2"])
+		t.Fatal("wrong value")
 	}
 	if values["phoenix://other/key3"] != "value3" {
-		t.Fatalf("key3 = %v, want 'value3'", values["phoenix://other/key3"])
+		t.Fatal("wrong value")
 	}
 
 	// No errors field when all succeed
@@ -733,7 +733,7 @@ func TestResolvePartialFailure(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("resolve: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("resolve: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]interface{}
@@ -741,7 +741,7 @@ func TestResolvePartialFailure(t *testing.T) {
 
 	values := resp["values"].(map[string]interface{})
 	if values["phoenix://test/exists"] != "exists" {
-		t.Fatalf("exists = %v, want 'exists'", values["phoenix://test/exists"])
+		t.Fatal("wrong value")
 	}
 	if len(values) != 1 {
 		t.Fatalf("expected 1 value, got %d", len(values))
@@ -784,7 +784,7 @@ func TestResolveACLEnforcement(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("resolve: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("resolve: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]interface{}
@@ -792,7 +792,7 @@ func TestResolveACLEnforcement(t *testing.T) {
 
 	values := resp["values"].(map[string]interface{})
 	if values["phoenix://test/readable"] != "reader-can-see" {
-		t.Fatalf("readable = %v", values["phoenix://test/readable"])
+		t.Fatal("wrong value")
 	}
 
 	errors := resp["errors"].(map[string]interface{})
@@ -843,7 +843,7 @@ func TestResolveAuditsAllPaths(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 200 {
-		t.Fatalf("resolve: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("resolve: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	// Query audit log for resolve entries
@@ -917,7 +917,7 @@ func queryAPIAuditEntries(t *testing.T, srv *Server, adminToken string) ([]apiAu
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("audit query: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("audit query: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 	raw := w.Body.String()
 	var auditResp struct {
@@ -947,7 +947,7 @@ func addSpoofedOpenClawHeaders(req *http.Request, rawSessionKey string) {
 	req.Header.Set("X-OpenClaw-Agent", "admin\nspoof")
 	req.Header.Set("X-OpenClaw-Session-Id", " session-123 ")
 	req.Header.Set("X-OpenClaw-Channel", "growth\tops")
-	req.Header.Set("X-OpenClaw-Requester-Sender", "aaron@example")
+	req.Header.Set("X-OpenClaw-Requester-Sender", "robin@example")
 	req.Header.Set("X-OpenClaw-Sender-Is-Owner", "true")
 	req.Header.Set("X-OpenClaw-Session-Key", rawSessionKey)
 	req.Header.Set("X-OpenClaw-Role", "admin")
@@ -981,7 +981,7 @@ func TestOpenClawHeadersCapturedAsSanitizedAuditMetadataOnly(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("setup: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("setup: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	rawSessionKey := "ocsk_DO_NOT_LOG_12345"
@@ -991,7 +991,7 @@ func TestOpenClawHeadersCapturedAsSanitizedAuditMetadataOnly(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("read: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("read: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	entries, rawAudit := queryAPIAuditEntries(t, srv, adminToken)
@@ -1010,7 +1010,7 @@ func TestOpenClawHeadersCapturedAsSanitizedAuditMetadataOnly(t *testing.T) {
 		"openclaw.agent":            "admin spoof",
 		"openclaw.session_id":       "session-123",
 		"openclaw.channel":          "growth ops",
-		"openclaw.requester_sender": "aaron@example",
+		"openclaw.requester_sender": "robin@example",
 		"openclaw.sender_is_owner":  "true",
 	}
 	if len(entry.Metadata) != len(expected) {
@@ -1035,7 +1035,7 @@ func TestOpenClawAgentHeaderDoesNotBypassACL(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("setup: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("setup: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	req = httptest.NewRequest("GET", "/v1/secrets/proxmox/admin-token", nil)
@@ -1044,7 +1044,7 @@ func TestOpenClawAgentHeaderDoesNotBypassACL(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
-		t.Fatalf("spoofed OpenClaw agent should not bypass ACL: got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("spoofed OpenClaw agent should not bypass ACL: got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	entries, _ := queryAPIAuditEntries(t, srv, adminToken)
@@ -1069,7 +1069,7 @@ func TestOpenClawHeadersDoNotSatisfyAttestationPolicy(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("setup: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("setup: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	p, err := policy.Load([]byte(`{"attestation":{"locked/*":{"source_ip":["10.9.9.9"]}}}`))
@@ -1085,7 +1085,7 @@ func TestOpenClawHeadersDoNotSatisfyAttestationPolicy(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
-		t.Fatalf("OpenClaw headers should not satisfy a source_ip policy: got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("OpenClaw headers should not satisfy a source_ip policy: got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	entries, _ := queryAPIAuditEntries(t, srv, adminToken)
@@ -1110,7 +1110,7 @@ func TestOpenClawSessionKeyDoesNotSatisfySealedPolicyOrLeak(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("setup: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("setup: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	p, err := policy.Load([]byte(`{"attestation":{"sealed/*":{"require_sealed":true}}}`))
@@ -1127,10 +1127,10 @@ func TestOpenClawSessionKeyDoesNotSatisfySealedPolicyOrLeak(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
-		t.Fatalf("OpenClaw session key should not satisfy sealed policy: got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("OpenClaw session key should not satisfy sealed policy: got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 	if !strings.Contains(w.Body.String(), `"code":"SEALED_REQUIRED"`) {
-		t.Fatalf("expected sealed policy denial, got: %s", w.Body.String())
+		t.Fatalf("expected sealed policy denial, got: %s", failBody(w.Body.String()))
 	}
 
 	entries, rawAudit := queryAPIAuditEntries(t, srv, adminToken)
@@ -1169,7 +1169,7 @@ func TestHermesHeadersCapturedAsSanitizedAuditMetadataOnly(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("setup: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("setup: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	req = httptest.NewRequest("GET", "/v1/secrets/test/hermes-meta", nil)
@@ -1178,7 +1178,7 @@ func TestHermesHeadersCapturedAsSanitizedAuditMetadataOnly(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("read: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("read: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	entries, _ := queryAPIAuditEntries(t, srv, adminToken)
@@ -1222,7 +1222,7 @@ func TestMissingHermesHeadersProduceNoMetadata(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("setup: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("setup: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	// Only one Hermes header set; the other four are absent.
@@ -1232,7 +1232,7 @@ func TestMissingHermesHeadersProduceNoMetadata(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("read: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("read: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	entries, _ := queryAPIAuditEntries(t, srv, adminToken)
@@ -1250,7 +1250,7 @@ func TestMissingHermesHeadersProduceNoMetadata(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("bare read: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("bare read: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 	if got := callerAuditMetadata(req); got != nil {
 		t.Fatalf("callerAuditMetadata with no headers = %+v, want nil", got)
@@ -1267,7 +1267,7 @@ func TestHermesHeaderValuesAreSanitizedAndCapped(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("setup: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("setup: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	req = httptest.NewRequest("GET", "/v1/secrets/test/hermes-oversize", nil)
@@ -1278,7 +1278,7 @@ func TestHermesHeaderValuesAreSanitizedAndCapped(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("read: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("read: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	entries, _ := queryAPIAuditEntries(t, srv, adminToken)
@@ -1307,7 +1307,7 @@ func TestHermesHeadersDoNotBypassACL(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("setup: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("setup: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	// reader may only read test/*; no Hermes header may change that.
@@ -1318,7 +1318,7 @@ func TestHermesHeadersDoNotBypassACL(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
-		t.Fatalf("spoofed Hermes headers should not bypass ACL: got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("spoofed Hermes headers should not bypass ACL: got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	entries, _ := queryAPIAuditEntries(t, srv, adminToken)
@@ -1344,7 +1344,7 @@ func TestOpenClawAndHermesFamiliesCoexist(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("setup: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("setup: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	rawSessionKey := "ocsk_BOTH_FAMILIES_DO_NOT_LOG"
@@ -1355,7 +1355,7 @@ func TestOpenClawAndHermesFamiliesCoexist(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("read: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("read: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	entries, rawAudit := queryAPIAuditEntries(t, srv, adminToken)
@@ -1370,7 +1370,7 @@ func TestOpenClawAndHermesFamiliesCoexist(t *testing.T) {
 		"openclaw.agent":            "admin spoof",
 		"openclaw.session_id":       "session-123",
 		"openclaw.channel":          "growth ops",
-		"openclaw.requester_sender": "aaron@example",
+		"openclaw.requester_sender": "robin@example",
 		"openclaw.sender_is_owner":  "true",
 		"hermes.profile":            "demomain",
 		"hermes.session_id":         "hermes-session-77",
@@ -1436,7 +1436,7 @@ func TestResolveEmptyRefs(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 400 {
-		t.Fatalf("empty refs: expected 400, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("empty refs: expected 400, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -1463,7 +1463,7 @@ func TestResolveDryRun(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("dry_run resolve: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("dry_run resolve: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]interface{}
@@ -1472,7 +1472,7 @@ func TestResolveDryRun(t *testing.T) {
 
 	val := values["phoenix://test/drykey"]
 	if val != "ok" {
-		t.Fatalf("dry_run should return 'ok', got %q", val)
+		t.Fatal("wrong value")
 	}
 	if val == "super-secret" {
 		t.Fatal("dry_run must NOT return the actual secret value")
@@ -1491,7 +1491,7 @@ func TestResolveDryRunNotFound(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]interface{}
@@ -1528,7 +1528,7 @@ func TestResolveDryRunAuditsAllPaths(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 200 {
-		t.Fatalf("dry-run resolve: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("dry-run resolve: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	// Query audit log
@@ -1620,7 +1620,7 @@ func TestAttestationSourceIPOnResolve(t *testing.T) {
 	json.NewDecoder(w.Body).Decode(&resp)
 	errors, _ := resp["errors"].(map[string]interface{})
 	if errors["phoenix://infra/db-pass"] != "attestation required" {
-		t.Fatalf("expected attestation required error, got: %v", resp)
+		t.Fatal("expected attestation required error")
 	}
 
 	// Resolve from allowed IP — should succeed
@@ -1637,7 +1637,7 @@ func TestAttestationSourceIPOnResolve(t *testing.T) {
 	json.NewDecoder(w.Body).Decode(&resp)
 	values := resp["values"].(map[string]interface{})
 	if values["phoenix://infra/db-pass"] != "ip-bound" {
-		t.Fatalf("expected 'ip-bound', got: %v", values)
+		t.Fatal("wrong value")
 	}
 }
 
@@ -1686,7 +1686,7 @@ func TestAttestationUnmatchedPathPasses(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("unmatched path should allow: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("unmatched path should allow: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -1831,7 +1831,7 @@ func TestAttestationEnforcedOnWrite(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 403 {
-		t.Fatalf("expected 403 for write from wrong IP, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 403 for write from wrong IP, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 	var errResp map[string]string
 	json.NewDecoder(w.Body).Decode(&errResp)
@@ -1851,7 +1851,7 @@ func TestAttestationEnforcedOnWrite(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("expected 200 for write from allowed IP, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200 for write from allowed IP, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -1883,7 +1883,7 @@ func TestAttestationEnforcedOnDelete(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 403 {
-		t.Fatalf("expected 403 for delete from wrong IP, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 403 for delete from wrong IP, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 	var errResp map[string]string
 	json.NewDecoder(w.Body).Decode(&errResp)
@@ -1902,7 +1902,7 @@ func TestAttestationEnforcedOnDelete(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("expected 200 for delete from allowed IP, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200 for delete from allowed IP, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -1939,7 +1939,7 @@ func TestStatusEndpoint(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]interface{}
@@ -2013,7 +2013,7 @@ func TestCreateAgentInvalidPermissions(t *testing.T) {
 			srv.ServeHTTP(w, req)
 
 			if w.Code != 400 {
-				t.Fatalf("expected 400 for %s, got %d: %s", tt.name, w.Code, w.Body.String())
+				t.Fatalf("expected 400 for %s, got %d: %s", tt.name, w.Code, failBody(w.Body.String()))
 			}
 		})
 	}
@@ -2035,7 +2035,7 @@ func TestCreateAgentValidPermissions(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -2101,7 +2101,7 @@ func setupTestServerWithGranularACL(t *testing.T) *Server {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 200 && w.Code != 201 {
-		t.Fatalf("seed secret: expected 200/201, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("seed secret: expected 200/201, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	return srv
@@ -2117,7 +2117,7 @@ func TestListOnlyAgentCannotReadValue(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("list: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("list: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 	var listResp struct {
 		Paths []string `json:"paths"`
@@ -2134,10 +2134,10 @@ func TestListOnlyAgentCannotReadValue(t *testing.T) {
 	srv.ServeHTTP(w2, req2)
 
 	if w2.Code != 403 {
-		t.Fatalf("read value: expected 403, got %d: %s", w2.Code, w2.Body.String())
+		t.Fatalf("read value: expected 403, got %d: %s", w2.Code, failBody(w2.Body.String()))
 	}
 	if !strings.Contains(w2.Body.String(), "read_value") {
-		t.Fatalf("error should mention read_value, got: %s", w2.Body.String())
+		t.Fatalf("error should mention read_value, got: %s", failBody(w2.Body.String()))
 	}
 
 	// Lister cannot resolve refs
@@ -2150,7 +2150,7 @@ func TestListOnlyAgentCannotReadValue(t *testing.T) {
 	srv.ServeHTTP(w3, req3)
 
 	if w3.Code != 200 {
-		t.Fatalf("resolve: expected 200 (with per-ref errors), got %d: %s", w3.Code, w3.Body.String())
+		t.Fatalf("resolve: expected 200 (with per-ref errors), got %d: %s", w3.Code, failBody(w3.Body.String()))
 	}
 	var resolveResp struct {
 		Values map[string]string `json:"values"`
@@ -2175,7 +2175,7 @@ func TestLegacyReadAgentBackcompat(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("list: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("list: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	// Legacy reader can read values
@@ -2185,7 +2185,7 @@ func TestLegacyReadAgentBackcompat(t *testing.T) {
 	srv.ServeHTTP(w2, req2)
 
 	if w2.Code != 200 {
-		t.Fatalf("read value: expected 200, got %d: %s", w2.Code, w2.Body.String())
+		t.Fatalf("read value: expected 200, got %d: %s", w2.Code, failBody(w2.Body.String()))
 	}
 }
 
@@ -2200,7 +2200,7 @@ func TestRemovedRoutesAnswerGone(t *testing.T) {
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, httptest.NewRequest(method, path, nil))
 		if w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "removed") {
-			t.Errorf("%s: got %d %s, want 410 with the reason", pattern, w.Code, w.Body.String())
+			t.Errorf("%s: got %d %s, want 410 with the reason", pattern, w.Code, failBody(w.Body.String()))
 		}
 	}
 }
@@ -2218,7 +2218,7 @@ func setupSealedTestServer(t *testing.T) (*Server, string, *crypto.SealKeyPair) 
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 200 {
-		t.Fatalf("setup secret: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("setup secret: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	// Generate a seal keypair for the reader agent
@@ -2239,7 +2239,7 @@ func TestGenerateKeyPairSuccess(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]string
@@ -2285,7 +2285,7 @@ func TestGenerateKeyPairNeedsClientPublicKey(t *testing.T) {
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, req)
 		if w.Code != 400 {
-			t.Fatalf("%s: expected 400, got %d: %s", body, w.Code, w.Body.String())
+			t.Fatalf("%s: expected 400, got %d: %s", body, w.Code, failBody(w.Body.String()))
 		}
 	}
 	if stored, _ := srv.acl.GetAgentSealKey("reader"); stored != "" {
@@ -2313,7 +2313,7 @@ func TestGenerateKeyPairRotationRequiresForce(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 409 {
-		t.Fatalf("second gen without force: expected 409, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("second gen without force: expected 409, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	// With force=true should succeed
@@ -2323,7 +2323,7 @@ func TestGenerateKeyPairRotationRequiresForce(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 200 {
-		t.Fatalf("gen with force: expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("gen with force: expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -2375,7 +2375,7 @@ func TestGetSealKey(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]string
@@ -2403,7 +2403,7 @@ func TestSealedGetResponse(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]interface{}
@@ -2433,7 +2433,7 @@ func TestSealedGetResponse(t *testing.T) {
 		t.Fatalf("OpenSealedEnvelope: %v", err)
 	}
 	if payload.Value != "sealed-test-value" {
-		t.Errorf("decrypted value = %q, want %q", payload.Value, "sealed-test-value")
+		t.Error("wrong value")
 	}
 }
 
@@ -2446,7 +2446,7 @@ func TestSealedGetResponseLogsSealedSuccess(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 200 {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	req = httptest.NewRequest("GET", "/v1/audit", nil)
@@ -2490,7 +2490,7 @@ func TestGetResponseWithoutSealLogsUnsealedSuccess(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 200 {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	req = httptest.NewRequest("GET", "/v1/audit", nil)
@@ -2539,7 +2539,7 @@ func TestSealedResolveResponse(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]interface{}
@@ -2567,7 +2567,7 @@ func TestSealedResolveResponse(t *testing.T) {
 		t.Fatalf("OpenSealedEnvelope: %v", err)
 	}
 	if payload.Value != "sealed-test-value" {
-		t.Errorf("decrypted value = %q, want %q", payload.Value, "sealed-test-value")
+		t.Error("wrong value")
 	}
 	if payload.Ref != "phoenix://test/sealed-secret" {
 		t.Errorf("ref = %q, want %q", payload.Ref, "phoenix://test/sealed-secret")
@@ -2586,7 +2586,7 @@ func TestSealedResolveResponseLogsSealedSuccess(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 200 {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	req = httptest.NewRequest("GET", "/v1/audit", nil)
@@ -2633,7 +2633,7 @@ func TestResolveResponseWithoutSealLogsUnsealedSuccess(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 200 {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	req = httptest.NewRequest("GET", "/v1/audit", nil)
@@ -2679,7 +2679,7 @@ func TestPlaintextFallbackWithoutSealHeader(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]interface{}
@@ -2689,7 +2689,7 @@ func TestPlaintextFallbackWithoutSealHeader(t *testing.T) {
 		t.Fatal("sealed_value should not be present without seal header")
 	}
 	if resp["value"] != "sealed-test-value" {
-		t.Errorf("value = %v, want %q", resp["value"], "sealed-test-value")
+		t.Error("wrong value")
 	}
 }
 
@@ -2703,7 +2703,7 @@ func TestMalformedSealHeaderRejected(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 400 {
-		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 400, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -2720,10 +2720,10 @@ func TestMismatchedSealKeyRejected(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 400 {
-		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 400, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 	if !strings.Contains(w.Body.String(), "does not match") {
-		t.Errorf("expected 'does not match' error, got: %s", w.Body.String())
+		t.Errorf("expected 'does not match' error, got: %s", failBody(w.Body.String()))
 	}
 }
 
@@ -2746,10 +2746,10 @@ func TestUnregisteredAgentSealKeyRejected(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 400 {
-		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 400, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 	if !strings.Contains(w.Body.String(), "no registered seal key") {
-		t.Errorf("expected 'no registered seal key' error, got: %s", w.Body.String())
+		t.Errorf("expected 'no registered seal key' error, got: %s", failBody(w.Body.String()))
 	}
 }
 
@@ -2775,10 +2775,10 @@ func TestRequireSealedPolicyDeniesWithoutKey(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 403 {
-		t.Fatalf("expected 403, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 403, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 	if !strings.Contains(w.Body.String(), `"code":"SEALED_REQUIRED"`) {
-		t.Errorf("expected 'sealed response required' in error, got: %s", w.Body.String())
+		t.Errorf("expected 'sealed response required' in error, got: %s", failBody(w.Body.String()))
 	}
 }
 
@@ -2808,7 +2808,7 @@ func TestRequireSealedPolicyAllowsWithKey(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -2825,7 +2825,7 @@ func TestDryRunUnchangedWithSealKey(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var resp map[string]interface{}
@@ -2837,7 +2837,7 @@ func TestDryRunUnchangedWithSealKey(t *testing.T) {
 		t.Fatal("expected values map in dry_run response")
 	}
 	if vals["phoenix://test/sealed-secret"] != "ok" {
-		t.Errorf("dry_run value = %v, want %q", vals["phoenix://test/sealed-secret"], "ok")
+		t.Error("wrong value")
 	}
 	if _, ok := resp["sealed_values"]; ok {
 		t.Fatal("sealed_values should not be present in dry_run response")
@@ -2979,7 +2979,7 @@ func mintTestSession(t *testing.T, srv *Server, adminToken, role string) string 
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 200 {
-		t.Fatalf("session mint: status %d, body: %s", w.Code, w.Body.String())
+		t.Fatalf("session mint: status %d, body: %s", w.Code, failBody(w.Body.String()))
 	}
 	var result struct {
 		SessionToken string `json:"session_token"`
@@ -2998,7 +2998,7 @@ func TestHandleSessionRenew(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("renew: status %d, body: %s", w.Code, w.Body.String())
+		t.Fatalf("renew: status %d, body: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var result struct {
@@ -3129,7 +3129,7 @@ func TestSessionRenewLocalityRecheck(t *testing.T) {
 
 	// httptest uses 192.0.2.1 (non-loopback), so "local" bootstrap should fail
 	if w.Code != 403 {
-		t.Fatalf("expected 403 for non-local mint with local-only trust, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 403 for non-local mint with local-only trust, got %d: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var result struct {
@@ -3172,7 +3172,7 @@ func TestHandleSessionRenewExpired(t *testing.T) {
 
 	// Should fail with 401 (token expired during auth)
 	if w.Code != 401 {
-		t.Fatalf("status = %d, want 401, body: %s", w.Code, w.Body.String())
+		t.Fatalf("status = %d, want 401, body: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -3192,7 +3192,7 @@ func TestSessionListAdmin(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("status = %d, want 200, body: %s", w.Code, w.Body.String())
+		t.Fatalf("status = %d, want 200, body: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var result struct {
@@ -3238,7 +3238,7 @@ func TestSessionListSelfOnly(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("status = %d, want 200, body: %s", w.Code, w.Body.String())
+		t.Fatalf("status = %d, want 200, body: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var result struct {
@@ -3267,7 +3267,7 @@ func TestSessionListSessionToken(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("status = %d, want 200, body: %s", w.Code, w.Body.String())
+		t.Fatalf("status = %d, want 200, body: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var result struct {
@@ -3307,7 +3307,7 @@ func TestSessionRevokeAdmin(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("revoke: status = %d, want 200, body: %s", w.Code, w.Body.String())
+		t.Fatalf("revoke: status = %d, want 200, body: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var revokeResult struct {
@@ -3359,7 +3359,7 @@ func TestSessionRevokeSelf(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("self-revoke: status = %d, want 200, body: %s", w.Code, w.Body.String())
+		t.Fatalf("self-revoke: status = %d, want 200, body: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -3413,7 +3413,7 @@ func TestSessionRevokeOtherDenied(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 403 {
-		t.Fatalf("expected 403, got %d, body: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 403, got %d, body: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -3442,7 +3442,7 @@ func TestSessionInfo(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 200 {
-		t.Fatalf("info: status = %d, want 200, body: %s", w.Code, w.Body.String())
+		t.Fatalf("info: status = %d, want 200, body: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var info struct {
@@ -3483,7 +3483,7 @@ func TestSessionRevokedDeniesAccess(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 200 {
-		t.Fatalf("get before revoke: status %d, body: %s", w.Code, w.Body.String())
+		t.Fatalf("get before revoke: status %d, body: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	// Get session ID and revoke
@@ -3515,7 +3515,7 @@ func TestSessionRevokedDeniesAccess(t *testing.T) {
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 401 {
-		t.Fatalf("expected 401 for revoked session, got %d, body: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 401 for revoked session, got %d, body: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -3589,7 +3589,7 @@ func TestSessionTokenCannotInspectSiblingSession(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 403 {
-		t.Fatalf("expected 403 for sibling session info, got %d, body: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 403 for sibling session info, got %d, body: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	// Session token 1 (dev) tries to revoke the writer session — should be denied
@@ -3599,7 +3599,7 @@ func TestSessionTokenCannotInspectSiblingSession(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 403 {
-		t.Fatalf("expected 403 for sibling session revoke, got %d, body: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 403 for sibling session revoke, got %d, body: %s", w.Code, failBody(w.Body.String()))
 	}
 }
 
@@ -3634,7 +3634,7 @@ func TestSessionExpiredStructuredDenial(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 401 {
-		t.Fatalf("expected 401, got %d, body: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 401, got %d, body: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var result struct {
@@ -3677,7 +3677,7 @@ func TestSessionRevokedStructuredDenial(t *testing.T) {
 	srv.ServeHTTP(w, req)
 
 	if w.Code != 401 {
-		t.Fatalf("expected 401, got %d, body: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 401, got %d, body: %s", w.Code, failBody(w.Body.String()))
 	}
 
 	var result struct {
@@ -3721,7 +3721,7 @@ func TestSessionTokenBlockedOnAdminEndpoints(t *testing.T) {
 		srv.ServeHTTP(w, req)
 
 		if w.Code != 401 {
-			t.Errorf("%s %s: expected 401, got %d, body: %s", ep.method, ep.path, w.Code, w.Body.String())
+			t.Errorf("%s %s: expected 401, got %d, body: %s", ep.method, ep.path, w.Code, failBody(w.Body.String()))
 			continue
 		}
 
@@ -3746,7 +3746,7 @@ func TestResolveRefusesRemovedNonceFields(t *testing.T) {
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, req)
 		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "removed") {
-			t.Errorf("%s: got %d %s, want 400 naming the removal", field, w.Code, w.Body.String())
+			t.Errorf("%s: got %d %s, want 400 naming the removal", field, w.Code, failBody(w.Body.String()))
 		}
 	}
 }
@@ -3764,7 +3764,7 @@ func TestGetSecretWildcardIsUsageError(t *testing.T) {
 			w := httptest.NewRecorder()
 			srv.ServeHTTP(w, req)
 			if w.Code != 400 || !strings.Contains(w.Body.String(), "wildcards are not secret names; to list a folder, end the path with /") {
-				t.Errorf("%s as %s: %d %s", p, tok, w.Code, w.Body.String())
+				t.Errorf("%s: %d %s", p, w.Code, failBody(w.Body.String()))
 			}
 		}
 	}
@@ -3779,7 +3779,7 @@ func TestSetSecretRefusesStar(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "not allowed in secret names") {
-		t.Fatalf("PUT a*b: %d %s", w.Code, w.Body.String())
+		t.Fatalf("PUT a*b: %d %s", w.Code, failBody(w.Body.String()))
 	}
 	if _, err := srv.backend.Get("review/a*b"); err == nil {
 		t.Fatal("secret with * was stored")

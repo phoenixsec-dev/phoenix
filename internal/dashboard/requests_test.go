@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/grant"
+	"github.com/phoenixsec/phoenix/internal/machine"
 	"github.com/phoenixsec/phoenix/internal/policy"
 )
 
@@ -313,6 +315,98 @@ func TestRemoveSaysWhatIsLeft(t *testing.T) {
 		e.acl.UpdateAgent("courier", "courier-token", []acl.Permission{{Path: "infra/*", Actions: []acl.Action{acl.ActionReadValue}}})
 	}); got != "removed-still" {
 		t.Errorf("another rule: %q", got)
+	}
+}
+
+// A grant ends with the token it was given to, so once that is replaced no page
+// may call it open. A revoke that is not saved yet stays, to be tried again.
+func TestGrantOfReplacedTokenIsNotOpen(t *testing.T) {
+	e := newAccessEnv(t)
+	always := e.request(t, "always", 30*time.Minute, "infra/a", "infra/b")
+	if code := redirectParam(t, e.answer(t, always.ID, "always", nil), "error"); code != "" {
+		t.Fatal(code)
+	}
+	timed := e.request(t, "timed", 30*time.Minute, "infra/a", "infra/missing")
+	if code := redirectParam(t, e.answer(t, timed.ID, "time", nil), "error"); code != "" {
+		t.Fatal(code)
+	}
+	isOpen := func() (onSecret, onRequests bool) {
+		onSecret = strings.Contains(e.get(t, "/dashboard/secrets/open?path=infra/a"), "temporary, ")
+		return onSecret, len(e.h.requestsView("").Active) > 0
+	}
+	if s, r := isOpen(); !s || !r {
+		t.Fatalf("before: on the secret %v, on Requests %v", s, r)
+	}
+	a, err := e.acl.GetAgent("courier")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.acl.UpdateAgent("courier", "new-token", a.Permissions); err != nil {
+		t.Fatal(err)
+	}
+	if s, r := isOpen(); s || r {
+		t.Errorf("after the token was replaced: on the secret %v, on Requests %v", s, r)
+	}
+	w := e.post(t, "/dashboard/requests/always/remove", url.Values{"agent": {"courier"}, "path": {"infra/a"}, "request": {always.ID}}, true)
+	if got := redirectParam(t, w, "done"); got != "removed" {
+		t.Errorf("removing Always: %q, want removed", got)
+	}
+	e.fs.fail.Store(true)
+	rq, _ := e.gs.GetRequest(timed.ID)
+	e.post(t, "/dashboard/requests/grants/"+rq.GrantID+"/revoke", nil, true)
+	if v := e.h.requestsView("").Active; len(v) != 1 || !v[0].Revoked {
+		t.Errorf("unsaved revoke: %+v", v)
+	}
+}
+
+// An agent whose token is gone can read nothing, whatever its rules say, unless
+// a confirmed machine has a socket for exactly that identity.
+func TestAgentWithoutTokenIsNoReader(t *testing.T) {
+	e := newAccessEnv(t)
+	rules := []acl.Permission{{Path: "infra/*", Actions: []acl.Action{acl.ActionReadValue}}}
+	e.acl = acl.NewFromConfig(&acl.ACLConfig{Agents: map[string]acl.Agent{
+		"courier": {Name: "courier", Serial: "serial-1", Permissions: rules}, "other": {Name: "other", TokenHash: "x", Permissions: rules}}})
+	e.h.deps.ACL = e.acl
+	if got := e.h.secretReaders("infra/a"); len(got) != 1 || got[0].Agent != "other" {
+		t.Errorf("readers = %+v, want only other", got)
+	}
+	if e.h.canRead("courier", "infra/a") {
+		t.Error("an agent without a token is said to read")
+	}
+
+	ms, err := machine.Open(machine.Options{Path: filepath.Join(t.TempDir(), "machines.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.h.deps.Machines = ms
+	added, err := ms.Add("box", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.Allow("box", added.ID, "app", "courier", "serial-1"); err != nil {
+		t.Fatal(err)
+	}
+	if e.h.canRead("courier", "infra/a") {
+		t.Error("read through a machine nobody confirmed")
+	}
+	hash := crypto.HashToken("fake-key")
+	if _, err := ms.Enroll(added.Code, hash, "box", "192.0.2.7"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ms.Confirm("box", added.EnrolmentID, machine.Fingerprint(hash), false, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.h.secretReaders("infra/a"); len(got) != 2 || got[0].Agent != "courier" {
+		t.Errorf("readers = %+v, want the socket's identity too", got)
+	}
+	if e.h.canRead("courier", "other/a") {
+		t.Error("a socket reads outside its identity's rules")
+	}
+	if _, err := ms.Allow("box", added.ID, "app", "courier", "serial-0"); err != nil {
+		t.Fatal(err)
+	}
+	if e.h.canRead("courier", "infra/a") {
+		t.Error("a socket of an earlier identity with the same name counts")
 	}
 }
 

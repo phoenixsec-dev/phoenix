@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/phoenixsec/phoenix/internal/acl"
+	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/store"
 )
 
@@ -153,11 +154,17 @@ func (s *Server) handleSecretMetadata(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	if s.writeLoginEnded(w, r, info) { // before saying whether it is there
+		return
+	}
 	if !slices.Contains(paths, path) {
 		jsonError(w, "secret not found", http.StatusNotFound)
 		return
 	}
 	m, err := s.backend.Metadata(path)
+	if s.writeLoginEnded(w, r, info) {
+		return
+	}
 	if err == store.ErrSecretNotFound {
 		jsonError(w, "secret not found", http.StatusNotFound)
 		return
@@ -267,9 +274,7 @@ func (s *Server) auditDescribe(r *http.Request, info *authInfo, path, ip string,
 		md = map[string]string{}
 	}
 	md["changed"] = strings.Join(fields, ",")
-	if info.UsedSession {
-		s.logAudit(s.audit.LogSessionAllowedWithMetadata(info.Agent, "describe", path, ip, info.SessionID, md))
-		return
-	}
-	s.logAudit(s.audit.LogAllowedWithMetadata(info.Agent, "describe", path, ip, md))
+	s.logAudit(s.writeAudit(r, audit.Entry{
+		Agent: info.Agent, Action: "describe", Path: path, Status: "allowed", IP: ip, SessionID: info.SessionID, Metadata: md,
+	}))
 }

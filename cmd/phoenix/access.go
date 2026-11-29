@@ -78,6 +78,9 @@ type grantView struct {
 // run on the agent's own identity, so PHOENIX_ROLE is ignored (no session is
 // minted) and a phxs_ session token is refused before anything is sent.
 func requireBootstrapAuth() error {
+	if err := refuseInSocketMode(); err != nil {
+		return err
+	}
 	if strings.HasPrefix(token, "phxs_") {
 		return fmt.Errorf("access requests and grants use the agent's own identity (bootstrap PHOENIX_TOKEN), not a phxs_ session token")
 	}
@@ -377,8 +380,11 @@ func waitForDecisionTo(w io.Writer, rq accessRequestView) error {
 // cmdWhoami prints who the server thinks this CLI is, its ACL rules, its
 // active grants and pending requests.
 func cmdWhoami(args []string) error {
-	if err := requireAuth(); err != nil {
+	if err := requireAnyAuth(); err != nil {
 		return err
+	}
+	if usesSocket() {
+		return whoamiOverSocket()
 	}
 	var w struct {
 		Agent      string   `json:"agent"`

@@ -140,6 +140,12 @@ If the sessions file cannot be saved after the change, the sessions are still
 dead, also after a restart, because the ACL no longer holds their credential. The
 server logs it and tries again every minute.
 
+The same goes for every other save of that file on a full disk. The server starts,
+and minting and renewing work, from memory: the log says `WARNING` and the save is
+retried every minute. A restart before that forgets such a session, and the client
+mints another. A revoke that could not be saved denies at once, answers an error
+that says so and is retried too.
+
 ### Expiry
 
 Sessions expire after their TTL. Expired tokens receive a structured
@@ -301,7 +307,8 @@ Sessions survive a server restart:
 
 Sessions still end when the signing key changes: after `phoenix rotate-master`
 (at the next restart) and at every restart with the 1Password backend, which
-has no master key (the server logs a warning at start).
+has no master key (the server logs a warning at start). A revoked session's token
+keeps getting `SESSION_REVOKED` then too.
 
 The CLI and `phoenix mcp-server` recover from that on their own. When a role
 session gets `SESSION_INVALID` or `SESSION_EXPIRED`, they drop it from

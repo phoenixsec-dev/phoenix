@@ -34,13 +34,30 @@ builds:
     ldflags:
       - -s -w
 
+  # The per-machine service is for Linux only.
+  - id: phoenix-local
+    main: ./cmd/phoenix-local/
+    binary: phoenix-local
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+
 archives:
   - id: default
     formats: [tar.gz]
+    # Linux archives hold phoenix-local too, macOS ones do not.
+    allow_different_binary_count: true
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - README.md
       - LICENSE
+      - scripts/install-local.sh
 
 checksum:
   name_template: "checksums.txt"

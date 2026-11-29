@@ -32,6 +32,9 @@ type AccessApprover interface {
 	// NewSealKey is the key a yes would register, or blocked when the agent has
 	// a different one and a yes is refused.
 	NewSealKey(rq grant.Request) (key string, blocked bool)
+	// GrantTokenCurrent reports whether the agent still has the token the
+	// grant was given to; without it the grant opens nothing.
+	GrantTokenCurrent(g grant.Grant) bool
 	// AccessRequestSettings is the access_requests config in force now.
 	AccessRequestSettings() config.AccessRequestsSettings
 }

@@ -258,14 +258,12 @@ func randomSerial() (*big.Int, error) {
 
 // Save writes a CertBundle to the given files. The server certificate and key
 // are written in place, so that whoever the owner lets read them (mode, owner,
-// ACL) still can, and nobody else. They can always be made again: if this is
-// cut off, run --reissue-cert again.
+// ACL) still can, and nobody else. Wherever that is cut off, LoadServerPair
+// still finds a pair (see pair.go). While both files cannot be
+// opened and the key locked, a pair that is there is not changed.
 func (b *CertBundle) Save(certPath, keyPath, caPath string) error {
-	if err := os.WriteFile(certPath, b.CertPEM, 0644); err != nil {
-		return fmt.Errorf("writing cert: %w", err)
-	}
-	if err := os.WriteFile(keyPath, b.KeyPEM, 0600); err != nil {
-		return fmt.Errorf("writing key: %w", err)
+	if err := b.savePair(certPath, keyPath); err != nil {
+		return err
 	}
 	// The CA certificate cannot be made again and --reissue-cert just read it
 	// from there, so it is only written where it is missing or differs.

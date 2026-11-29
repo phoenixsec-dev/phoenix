@@ -22,6 +22,7 @@
 - Master key passphrase protection and rotation
 - Internal CA for the HTTPS server certificate
 - OpenClaw SecretRef exec provider (`phoenix openclaw-exec-provider`)
+- Local service (`phoenix-local`): containers and services read secrets through a socket of their own, without a token
 
 ## Planned (Near-Term)
 
@@ -38,6 +39,11 @@ See `docs/reference-only-enforcement-design.md` for the design RFC.
 CLI support for re-issuing the server TLS certificate with custom SANs
 (LAN IPs, hostnames), simplifying multi-host deployment without external
 certificate tooling.
+
+### Local Service: More Callers
+
+Agents through the [local service](local-service.md): reading one secret, listing,
+writing, MCP and access requests, and recognizing a caller by its login.
 
 ### SDK Publishing
 

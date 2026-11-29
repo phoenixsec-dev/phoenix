@@ -74,6 +74,9 @@ inside the envelope.
    File permissions and host hardening matter for confidentiality.
 4. **Browser** → **Dashboard** (when enabled)
    Cookie-based auth with separate credential. See "Dashboard attack surface" below.
+5. **Container or service** → **the machine's local service** → **Phoenix API**
+   (when used) The socket a caller came in on says which identity it is. See "Local
+   service" below.
 
 ## Threats Phoenix addresses
 
@@ -283,12 +286,29 @@ Phoenix does about them.
 | Compromised agent | `require_sealed` sends granted values only sealed to the agent's own registered seal key | Sealed-only does **not** stop a compromised agent: it holds its own seal private key and can decrypt and leak the value. Sealing protects the value on the wire and in tool output, not from the agent itself |
 | Unseal after the grant ends | Grant-only access never makes `allow_unseal` true, so an envelope cached while the grant was active cannot be unsealed by plugin unseal tools later | |
 | Name reuse after agent delete | Delete revokes the agent's grants first, under one lock; grants are bound to the credential that asked | |
-| Lost revoke / phantom grant | Nothing is published before it is saved. A revoke denies at once in memory even if the save fails, and a failed revoke is reported as `REVOKE_NOT_DURABLE`, never as success | **Double disk fault on approve:** if the directory fsync fails after the rename *and* writing the old state back also fails, an approval reported as failed may still be on disk and take effect after a restart. The error message says so; check the grants list and revoke it |
+| Lost revoke / phantom grant | Nothing is published before it is saved. A revoke denies at once in memory even if the save fails, and a failed revoke is reported as `REVOKE_NOT_DURABLE`, never as success | **Double disk fault on approve:** if the directory fsync fails after the rename *and* writing the old state back also fails, an approval reported as failed may still be on disk and take effect after a restart. The error message says so; check the grants list and revoke it. The access list has the same window, until its save is retried (every 30 seconds): after such a double fault a restart can bring in a new agent, token, seal key or permissions that were answered with an error |
 | Audit loss | An "attempt" line is written before each change and the "committed" line after; committed lines that fail are retried every 30 seconds (at least once) | **No audit hash chain.** Someone with write access to the audit log can edit or delete lines without detection. Accepted inside the LAN envelope |
 | Grants file tampering | `grants.json` is mode `0600`, owned by the server user, same trust level as `acl.json` | Not a new boundary: whoever can write it can already write the ACL |
 | Notification leaks | The notify hook sends agent name, action, number of paths, request id and a dashboard link. Paths only when `notify_include_paths` is on. The ping for a secret shown or copied in the dashboard always names the secret, with the login's ID, device and address, never the value. The reason is never sent. No approve links, no tokens in URLs. The ntfy token comes from Phoenix at send time and is never logged. Redirects are not followed | Whoever can read the notification topic learns that an agent asked for something, and when, and which secrets the owner opens in the dashboard (`dashboard.notify_on_reveal: false` stops that) |
 | Revoke after use | Revoke and expiry are checked on every request | Revoking cannot take back a value already delivered. Rotate the secret if that matters |
 | Shared dashboard credential | Unchanged (see above). Approvals are recorded as `dashboard@<ip>` | Anyone with the dashboard password can approve any request |
+
+## Local service
+
+[`phoenix-local`](local-service.md) holds one key for a machine and tells the server
+which socket a request came in on. The server believes it, for sockets an admin
+allowed on that machine, and marks such reads `attested: true`.
+
+| Threat | Mitigation | Residual risk |
+|--------|-----------|---------------|
+| A caller claims to be somebody else | The service uses nothing the caller says about itself. Its `Authorization` and identity headers are dropped, and the socket decides | Anything that can use a socket is that identity, and can read all it may read |
+| Something keepable is made through a socket | Two reads only (resolve, whoami), refused both by the service and by the server before the key is looked at. No session, grant, list or write | A value that was read can be kept |
+| Same user number on the host | Sockets are in a folder closed to other logins | `/proc/<pid>/root/` of a process reaches its socket for a login with the same number. Run socket holders as root inside the container or as a number no login has; units that share a login are not separated |
+| Machine key stolen | Mode 0640, root and the service only, and the group is checked to be empty. HTTPS only, from the address it enrolled from unless an admin set others (`phoenix machine addresses`), refused at the next request after `machine remove` | Root, or who reads a backup, can act as every socket of that machine from an allowed address. NAT and proxies share an address |
+| Wrong machine confirmed | One-time code (10 minutes), and the admin types what the machine's own screen shows; a new address stops the confirm | An admin who takes the string from somewhere else than the screen |
+| The service itself is broken into | It runs under its own login with no special permissions, and cannot change its key, settings or program | It can act as every socket of that machine |
+| A name is used again | The server ties a socket to one identity, not to its name: deleting and re-making an identity needs a new `allow` | A folder still mounted by an old container opens as the name's new identity |
+| Flooding | 16 requests at once, 8 per user number, never queued. Wrong machine keys have a limiter of their own | One socket holder can slow the others on its machine |
 
 ## Sealed responses
 
