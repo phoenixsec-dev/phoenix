@@ -99,12 +99,14 @@ func mcpToolPermissions(args json.RawMessage, logger *log.Logger) (string, bool)
 		if err := ownJSON("GET", "/v1/agents/"+escapeSegment(p.Agent)+"/permissions", nil, &v); err != nil {
 			return mcpErr(err)
 		}
+		// Paths are shown whole and exact (listPath), so two long or
+		// look-alike rules never print the same.
 		lines := []string{"agent: " + cleanPath(p.Agent)}
 		for _, r := range v.Permissions {
-			lines = append(lines, "rule: "+cleanPath(r.Path)+":"+actionList(r.Actions))
+			lines = append(lines, "rule: "+listPath(r.Path)+":"+actionList(r.Actions))
 		}
 		for _, r := range v.Always {
-			lines = append(lines, "always: "+cleanPath(r.Path)+":"+actionList(r.Actions)+" (removed only on the Requests page)")
+			lines = append(lines, "always: "+listPath(r.Path)+":"+actionList(r.Actions)+" (removed only on the Requests page)")
 		}
 		return strings.Join(lines, "\n"), false
 	}
@@ -146,7 +148,7 @@ func mcpToolPolicyRule(args json.RawMessage, logger *log.Logger) (string, bool) 
 			return mcpErr(err)
 		}
 		// One line per rule, each field cleaned on its own, so a long list
-		// is never cut short.
+		// is never cut short. Keys are shown whole and exact (listPath).
 		lines := []string{"file: " + cleanPath(v.File)}
 		keys := make([]string, 0, len(v.Rules))
 		for k := range v.Rules {
@@ -159,7 +161,7 @@ func mcpToolPolicyRule(args json.RawMessage, logger *log.Logger) (string, bool) 
 			if len(r.AllowedIPs) > 0 {
 				ips = cleanList(r.AllowedIPs, ",")
 			}
-			lines = append(lines, fmt.Sprintf("rule %s: source_ip=%s require_sealed=%v allow_unseal=%v", cleanPath(k), ips, r.RequireSealed, r.AllowUnseal))
+			lines = append(lines, fmt.Sprintf("rule %s: source_ip=%s require_sealed=%v allow_unseal=%v", listPath(k), ips, r.RequireSealed, r.AllowUnseal))
 		}
 		if len(keys) == 0 {
 			lines = append(lines, "no rules")

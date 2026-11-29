@@ -35,6 +35,13 @@ write failed too, the refused change stayed in the file until the next retry,
 30 seconds later, and a restart in that time loaded it. Phoenix now tries again
 at once and then every second until the old list is back.
 
+### Fixed: MCP cut long rule paths
+
+`phoenix_permissions` and `phoenix_policy_rule` (list) cut a rule's path after
+512 characters, so two long rules that differed only at the end looked the
+same. Paths are now shown whole, and one with invisible characters is shown
+quoted, as `phoenix_list` already does.
+
 ### New: the recommended install on the same machine as your agents
 
 Agents run as your login, so whatever your login owns, they can read. On the
