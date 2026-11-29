@@ -600,11 +600,45 @@ func initConfigPath(dir, configPath string) string {
 	return filepath.Join(dir, "config.json")
 }
 
+// checkInitConfigPath refuses a --config given with --init that would land on
+// a file --init makes (in the data directory only config.json is the
+// config's), or whose folder does not exist: found out only after the key and
+// token are made, a run again would refuse the half-made directory.
+func checkInitConfigPath(dir, configPath string) error {
+	if configPath == "" {
+		return nil
+	}
+	parent, err := filepath.Abs(filepath.Dir(configPath))
+	if err != nil {
+		return err
+	}
+	if fi, err := os.Stat(parent); err != nil || !fi.IsDir() {
+		return fmt.Errorf("--config %s: its folder %s must exist first", configPath, parent)
+	}
+	data, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	same := parent == data
+	if real, err := filepath.EvalSymlinks(parent); err == nil {
+		if realData, err := filepath.EvalSymlinks(data); err == nil && real == realData {
+			same = true
+		}
+	}
+	if same && filepath.Base(configPath) != "config.json" {
+		return fmt.Errorf("--config %s is in the data directory, where --init writes its own files; put the config elsewhere, or name it config.json", configPath)
+	}
+	return nil
+}
+
 // refuseExisting stops --init on a directory that already has any file it would
 // write, or a store: a key, store, machine records, CA or config there is one
 // nobody can make again. Lstat, so a link that leads nowhere counts. configPath
 // is the --config given with --init, if any.
 func refuseExisting(dir, configPath string) error {
+	if err := checkInitConfigPath(dir, configPath); err != nil {
+		return err
+	}
 	paths := []string{initConfigPath(dir, configPath)}
 	for _, name := range []string{"master.key", "store.json", "acl.json", "machines.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key"} {
 		paths = append(paths, filepath.Join(dir, name))

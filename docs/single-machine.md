@@ -32,22 +32,25 @@ no installer for this yet: there, run Phoenix on another machine for a wall.
 Run this yourself, in your own terminal, not through an agent:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh
-sudo bash install-server.sh
+sudo curl -fsSLo /root/install-server.sh https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh
+sudo bash /root/install-server.sh
 ```
 
-The script is also in every Linux release archive, as `scripts/install-server.sh`;
-run from there, it installs that archive's version. It:
+The script goes to `/root` because it runs as root: anything your login (and so
+your agents) can write, they could change before you run it. The same holds for
+a copy from a release archive (`scripts/install-server.sh`): unpack it where only
+root can write, and set `PHOENIX_VERSION` to that release. The script:
 
 1. downloads the latest release and checks it against the release's `checksums.txt`
-   (`PHOENIX_VERSION=vX.Y.Z` picks another version);
+   (`sudo env PHOENIX_VERSION=vX.Y.Z bash /root/install-server.sh` picks another);
 2. creates the `phoenix` system login and group, with no login shell;
 3. installs `phoenix-server` and the `phoenix` CLI to `/usr/local/bin`, owned by root;
 4. runs `phoenix-server --init` as `phoenix`. **You type the dashboard password**
    (Enter makes one up and shows it once) and answer whether the dashboard may show
    secrets (Enter means no);
-5. shows the **admin token** once, on your terminal only. It is never written to
-   a file, a log or the journal. Put it in a password manager now;
+5. shows the **admin token** once, on your terminal. Phoenix writes it to no file,
+   log or journal (if your `sudo` records terminal sessions, `log_output`, that
+   recording has it). Put it in a password manager now;
 6. installs the hardened `phoenix.service`, starts it and waits until it answers;
 7. checks whether your login can become `phoenix` without a password (see
    [Wall or label](#wall-or-label)), and prints what to do next.
@@ -62,13 +65,17 @@ systemctl status phoenix
 curl -fsS http://127.0.0.1:9090/v1/health
 ```
 
-Then store a first secret, with the admin token, in your own terminal:
+Then store a first secret with the admin token. Use it from a root shell, never
+as your own login: your agents run as that login and can read the environment of
+its processes, so a token in your own shell is a token they can take.
 
 ```bash
+sudo -i                                          # a root shell, out of your agents' reach
+export PHOENIX_SERVER=http://127.0.0.1:9090      # this server, whatever else is set
 read -rs PHOENIX_TOKEN && export PHOENIX_TOKEN   # paste the admin token, then Enter
 phoenix set demo/api-key -d "first secret"       # paste a value at the hidden prompt
 phoenix exec --env KEY=phoenix://demo/api-key -- sh -c 'echo "KEY has ${#KEY} characters"'
-unset PHOENIX_TOKEN
+exit
 ```
 
 Sign in to the dashboard at `http://127.0.0.1:9090/dashboard/` with the dashboard
@@ -78,8 +85,8 @@ can't approve them (only agents listed in `access_requests.approvers` can, with
 machine? From your own computer: `ssh -L 9090:127.0.0.1:9090 <this machine>`, then
 open the same address there.
 
-`unset` matters: an agent started from a shell that still holds the admin token
-inherits it.
+Never start an agent from that root shell, or from any shell that holds the admin
+token: it inherits it.
 
 ### What goes where
 
@@ -102,8 +109,8 @@ reboot. The `phoenix` login's file permissions are what protect it.
 ### The hardened unit
 
 The service runs as `phoenix` with no capabilities, no new privileges, a read-only
-system, no home folders, its own `/tmp`, no devices, and a system-call filter. It
-can write only `/var/lib/phoenix`. `systemd-analyze security phoenix` scores it
+system, no home folders, a read-only private `/tmp`, no devices, and a system-call
+filter. It can write only `/var/lib/phoenix`. `systemd-analyze security phoenix` scores it
 1.1, "OK". The rest of that score is network access, which a server needs to
 answer clients and to send `notify_url` pings, and the clock device that
 `ProtectClock` itself allows for reading.
@@ -117,16 +124,16 @@ The service keeps Phoenix's files away from every login that can't become
 `phoenix` or root. Whether that is a wall depends on the login your agents run as:
 
 - **Wall:** becoming root needs a password the agents don't know.
-- **Label:** the login has passwordless `sudo`, or is in the `docker` group (also
-  `lxd`, `incus-admin`). Then anything running as it can become root and read
-  the master key. Phoenix still works, but its rules only guide well-behaved
-  agents.
+- **Label:** the login has passwordless `sudo` (`NOPASSWD` or `!authenticate`), or
+  is in the `docker` group (also `lxd`, `incus-admin`), or has the `phoenix`
+  login's user number. Then anything running as it can become root and read the
+  master key. Phoenix still works, but its rules only guide well-behaved agents.
 
 The installer checks the login that ran it and says plainly which it is. It never
 refuses: you decide. Check another login (the one your agents run as):
 
 ```bash
-sudo bash install-server.sh --check <login>     # exit 0: wall, 3: label
+sudo bash /root/install-server.sh --check <login>     # exit 0: wall, 3: label
 ```
 
 To turn a label into a wall:
@@ -136,24 +143,29 @@ To turn a label into a wall:
 - passwordless sudo: remove `NOPASSWD` for that login (`sudo visudo`, and the
   files in `/etc/sudoers.d`).
 
-Also: sudo remembers your password for a few minutes in the terminal where you
-typed it. Don't let an agent run commands in that terminal meanwhile (`sudo -k`
-forgets it at once).
+The wall is around Phoenix's files, not around you. Your agents share your login,
+so whatever you run or type as it, a determined agent could watch: that is why the
+admin token is used from `sudo -i`, and why the dashboard password belongs in a
+password manager rather than a file. sudo also remembers your password for a few
+minutes in the terminal where you typed it; don't let an agent run commands there
+meanwhile (`sudo -k` forgets it at once).
 
 The [threat model](threat-model.md#setups-wall-or-label) lists every setup.
 
 ## Your agents
 
 Agents talk to `http://127.0.0.1:9090`, the CLI's default, so they need no
-`PHOENIX_SERVER`. Each agent gets its own token from you, with the admin token,
-in your own terminal:
+`PHOENIX_SERVER`. Each agent gets its own token from you. Make the token file as
+yourself, then register it with the admin token from a root shell:
 
 ```bash
-read -rs PHOENIX_TOKEN && export PHOENIX_TOKEN   # the admin token
 mkdir -p ~/.config/phoenix
-(umask 077; set -C; openssl rand -hex 32 > ~/.config/phoenix/claude.token) &&
-phoenix agent create claude --token-stdin --acl 'claude/*:list,read_value' < ~/.config/phoenix/claude.token
-unset PHOENIX_TOKEN
+(umask 077; set -C; openssl rand -hex 32 > ~/.config/phoenix/claude.token)
+sudo -i
+export PHOENIX_SERVER=http://127.0.0.1:9090
+read -rs PHOENIX_TOKEN && export PHOENIX_TOKEN   # the admin token
+phoenix agent create claude --token-stdin --acl 'claude/*:list,read_value' < /home/<you>/.config/phoenix/claude.token
+exit
 ```
 
 Name the file after the agent and tell the agent its path. It runs with
@@ -180,50 +192,61 @@ and what they must leave to you.
 
 ## Upgrade
 
-Run the installer again; it installs the latest release (or `PHOENIX_VERSION`):
+Run the installer again; it installs the latest release (or `PHOENIX_VERSION`).
+Fetch it again first if you want its newest version:
 
 ```bash
-sudo bash install-server.sh
+sudo curl -fsSLo /root/install-server.sh https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh
+sudo bash /root/install-server.sh
 ```
 
 It downloads and checks the new version, runs its `--check-config` on your config
 while the old server keeps running, and stops if the new version refuses it.
 Otherwise it stops the old server, so two never use the same files, starts the
-new one and waits until it answers. If the new one doesn't start, the old one is
-put back and started again. Nothing asks for a password; your data, tokens and
+new one and waits until it answers. If the new one doesn't start, the old
+programs and unit are put back and started again. Two runs at once are refused. Nothing asks for a password; your data, tokens and
 dashboard password stay.
 
 ## Moving an existing install
 
 Already running `phoenix-server --config ~/.phoenix/config.json` as yourself? Move
 the data under the `phoenix` login; your secrets, tokens and dashboard password
-stay. Stop your own server first. A passphrase on the master key must go
-(`phoenix-server --protect-key --config ~/.phoenix/config.json`, empty
-passphrase), because the service starts without anyone to type it.
+stay. Stop your own server first. Only for a machine without the `phoenix`
+service: the first command stops if `/var/lib/phoenix` or `/etc/phoenix` exists,
+and each `&&` stops the rest when a step fails.
 
 ```bash
-sudo groupadd --system phoenix
-sudo useradd --system --gid phoenix --home-dir /var/lib/phoenix --no-create-home --shell /usr/sbin/nologin phoenix
-sudo install -d -o phoenix -g phoenix -m 0700 /var/lib/phoenix
-sudo cp -a ~/.phoenix/. /var/lib/phoenix/
-sudo chown -R phoenix:phoenix /var/lib/phoenix
-sudo install -d -o root -g phoenix -m 0750 /etc/phoenix
-sed "s#$HOME/.phoenix#/var/lib/phoenix#g" ~/.phoenix/config.json | sudo install -o root -g phoenix -m 0640 /dev/stdin /etc/phoenix/config.json
-sudo rm /var/lib/phoenix/config.json
-sudo bash install-server.sh
+sudo mkdir -m 0700 /var/lib/phoenix && sudo mkdir -m 0750 /etc/phoenix &&
+sudo groupadd --system phoenix &&
+sudo useradd --system --gid phoenix --home-dir /var/lib/phoenix --no-create-home --shell /usr/sbin/nologin phoenix &&
+sudo cp -a ~/.phoenix/. /var/lib/phoenix/ &&
+sudo chown -R phoenix:phoenix /var/lib/phoenix && sudo chown root:phoenix /etc/phoenix &&
+sed "s#$HOME/.phoenix#/var/lib/phoenix#g" ~/.phoenix/config.json | sudo install -o root -g phoenix -m 0640 /dev/stdin /etc/phoenix/config.json &&
+sudo rm /var/lib/phoenix/config.json &&
+sudo bash /root/install-server.sh
 ```
 
 With a config in place, the installer treats it as an upgrade: it checks the
-config with `--check-config` and starts the service on the moved data. Check
-your secrets are there (`phoenix list` with the admin token), then delete
-`~/.phoenix`: while it exists, your agents can still read the old copy of every
-secret.
+config with `--check-config` and starts the service on the moved data.
+
+A master key with a passphrase: the service can't start, because nobody is there
+to type it, so the installer stops with `Phoenix did not start`. Remove the
+passphrase on the moved copy only, never in `~/.phoenix`, then start it:
+
+```bash
+sudo runuser -u phoenix -- /usr/local/bin/phoenix-server --protect-key --config /etc/phoenix/config.json
+sudo systemctl restart phoenix
+```
+
+Check your secrets are there (`phoenix list` with the admin token, from `sudo -i`),
+then delete `~/.phoenix`: while it exists, your agents can still read the old copy
+of every secret.
 
 ## Uninstall
 
 ```bash
-sudo bash install-server.sh --uninstall   # removes the service and programs; keeps the data
-sudo bash install-server.sh --purge       # removes everything, secrets included
+sudo bash /root/install-server.sh --uninstall   # removes the service and programs; keeps the data
+sudo bash /root/install-server.sh --purge       # removes everything, secrets included
 ```
 
 `--uninstall` keeps `/etc/phoenix`, `/var/lib/phoenix` and the `phoenix` login;
@@ -235,7 +258,9 @@ keep a backup of `/var/lib/phoenix` and `/etc/phoenix` if you may want them back
 
 | What you see | What to do |
 |---|---|
-| `a first install asks for the dashboard password ...` | Run it yourself in a terminal: `sudo bash install-server.sh`, not piped, not from an agent |
+| `a first install asks for the dashboard password ...` | Run it yourself in a terminal: `sudo bash /root/install-server.sh`, not piped, not from an agent |
+| `something else already answers at ...` | Another program uses Phoenix's address. Stop it, or change `server.listen` |
+| `another install-server.sh is running` | Wait for it to finish |
 | `does not match its checksum` | The download is damaged or not the release. Nothing was installed; try again later |
 | `the new version refuses this config` | The lines above it name each setting. Fix them with `sudoedit /etc/phoenix/config.json`; the old version keeps running meanwhile |
 | `Phoenix did not start` | `journalctl -u phoenix -n 50` says why |

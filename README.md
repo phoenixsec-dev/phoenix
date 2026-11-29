@@ -92,11 +92,12 @@ that wall (whoever can use Docker can become root); on a separate machine it's f
 Run it yourself, in your own terminal, not through an agent:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh
-sudo bash install-server.sh
+sudo curl -fsSLo /root/install-server.sh https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh
+sudo bash /root/install-server.sh
 ```
 
-It installs checked release binaries, asks you for the dashboard password, shows
+It goes to `/root` because it runs as root, where your agents can't change it. It
+installs checked release binaries, asks you for the dashboard password, shows
 the admin token once (save it in a password manager), and starts a hardened
 `phoenix` service. Then it prints exactly what to do next: sign in to the
 dashboard and store a first secret. Full guide, with upgrades, uninstalling and

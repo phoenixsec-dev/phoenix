@@ -92,6 +92,7 @@ say. So the setup decides what each boundary is:
 |---|---|---|
 | [`install-server.sh`](single-machine.md) on the agents' machine; becoming root needs a password the agents don't know | **Wall.** The files belong to the `phoenix` login | Label if they share a login (each can read the others' token files); wall under separate logins |
 | The same, but the agents' login has passwordless `sudo`, or is in `docker`, `lxd` or `incus-admin` | **Label.** That login can become root. The installer and `install-server.sh --check <login>` say so | Label |
+| Anything you run as the agents' own login (your shell, browser, the admin CLI) | **Label.** Agents can read the environment of that login's processes; use the admin token from `sudo -i` | Label |
 | `phoenix-server --init ~/.phoenix` run as the agents' own login | **Label.** The agents' login owns the key and the store | Label |
 | Docker on the agents' machine | **Label** when the agents' login can use Docker (Docker is root), or has the container's user number (1000 by default, often the first login). Docker alone isn't a wall | As above |
 | Phoenix on a separate machine (binaries or Docker), agents with no login there | **Wall.** Agents reach it only over the network, with their token | Label under one login; wall under separate logins |

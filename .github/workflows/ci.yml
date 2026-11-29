@@ -67,6 +67,11 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # The runner image ships ShellCheck. Warnings and errors fail; notes
+      # (like "not following lib.sh") do not.
+      - name: ShellCheck the installers
+        run: shellcheck -S warning scripts/install-server.sh scripts/install-local.sh scripts/install.sh tests/e2e/scenario-31-single-machine-install.sh
+
   # Real server and CLI, end to end, on throwaway data. Left out: 09 (needs a
   # PostgreSQL container), 12 (needs a 1Password account), 26 (installs on the
   # machine it runs on) and 31 (runs as root in e2e-install below). --no-skips:

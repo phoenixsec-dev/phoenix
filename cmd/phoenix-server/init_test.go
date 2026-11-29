@@ -249,6 +249,37 @@ func TestInitForService(t *testing.T) {
 	}
 }
 
+// A --config that would land on a file --init makes, or in a folder that is
+// not there, is refused before any key is made.
+func TestInitConfigPathRefused(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "data")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "alias")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, cfg := range []string{
+		filepath.Join(dir, "master.key"),
+		filepath.Join(dir, "audit.log"),
+		filepath.Join(link, "acl.json"),
+		filepath.Join(root, "missing", "config.json"),
+	} {
+		opts := initOptions{DashboardPassword: "synthetic-dash-password", ConfigPath: cfg}
+		if err := runInit(dir, opts); err == nil {
+			t.Errorf("--config %s was not refused", cfg)
+		}
+		if ents, _ := os.ReadDir(dir); len(ents) > 1 { // the init lock may be there
+			t.Fatalf("--config %s: init made files before refusing", cfg)
+		}
+	}
+	if err := checkInitConfigPath(dir, filepath.Join(dir, "config.json")); err != nil {
+		t.Errorf("config.json in the data directory: %v", err)
+	}
+}
+
 // quietInit is runInit without its output, which ends with an admin token.
 func quietInit(t *testing.T, dir string) error {
 	t.Helper()

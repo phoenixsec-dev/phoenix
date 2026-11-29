@@ -9,27 +9,32 @@ machine they run on, Phoenix can only protect itself if its files belong to a
 login they can't become. `scripts/install-server.sh` does that:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh
-sudo bash install-server.sh
+sudo curl -fsSLo /root/install-server.sh https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh
+sudo bash /root/install-server.sh
 ```
 
 - It creates a `phoenix` system login, keeps the config in `/etc/phoenix` (root's,
   readable by `phoenix`) and the data in `/var/lib/phoenix` (`phoenix` only),
   installs checksum-verified release programs, and runs `--init` as `phoenix`.
   You type the dashboard password; the admin token is shown once on your
-  terminal and goes into no file, log or journal.
+  terminal, and Phoenix writes it to no file, log or journal. The guide has you
+  use it from a root shell (`sudo -i`), where agents running as your login can't
+  read it.
 - A hardened `phoenix.service` (no capabilities, read-only system, writes only
   its data folder; `systemd-analyze security`: 1.1, "OK") is started and checked.
 - Running it again upgrades: the new version's `--check-config` runs first while
   the old server keeps going, the old server stops before the new one opens the
-  files, and the old one is put back if the new one doesn't start.
+  files, and the old programs and unit are put back if the new one doesn't
+  start. Two runs at once are refused.
   `--uninstall` keeps the data; `--purge` deletes it after you type
   `delete everything`.
 - It says plainly when your login can become `phoenix` without a password
   (passwordless sudo, the `docker` group): that is a label, not a wall, and what
   to change. It doesn't refuse. `--check <login>` checks your agents' login.
 - Linux release archives include the script. `scripts/install.sh` stays the
-  client-only installer. macOS has no such installer yet.
+  plain binary installer (no service); where the `phoenix` service runs, it
+  updates only the `phoenix` CLI and leaves the server to `install-server.sh`.
+  macOS has no such installer yet.
 
 The README's Quick Start now starts with which setup to pick, and the new guide
 [Single machine](docs/single-machine.md) covers install, wall or label, upgrade,

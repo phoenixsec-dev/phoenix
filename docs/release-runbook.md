@@ -31,12 +31,14 @@ scripts/quickstart-smoke.sh --docker phoenix:dryrun
 
 On a throwaway Linux VM with systemd (never your own machine: it adds a
 `phoenix` login and service), check the single-machine installer against the
-same snapshot. It asks for the dashboard password; then remove it again:
+same snapshot. Copy `dist/` and `scripts/install-server.sh` to the VM, set `V`
+there as above, and serve `dist/` there the same way. The installer asks for the
+dashboard password; then remove it again:
 
 ```bash
-sudo env PHOENIX_VERSION="v$V" PHOENIX_BASE_URL=http://127.0.0.1:18765 bash scripts/install-server.sh
+sudo env PHOENIX_VERSION="v$V" PHOENIX_BASE_URL=http://127.0.0.1:18765 bash install-server.sh
 curl -fsS http://127.0.0.1:9090/v1/health
-printf 'delete everything\n' | sudo bash scripts/install-server.sh --purge
+printf 'delete everything\n' | sudo bash install-server.sh --purge
 ```
 
 Stop the `http.server` afterwards. The CI `docker` job also builds both
@@ -70,6 +72,7 @@ Then check the real installer end to end:
 ```bash
 PHOENIX_VERSION=vX.Y.Z INSTALL_DIR=/tmp/phx-bin sh scripts/install.sh
 /tmp/phx-bin/phoenix-server --version
+curl -fsSLO https://github.com/phoenixsec-dev/phoenix/releases/download/vX.Y.Z/phoenix_X.Y.Z_linux_amd64.tar.gz
 tar -tzf phoenix_X.Y.Z_linux_amd64.tar.gz | grep scripts/install-server.sh
 ```
 

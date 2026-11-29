@@ -26,19 +26,23 @@ Pick the setup with the person:
   so you, running as their login, cannot read its key.
 - **A separate machine:** binaries or Docker (`docs/quickstart.md`).
 
-What you do: explain the choice, download the script
-(`curl -fsSLO https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh`),
-point them to `docs/single-machine.md`, and afterwards check it with
-`systemctl status phoenix` and `curl -fsS http://127.0.0.1:9090/v1/health`.
+What you do: explain the choice, point them to `docs/single-machine.md`, and
+afterwards check it with `systemctl status phoenix` and
+`curl -fsS http://127.0.0.1:9090/v1/health`. Do not download the script for
+them: it runs as root, and a file you could write is one you could change.
 
 What you hand to the person, in their own terminal:
 
-- running `sudo bash install-server.sh` (it refuses without a terminal);
+- fetching and running the installer as root:
+  `sudo curl -fsSLo /root/install-server.sh https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh`
+  then `sudo bash /root/install-server.sh` (it refuses without a terminal);
 - typing the dashboard password;
 - keeping the admin token it shows, in a password manager;
 - creating your token (`phoenix agent create`, see `docs/single-machine.md#your-agents`)
   in a file named after you, and telling you its path and which secret paths to ask for;
-- approving your requests on the dashboard (the admin token alone can't).
+- approving your requests on the dashboard (the admin token alone can't);
+- using the admin token only from a root shell (`sudo -i`), never in a shell you
+  or another agent run in.
 
 If the installer says `LABEL, NOT A WALL`, tell the person and stop there; the
 fix is theirs to choose.

@@ -12,7 +12,7 @@ For the full walkthrough (file permissions, LAN, dashboard), see
 [Getting Started](getting-started.md).
 
 > **Phoenix on the same machine as your agents?** Use the
-> [single-machine install](single-machine.md) instead (`sudo bash install-server.sh`).
+> [single-machine install](single-machine.md) instead (`scripts/install-server.sh`).
 > With both paths below, agents running as your login can usually reach the data:
 > the binary path keeps it in your home folder, and Docker's is open to whoever can
 > use Docker (its server process also runs as user 1000, often yours). Fine for

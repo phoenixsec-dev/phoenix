@@ -2,7 +2,7 @@
 
 **Pick the setup first:**
 
-- **Same machine as your agents** (Linux with systemd): `sudo bash install-server.sh`,
+- **Same machine as your agents** (Linux with systemd): `scripts/install-server.sh`,
   the recommended install. Follow [Single machine](single-machine.md), not this page.
 - **A separate machine:** binaries or Docker, as this page and the
   [Quickstart](quickstart.md) describe.

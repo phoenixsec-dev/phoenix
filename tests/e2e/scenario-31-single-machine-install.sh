@@ -63,22 +63,39 @@ mkdir -p "$RUN_DIR/release" "$RUN_DIR/old-src" "$RUN_DIR/old" "$RUN_DIR/new"
 git -C "$REPO_ROOT" archive "$PREV" | tar -x -C "$RUN_DIR/old-src"
 (cd "$RUN_DIR/old-src" && CGO_ENABLED=0 "$GO_BIN" build -o "$RUN_DIR/old/" ./cmd/phoenix ./cmd/phoenix-server)
 (cd "$REPO_ROOT" && CGO_ENABLED=0 "$GO_BIN" build -o "$RUN_DIR/new/" ./cmd/phoenix ./cmd/phoenix-server)
-for v in old new; do
-  tag="$PREV"; [[ "$v" == old ]] || tag="$NEW"
+# A broken release: it passes --version and --check-config, then cannot serve.
+BAD=v0.0.0-e2e-bad
+mkdir -p "$RUN_DIR/bad"; cp "$RUN_DIR/new/phoenix" "$RUN_DIR/bad/"
+printf '#!/bin/sh\ncase "$*" in *--version*) echo "phoenix-server 0.0.0-bad" ;; *--check-config*) exit 0 ;; *) exit 1 ;; esac\n' >"$RUN_DIR/bad/phoenix-server"
+chmod 0755 "$RUN_DIR/bad/phoenix-server"
+for v in old new bad; do
+  case "$v" in old) tag="$PREV" ;; new) tag="$NEW" ;; bad) tag="$BAD" ;; esac
   mkdir -p "$RUN_DIR/$v/scripts"; cp "$INSTALLER" "$RUN_DIR/$v/scripts/"
   tar -czf "$RUN_DIR/release/phoenix_${tag#v}_linux_$ARCH.tar.gz" -C "$RUN_DIR/$v" phoenix phoenix-server scripts
 done
 (cd "$RUN_DIR/release" && sha256sum ./*.tar.gz | sed 's# \./# #' >checksums.txt)
 export PHOENIX_BASE_URL="file://$RUN_DIR/release"
+export PHOENIX_SERVER="$URL" # never an address inherited from the caller
 
 # installer VERSION [ARGS]: runs it as a script would, without a terminal.
 installer() { local v="$1"; shift; PHOENIX_VERSION="$v" "$INSTALLER" "$@" </dev/null; }
-# redact: the installer's output without the admin token's line.
-redact() { sed '/ADMIN TOKEN/{n;s/.*/<admin token>/;}'; }
+# redact: the installer's output without the admin token and dashboard password.
+redact() { sed -e '/ADMIN TOKEN/{n;s/.*/<admin token>/;}' -e '/DASHBOARD PASSWORD/{n;s/.*/<password>/;}' -e "s/$DASH/<password>/g"; }
+# first_install VERSION: a first install at a terminal, the person typing the
+# dashboard password; sets OUT and ADMIN_TOKEN.
+first_install() {
+  local cmd
+  cmd="$(printf 'PHOENIX_VERSION=%q PHOENIX_BASE_URL=%q %q' "$1" "$PHOENIX_BASE_URL" "$INSTALLER")"
+  OUT="$(printf '%s\n%s\n\n' "$DASH" "$DASH" | script -qec "$cmd" /dev/null | tr -d '\r')" || { redact <<<"$OUT" >&2; die "install $1"; }
+  ADMIN_TOKEN="$(token_from_init <(printf '%s\n' "$OUT"))"
+  [[ -n "$ADMIN_TOKEN" ]] || { redact <<<"$OUT" >&2; die "no admin token on the terminal"; }
+}
 # health: the server answers. Quiet: loops call it while it is still starting.
 health() { curl -fs --max-time 2 -o /dev/null "$URL/v1/health"; }
 admin() { PHOENIX_TOKEN="$ADMIN_TOKEN" /usr/local/bin/phoenix "$@"; }
 main_pid() { systemctl show -p MainPID --value phoenix; }
+
+DASH="$(new_token)" # the dashboard password the person types, new each run
 
 # --- A first install needs a person at a terminal ---
 if out="$(installer "$PREV" 2>&1)"; then die "a first install ran without a terminal"; fi
@@ -87,13 +104,9 @@ assert_contains "$out" "run it yourself in a terminal"
 ok "a first install without a terminal is refused, and leaves nothing"
 
 # --- Install the previous release; the person types the dashboard password ---
-DASH=synthetic-dash-pass-31
-cmd="$(printf 'PHOENIX_VERSION=%q PHOENIX_BASE_URL=%q %q' "$PREV" "$PHOENIX_BASE_URL" "$INSTALLER")"
-out="$(printf '%s\n%s\n\n' "$DASH" "$DASH" | script -qec "$cmd" /dev/null | tr -d '\r')" || { redact <<<"$out" >&2; die "install"; }
-ADMIN_TOKEN="$(token_from_init <(printf '%s\n' "$out"))"
-[[ -n "$ADMIN_TOKEN" ]] || { redact <<<"$out" >&2; die "no admin token on the terminal"; }
+first_install "$PREV"; out="$OUT"
 assert_contains "$out" "installed and running as the phoenix service"
-assert_contains "$out" "Next, in your own terminal"
+assert_contains "$out" "Next, yourself"
 assert_not_contains "$out" "DASHBOARD PASSWORD" "a typed password must not be shown"
 systemctl is-active --quiet phoenix || die "the service is not active"
 assert_eq "$(systemctl is-enabled phoenix)" enabled "starts at boot"
@@ -135,6 +148,7 @@ ok "an ordinary login cannot read its files or stop it"
 score="$(systemd-analyze security phoenix.service 2>&1 | sed -n 's/.*Overall exposure level for phoenix.service: \([0-9.]*\).*/\1/p')"
 log "systemd-analyze security: exposure $score"
 awk -v s="$score" 'BEGIN { exit !(s != "" && s + 0 <= 2.0) }' || die "the unit's exposure is '$score', want 2.0 or less"
+assert_contains "$(systemctl show -p ReadOnlyPaths --value phoenix)" "/tmp" "the service's /tmp is read-only"
 
 # --- Restart, crash, and HTTPS under the hardening ---
 python3 - "$CONFIG" <<'PY'
@@ -182,6 +196,8 @@ assert_eq "$rc" 3 "--check $DOCKERISH"
 assert_contains "$out" "LABEL, NOT A WALL"
 assert_contains "$out" "in the docker group"
 assert_contains "$out" "gpasswd -d $DOCKERISH docker"
+rc=0; out="$("$INSTALLER" --check phoenix)" || rc=$?
+assert_eq "$rc" 3 "--check phoenix: the login that owns the files"
 if command -v sudo >/dev/null && [[ -d /etc/sudoers.d ]]; then
   useradd --shell /bin/sh "$SUDOER"
   printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$SUDOER" >"$SUDOERS"; chmod 0440 "$SUDOERS"
@@ -203,6 +219,29 @@ assert_secret "$(admin get e2e/one)" "$VALUE" "after the upgrade"
 dashboard_login "$URL" "$DASH" "$RUN_DIR/jar2" || die "the dashboard password after the upgrade"
 assert_eq "$(stat -c '%U:%G %a' "$CONFIG")" "root:phoenix 640" "$CONFIG after the upgrade"
 ok "upgraded $PREV to this build: same secrets, token and password"
+
+# --- A release that does not start: everything goes back ---
+cp -p /usr/local/bin/phoenix "$RUN_DIR/cli.good"
+if out="$(installer "$BAD" 2>&1)"; then die "the broken release was reported as installed"; fi
+assert_contains "$out" "is running again"
+cmp -s /usr/local/bin/phoenix-server "$RUN_DIR/new/phoenix-server" || die "the old server was not put back"
+cmp -s /usr/local/bin/phoenix "$RUN_DIR/cli.good" || die "the old CLI was not put back"
+health || die "health after the rollback"
+assert_secret "$(admin get e2e/one)" "$VALUE" "after the rollback"
+ok "a release that does not start is rolled back: programs, unit, service"
+
+# --- One run at a time; install.sh leaves the managed server alone ---
+flock /run/phoenix-install-server.lock sleep 3 &
+CHILDREN+=("$!"); sleep 0.5
+if out="$(installer "$NEW" 2>&1)"; then die "a second run went ahead during the first"; fi
+assert_contains "$out" "another install-server.sh is running"
+wait "${CHILDREN[0]}"; CHILDREN=()
+before="$(sha256sum </usr/local/bin/phoenix-server)"
+out="$(PHOENIX_VERSION="$BAD" INSTALL_DIR=/usr/local/bin sh "$REPO_ROOT/scripts/install.sh" 2>&1)" || die "install.sh: $out"
+assert_contains "$out" "Left /usr/local/bin/phoenix-server alone"
+assert_eq "$(sha256sum </usr/local/bin/phoenix-server)" "$before" "the server after install.sh"
+cp -p "$RUN_DIR/cli.good" /usr/local/bin/phoenix
+ok "a second run waits its turn, and install.sh does not replace the service's server"
 
 # --- Uninstall keeps the data; installing again picks it up ---
 installer "$NEW" --uninstall >/dev/null
@@ -230,4 +269,17 @@ done
 ! getent passwd phoenix >/dev/null || die "the login is still there after --purge"
 ! getent group phoenix >/dev/null || die "the group is still there after --purge"
 ok "--purge removes everything, only after the typed confirmation"
+if printf 'delete everything\n' | "$INSTALLER" --purge >/dev/null 2>&1; then die "--purge ran with nothing installed"; fi
+
+# --- A first install of this build ---
+first_install "$NEW"
+assert_contains "$OUT" "runs as the phoenix service"
+assert_not_contains "$OUT" "Start the server with" "--init must not tell the person to start a second server"
+health || die "health after a first install of this build"
+[[ ! -e "$DATA/config.json" ]] || die "this build wrote the config into the data folder"
+printf '%s' "$VALUE" | admin set e2e/one -d synthetic --value-stdin >/dev/null
+assert_secret "$(admin get e2e/one)" "$VALUE" "a first install of this build"
+dashboard_login "$URL" "$DASH" "$RUN_DIR/jar3" || die "the typed dashboard password, this build"
+printf 'delete everything\n' | "$INSTALLER" --purge >/dev/null
+ok "a first install of this build works, and says the service starts it"
 ok "Scenario 31 PASS"

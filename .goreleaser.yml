@@ -59,7 +59,7 @@ archives:
       - LICENSE
       - scripts/install-local.sh
       # The single-machine server install (Linux with systemd; it says so on
-      # macOS). Plain scripts/install.sh stays the client-only installer.
+      # macOS). scripts/install.sh stays the plain binary installer.
       - scripts/install-server.sh
 
 checksum:
