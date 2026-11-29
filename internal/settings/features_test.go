@@ -251,3 +251,17 @@ func TestListSaysWhatIsMissing(t *testing.T) {
 		t.Error("SSH logins show as on while access requests are off")
 	}
 }
+
+// Plain HTTP on this machine only is already the safe setting, so the row
+// offers no change; open to other machines, it offers the safe address.
+func TestPlainHTTPOffersOnlyARealChange(t *testing.T) {
+	for listen, wantLine := range map[string]bool{"127.0.0.1:9090": false, "0.0.0.0:9090": true} {
+		f := feature(t, Features(loadConfig(t, `{"server": {"listen": "`+listen+`"}}`), noSwitches(t), "config.json"), "Plain HTTP")
+		if (f.Line != "") != wantLine || (f.How != "") != wantLine {
+			t.Errorf("listen %s: how %q, line %q", listen, f.How, f.Line)
+		}
+		if wantLine && !strings.Contains(f.Line, "127.0.0.1:9090") {
+			t.Errorf("listen %s: line %q", listen, f.Line)
+		}
+	}
+}

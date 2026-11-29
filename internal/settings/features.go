@@ -455,6 +455,7 @@ func (b lister) network() []Feature {
 	plain := b.config(Feature{Name: "Plain HTTP", What: "Unencrypted connections, for tools on this machine.", On: true, Value: b.cfg.Server.Listen}, "server.listen", listen)
 	if loopback {
 		plain.Why = "Only this machine can use it."
+		plain.How, plain.Line = "", "" // already the safe setting: nothing to change
 	} else {
 		plain.Why = "Other machines can reach it, and nothing sent over it is encrypted."
 	}

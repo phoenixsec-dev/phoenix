@@ -207,7 +207,7 @@ another identity: keep the socket at the default path.
 |---|---|
 | `Phoenix's local service isn't answering on this machine (...)`. Exit 69 | The service is not running, or the socket is not there. `systemctl status phoenix-local`, then `phoenix-local status` |
 | `Phoenix doesn't recognize this caller.` `NOT_RECOGNIZED` | The socket is not allowed (any more): `phoenix machine allow`. Find the `ref` in the audit log |
-| `This machine's Phoenix service is not set up for this.` `NOT_SET_UP` | Not enrolled, not confirmed, removed, used from a new address, or the identity was deleted or made again. `phoenix-local status` on the machine, and the `ref` in the audit log, say which |
+| `This machine's Phoenix service is not set up for this.` `NOT_SET_UP` | Not enrolled, not confirmed, removed, used from a new address, the identity was deleted or made again, or the local service is switched off on the dashboard's Settings page (`LOCAL_SERVICE_OFF`). `phoenix-local status` and its journal on the machine, and the `ref` in the audit log, say which |
 | `That isn't available through the local Phoenix service yet.` `OPERATION_NOT_AVAILABLE` | Use `phoenix exec`, or a token |
 | `` `phoenix get` is not available through the local Phoenix service yet.`` Exit 2 | The same, said before anything is sent |
 | `The Phoenix server can't be reached from this machine.` `SERVER_UNREACHABLE` | The server is down, or its certificate changed |

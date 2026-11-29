@@ -283,6 +283,34 @@ func TestLocalServiceSwitchedOff(t *testing.T) {
 	e.want(e.resolve("test/a"), 200, "")
 }
 
+// Switched off before a machine asks, the refusal still has one audit line,
+// naming the machine: the switch is checked after the key and address.
+func TestLocalServiceSwitchedOffIsAudited(t *testing.T) {
+	e := newMachineEnv(t, false)
+	sw := settings.Open(filepath.Join(t.TempDir(), "s.json"))
+	e.srv.SetSettings(sw, nil)
+	sw.Set(settings.LocalService, false)
+	before := e.auditCount()
+	a := e.resolve("test/a")
+	e.want(a, http.StatusServiceUnavailable, CodeLocalServiceOff)
+	ref, _ := a.json()["ref"].(string)
+	if ref == "" {
+		t.Fatal("the answer names no audit line")
+	}
+	var found []audit.Entry
+	for _, l := range e.lines(audit.QueryOptions{})[before:] {
+		if l.Reason == CodeLocalServiceOff {
+			found = append(found, l)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("%d lines", len(found))
+	}
+	if l := found[0]; l.Metadata["ref"] != ref || l.Metadata["machine"] != e.id || l.Caller.Host != "nas" {
+		t.Errorf("line %+v", l)
+	}
+}
+
 // A request already under way meets the switch at its last step.
 func TestSwitchesReachRequestsUnderWay(t *testing.T) {
 	e := newSSHEnv(t)
