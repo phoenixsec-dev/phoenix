@@ -70,12 +70,13 @@ identity that has it:
 2. If that leaves no identity with a token and `admin` on `agents`, give one
    such manager a fresh token first. Make a long random token in your password
    manager (32 or more characters), then, as root where no agent can read it,
-   paste it at this hidden prompt. Only its hash is printed, and nothing at
-   all if the token is empty or the hashing fails:
+   paste it at this hidden prompt. Only its hash is printed (shell tracing is
+   off inside), and nothing at all if the token is empty or any step fails:
 
    ```bash
-   read -rs T && [ -n "$T" ] && H="$(printf %s "$T" | openssl dgst -sha256 -binary | base64)" &&
-     [ "${#H}" -eq 44 ] && printf 'sha256:%s\n' "$H"; unset T H
+   ( set +x -o pipefail; read -rs T && [ -n "$T" ] &&
+     H="$(printf %s "$T" | openssl dgst -sha256 -binary | base64)" &&
+     [ "${#H}" -eq 44 ] && printf 'sha256:%s\n' "$H" )
    ```
 
    Put the printed `sha256:...` line in that manager's `"token_hash"`.
