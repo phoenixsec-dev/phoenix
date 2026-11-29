@@ -57,6 +57,10 @@ identity a token or take it away. Its access list, labels and sockets stay;
 sessions made with an older token end, and taking the token away also ends the
 approvals given to it.
 
+Each identity's token is its own. Giving an identity a token another one
+already has (`agent create`, `--force`, `set-token`) is refused, and an
+`acl.json` edited by hand to give two identities one token does not load.
+
 ## Who, authority and kind
 
 An identity has a name, and may carry four labels beside it:

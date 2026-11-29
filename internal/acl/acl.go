@@ -191,7 +191,35 @@ func parseACL(data []byte) (*ACLConfig, error) {
 	if err := refuseRemovedRead(&config); err != nil {
 		return nil, err
 	}
+	if err := refuseSharedTokens(&config); err != nil {
+		return nil, err
+	}
 	return &config, nil
+}
+
+// refuseSharedTokens refuses a file in which two identities have the same
+// token hash: that one token would log in as either, whichever the lookup
+// finds first. It names the identities, never the hash.
+func refuseSharedTokens(config *ACLConfig) error {
+	byHash := map[string][]string{}
+	for name, agent := range config.Agents {
+		if agent.TokenHash != "" {
+			byHash[agent.TokenHash] = append(byHash[agent.TokenHash], name)
+		}
+	}
+	var groups []string
+	for _, names := range byHash {
+		if len(names) > 1 {
+			sort.Strings(names)
+			groups = append(groups, strings.Join(names, ", "))
+		}
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	sort.Strings(groups)
+	return fmt.Errorf("ACL file gives the same token to more than one identity, so that token would log in as any of them. Give each its own token (phoenix agent set-token) or remove one: %s",
+		strings.Join(groups, "; "))
 }
 
 // Save writes the ACL config to disk.
@@ -334,10 +362,14 @@ func (a *ACL) AddAgentLabeled(name, token string, permissions []Permission, labe
 	if err := a.handEditedLocked(); err != nil {
 		return err
 	}
+	hash := crypto.HashToken(token)
+	if a.tokenTakenLocked(name, hash) {
+		return ErrTokenInUse
+	}
 
 	a.config.Agents[name] = Agent{
 		Name:         name,
-		TokenHash:    crypto.HashToken(token),
+		TokenHash:    hash,
 		CredentialID: newRandomID(),
 		Serial:       newRandomID(),
 		Labels:       labels.applyTo(Labels{}),
@@ -421,13 +453,16 @@ func (a *ACL) updateAgent(name, token string, permissions []Permission, labels L
 	if err := a.handEditedLocked(); err != nil {
 		return err
 	}
+	hash, credentialID := crypto.HashToken(token), existing.CredentialID
+	if a.tokenTakenLocked(name, hash) {
+		return ErrTokenInUse
+	}
 	if cond != nil {
 		if err := cond(existing, a.config); err != nil {
 			return err
 		}
 	}
 
-	hash, credentialID := crypto.HashToken(token), existing.CredentialID
 	if hash != existing.TokenHash {
 		credentialID = newRandomID()
 	}

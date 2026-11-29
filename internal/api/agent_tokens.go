@@ -155,7 +155,7 @@ func (s *Server) handleAgentTokenSet(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, acl.ErrAgentNotFound):
 		jsonError(w, "agent not found", http.StatusNotFound)
 	case errors.Is(err, acl.ErrTokenInUse):
-		jsonError(w, "another identity already has that token", http.StatusConflict)
+		jsonError(w, "another identity already has that token: give each identity its own", http.StatusConflict)
 	case errors.Is(err, acl.ErrEditedOnDisk):
 		s.auditDenied(r, info, "agent.token_set", body.Name, clientIP(r), "edited_on_disk")
 		jsonError(w, "not saved: "+acl.ErrEditedOnDisk.Error()+". Which token works now is what the file says once it is loaded; then run this again.", http.StatusConflict)

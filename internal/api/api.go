@@ -1492,6 +1492,10 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 			jsonOK(w, reply)
 			return
 		}
+		if errors.Is(err, acl.ErrTokenInUse) {
+			jsonError(w, "another identity already has that token: give each identity its own", http.StatusConflict)
+			return
+		}
 		if errors.Is(err, acl.ErrChangedSince) || errors.Is(err, acl.ErrLastManager) || errors.Is(err, acl.ErrEditedOnDisk) {
 			jsonError(w, err.Error(), http.StatusConflict)
 			return
@@ -1535,6 +1539,10 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	if err := add(); err != nil {
 		if errors.Is(err, acl.ErrAgentExists) {
 			jsonError(w, "agent already exists (use ?force=true to overwrite)", http.StatusConflict)
+			return
+		}
+		if errors.Is(err, acl.ErrTokenInUse) {
+			jsonError(w, "another identity already has that token: give each identity its own", http.StatusConflict)
 			return
 		}
 		if errors.Is(err, acl.ErrEditedOnDisk) {

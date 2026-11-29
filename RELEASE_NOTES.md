@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixed: one token could log in as two identities
+
+`agent create` and `agent create --force` gave a token to an identity even
+when another identity already had it; that token then logged in as whichever
+of the two the server found first. Both are now refused (409), as `agent
+set-token` already was. An `acl.json` that gives two identities one token no
+longer loads: the server refuses to start and `phoenix reload acl` refuses it,
+naming the identities. Give each its own token with `phoenix agent set-token`.
+
 ### New: the recommended install on the same machine as your agents
 
 Agents run as your login, so whatever your login owns, they can read. On the
