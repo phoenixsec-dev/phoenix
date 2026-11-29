@@ -744,7 +744,7 @@ func TestHandlersForMachineCaller(t *testing.T) {
 		t.Fatalf("fixture: %d grants, %d pending", len(tok["grants"].([]any)), len(tok["pending_requests"].([]any)))
 	}
 	anyAgent := func(acl.Agent) error { return nil }
-	if err := e.srv.acl.StageAlways("twin", acl.AlwaysOrigin{RequestID: "req_x", By: "someone"}, []string{"other/b"}, anyAgent); err != nil {
+	if err := e.srv.acl.StageAlways("twin", acl.AlwaysOrigin{RequestID: "req_x", By: "someone"}, []string{"other/b"}, "", anyAgent); err != nil {
 		t.Fatal(err)
 	}
 	a := e.send("GET", "/v1/whoami", e.headers(`{"v":1,"socket":"twin","uid":1}`), "")

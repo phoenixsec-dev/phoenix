@@ -883,7 +883,7 @@ func TestSlowBodyAfterTokenReplaced(t *testing.T) {
 		{"POST", "/v1/agents?force=true", `{"name":"admin","token":"fake","permissions":[]}`},
 		{"PUT", "/v1/secrets/test/b", `{"value":"x"}`},
 		{"POST", "/v1/secrets/test/new", `{"value":"x"}`},
-		{"POST", "/v1/keypair", `{"agent_name":"admin","seal_public_key":"` + strings.Repeat("A", 43) + `="}`},
+		{"POST", "/v1/keypair", `{"agent_name":"admin","seal_public_key":"` + otherKey() + `"}`},
 		{"POST", "/v1/access-requests", `{"paths":["test/a"],"reason":"x"}`},
 		{"POST", "/v1/access-requests/req_x/approve", `{}`},
 		{"POST", "/v1/access-requests/req_x/approve-limited", `{"uses":1}`},
@@ -1028,8 +1028,8 @@ func TestAlwaysAccessNeedsCurrentToken(t *testing.T) {
 	}
 	any := func(acl.Agent) error { return nil }
 	err = errors.Join(
-		e.srv.acl.StageAlways("worker", acl.AlwaysOrigin{RequestID: "req_x", By: "someone"}, []string{"other/b"}, any),
-		e.srv.acl.FinishAlways("worker", "req_x", any))
+		e.srv.acl.StageAlways("worker", acl.AlwaysOrigin{RequestID: "req_x", By: "someone"}, []string{"other/b"}, "", any),
+		e.srv.acl.FinishAlways("worker", "req_x", true, "", any))
 	if err != nil {
 		t.Fatal(err)
 	}

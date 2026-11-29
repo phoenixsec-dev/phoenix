@@ -516,7 +516,7 @@ func TestSetAgentSealKey(t *testing.T) {
 	a.AddAgent("test", "tok", []Permission{{Path: "ns/*", Actions: []Action{ActionList, ActionReadValue}}})
 
 	// Valid 32-byte key in base64
-	validKey := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	validKey := keyA
 
 	if err := a.SetAgentSealKey("test", validKey); err != nil {
 		t.Fatalf("SetAgentSealKey: %v", err)
@@ -534,7 +534,7 @@ func TestSetAgentSealKey(t *testing.T) {
 func TestSetAgentSealKeyNotFound(t *testing.T) {
 	a := NewFromConfig(&ACLConfig{Agents: make(map[string]Agent)})
 
-	if err := a.SetAgentSealKey("nonexistent", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="); err != ErrAgentNotFound {
+	if err := a.SetAgentSealKey("nonexistent", keyA); err != ErrAgentNotFound {
 		t.Errorf("expected ErrAgentNotFound, got %v", err)
 	}
 }
@@ -588,7 +588,7 @@ func TestSealKeyPersistence(t *testing.T) {
 	a1, _ := New(path)
 	a1.AddAgent("test", "tok", []Permission{{Path: "ns/*", Actions: []Action{ActionList, ActionReadValue}}})
 
-	validKey := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	validKey := keyA
 	if err := a1.SetAgentSealKey("test", validKey); err != nil {
 		t.Fatalf("SetAgentSealKey: %v", err)
 	}
@@ -636,7 +636,7 @@ func TestUpdateAgentPreservesSealKey(t *testing.T) {
 	a := NewFromConfig(&ACLConfig{Agents: make(map[string]Agent)})
 	a.AddAgent("test", "tok1", []Permission{{Path: "ns/*", Actions: []Action{ActionList, ActionReadValue}}})
 
-	validKey := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	validKey := keyA
 	a.SetAgentSealKey("test", validKey)
 
 	// UpdateAgent with new token and permissions
@@ -755,7 +755,7 @@ func diskFaults(write func(string, []byte, os.FileMode) error) map[string]func(s
 // next save that works, and not after a restart. A replaced token stays dead
 // all the same; a token that was not replaced, or is the caller's own, works on.
 func TestFailedSaveGivesNothing(t *testing.T) {
-	keys := []string{strings.Repeat("A", 43) + "=", strings.Repeat("B", 42) + "A="}
+	keys := []string{keyA, keyB}
 	all := []Permission{{Path: "**", Actions: []Action{ActionAdmin}}}
 	for name := range diskFaults(nil) {
 		t.Run(name, func(t *testing.T) {
@@ -836,8 +836,8 @@ func TestFailedRemovalIsRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := errors.Join(a.AddAgent("gone", "fake-1", nil), a.AddAgent("reader", "fake-2", nil),
-		a.StageAlways("reader", AlwaysOrigin{RequestID: "req_1", By: "someone"}, []string{"infra/a"}, func(Agent) error { return nil }),
-		a.FinishAlways("reader", "req_1", func(Agent) error { return nil })); err != nil {
+		a.StageAlways("reader", AlwaysOrigin{RequestID: "req_1", By: "someone"}, []string{"infra/a"}, "", func(Agent) error { return nil }),
+		a.FinishAlways("reader", "req_1", true, "", func(Agent) error { return nil })); err != nil {
 		t.Fatal(err)
 	}
 	write := a.writeFile

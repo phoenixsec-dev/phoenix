@@ -15,6 +15,8 @@ type fakeACL struct {
 	mu     sync.Mutex
 	staged map[string][]string // request -> paths
 	live   map[string][]string
+	keys   map[string]string // request -> key staged with it
+	key    string            // the registered key
 	tok    map[string]string // agent -> credential fingerprint now
 	fail   error             // Stage fails with this
 	drop   error             // Drop fails with this and drops nothing
@@ -23,7 +25,7 @@ type fakeACL struct {
 }
 
 func newFakeACL() *fakeACL {
-	return &fakeACL{staged: map[string][]string{}, live: map[string][]string{}, tok: map[string]string{"courier": "fp-courier"}}
+	return &fakeACL{staged: map[string][]string{}, live: map[string][]string{}, keys: map[string]string{}, tok: map[string]string{"courier": "fp-courier"}}
 }
 
 func (f *fakeACL) check(r Request) error {
@@ -43,6 +45,9 @@ func (f *fakeACL) Stage(r Request, by string, at time.Time, paths []string) erro
 		return err
 	}
 	f.staged[r.ID] = slices.Clone(paths)
+	if r.SealKey != "" {
+		f.keys[r.ID] = r.SealKey
+	}
 	if f.hook != nil {
 		f.hook()
 	}
@@ -59,8 +64,14 @@ func (f *fakeACL) Finish(r Request) error {
 		return f.finish
 	}
 	if paths, ok := f.staged[r.ID]; ok {
-		f.live[r.ID] = paths
+		if r.Always {
+			f.live[r.ID] = paths
+		}
+		if k := f.keys[r.ID]; k != "" && k == r.SealKey {
+			f.key = k
+		}
 		delete(f.staged, r.ID)
+		delete(f.keys, r.ID)
 	}
 	return nil
 }
@@ -72,6 +83,7 @@ func (f *fakeACL) Drop(requestID string) error {
 		return f.drop
 	}
 	delete(f.staged, requestID)
+	delete(f.keys, requestID)
 	return nil
 }
 

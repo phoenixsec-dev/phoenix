@@ -62,8 +62,8 @@ type Options struct {
 	// the store lock at create/approve and outside it at Match. nil = always.
 	// It must not call back into the Store.
 	AgentExists func(name string) bool
-	// Always adds and removes the standing access an "always" answer gives.
-	// nil = "always" is refused.
+	// Always puts what an answer adds on the agent's record: the standing
+	// access of an "always", and a key a request brings. nil = both are refused.
 	Always AlwaysRules
 	Logf   func(format string, args ...any) // nil = log.Printf
 
@@ -158,6 +158,8 @@ type Store struct {
 	quarantine    string // quarantineNone / quarantineOK / quarantineFailed
 	quarantinedTo string
 
+	otherKeys map[string]otherKeyNote // refused keys not saved on their request yet (under mu)
+
 	usageMu sync.Mutex
 	usage   map[string]usageDelta
 }
@@ -204,6 +206,8 @@ func Open(opts Options) (*Store, error) {
 		logf:  opts.Logf,
 		exist: opts.AgentExists,
 		usage: map[string]usageDelta{},
+
+		otherKeys: map[string]otherKeyNote{},
 	}
 	s.cur = s.load()
 	s.reconcileAlways()
@@ -497,6 +501,10 @@ type CreateInput struct {
 	CredentialFP string // BearerFingerprint(hash) of the agent's token
 	Labels       Labels // the agent's
 	IssueFP      string // which issue of that token; tells A from A given out again after B
+	SealKey      string // the public key sent with the request; "" = none
+	// KeyRegistered: the agent has that very key, so there is nothing to register.
+	// KeyRefused: it has another one, so this request is refused.
+	KeyRegistered, KeyRefused bool
 	// Current reports whether that token is still the agent's. Asked under the
 	// lock. nil = not asked.
 	Current func() bool
@@ -505,7 +513,12 @@ type CreateInput struct {
 // Create files a new pending request. It returns created=true for a new
 // request, or the existing request with created=false when the agent already
 // has an identical pending one (same sorted paths, action and address: a grant
-// can be bound to the address). Limits, cooldown and dedup are all checked under the store lock.
+// can be bound to the address). While a request
+// that brings a key is waiting, the same token asking with a different key is
+// refused and noted on it (SEAL_KEY_CONFLICT). A key on an identical request
+// that brought none makes a new request in place of the old one, so what a human
+// answers always shows what a yes registers. Limits, cooldown and dedup are all
+// checked under the store lock.
 func (s *Store) Create(in CreateInput) (Request, bool, error) {
 	if in.Agent == "" {
 		return Request{}, false, newErr(CodeInvalidRequest, "agent is required")
@@ -557,7 +570,12 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 	now := s.now()
 	cur := s.snapshot()
 
-	var agentPending, allPending, recent, stale []*Request
+	var same *Request
+	var agentPending, allPending, recent, stale, replaced, otherKey []*Request
+	newKey := in.SealKey
+	if in.KeyRegistered {
+		newKey = ""
+	}
 	var cooldownUntil time.Time
 	for _, r := range cur.Requests {
 		pending := r.Status == StatusPending && now.Before(r.ExpiresAt)
@@ -574,10 +592,19 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 			continue
 		}
 		if pending {
-			if r.Action == in.Action && r.SourceIP == in.SourceIP && slices.Equal(r.Paths, paths) {
-				return r.clone(now), false, nil // identical pending request
+			identical := r.Action == in.Action && r.SourceIP == in.SourceIP && slices.Equal(r.Paths, paths)
+			if keyConflict(r, in, paths) {
+				otherKey = append(otherKey, r)
 			}
-			agentPending = append(agentPending, r)
+			switch {
+			case identical && r.SealKey == "" && newKey != "":
+				replaced = append(replaced, r)
+			case identical:
+				same = r
+				agentPending = append(agentPending, r)
+			default:
+				agentPending = append(agentPending, r)
+			}
 		}
 		if now.Before(r.CreatedAt.Add(time.Hour)) {
 			recent = append(recent, r)
@@ -588,6 +615,18 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 			}
 		}
 	}
+	shown := s.noteOtherKey(otherKey, in)
+	if len(otherKey) > 0 {
+		msg := "a request from this agent is already waiting with a different key, so this one was refused and the human sees that. "
+		if !shown {
+			msg = "a request from this agent is already waiting with a different key, so this one was refused. The human may not see that yet: tell them. "
+		}
+		return Request{}, false, newErr(CodeSealKeyConflict, "%s", msg+"If two copies of this agent share a token, they must use the same key file")
+	}
+	cur = s.snapshot() // a note may have been saved
+	if same != nil {
+		return same.clone(now), false, nil // identical pending request
+	}
 	if !cooldownUntil.IsZero() {
 		return Request{}, false, &Error{Code: CodeRequestCooldown, RetryAfter: cooldownUntil.Sub(now),
 			Msg: "a human recently denied one of these paths; ask the user before requesting again"}
@@ -596,7 +635,7 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 		return Request{}, false, &Error{Code: CodeTooManyPending, RetryAfter: firstExpiry(agentPending).Sub(now),
 			Msg: fmt.Sprintf("at most %d pending requests per agent", MaxPendingPerAgent)}
 	}
-	if len(allPending) >= MaxPendingTotal {
+	if len(allPending)-len(replaced) >= MaxPendingTotal {
 		return Request{}, false, &Error{Code: CodeTooManyPending, RetryAfter: firstExpiry(allPending).Sub(now),
 			Msg: "too many pending requests"}
 	}
@@ -614,26 +653,147 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 	r := &Request{
 		ID: newID("req_"), Agent: in.Agent, Paths: paths, Action: in.Action, Reason: reason,
 		RequestedTTL: ttl, SourceIP: in.SourceIP, AuthMethod: in.AuthMethod, CredentialFP: in.CredentialFP, IssueFP: in.IssueFP,
-		Status: StatusPending, CreatedAt: now, ExpiresAt: now.Add(s.opts.RequestTTL),
+		Status: StatusPending, CreatedAt: now, ExpiresAt: now.Add(s.opts.RequestTTL), SealKey: newKey, OfferedKey: in.SealKey,
 	}
 	next := cur.clone()
 	next.Requests[r.ID] = r
-	for _, old := range stale {
+	for i, old := range append(stale, replaced...) {
+		note, cause := "the agent's token was replaced", "token_replaced"
+		if i >= len(stale) {
+			note, cause = "the agent asked again and brought a key", "asked_with_key"
+		}
 		no := *old
-		no.Status, no.DecidedBy, no.DecidedAt, no.Note = StatusExpired, "system", now, "the agent's token was replaced"
+		no.Status, no.DecidedBy, no.DecidedAt, no.Note = StatusExpired, "system", now, note
 		next.Requests[no.ID] = &no
 		xe := s.newEvent(EventRequestExpired, PhaseCommitted, no.Agent, "system", "")
 		xe.RequestID, xe.Paths, xe.Action = no.ID, no.Paths, no.Action
-		xe.Detail = map[string]string{"cause": "token_replaced"}
+		xe.Detail = map[string]string{"cause": cause}
 		next.AuditPending = append(next.AuditPending, xe)
 	}
 	ev := s.newEvent(EventRequestCreated, PhaseCommitted, r.Agent, r.Agent, r.SourceIP).by(in.Labels)
 	ev.RequestID, ev.Paths, ev.Action = r.ID, paths, r.Action
 	ev.Detail = map[string]string{"requested_ttl": ttl.String(), "auth_method": r.AuthMethod}
+	if r.SealKey != "" {
+		ev.Detail["seal_public_key"] = r.SealKey
+	}
 	if err := s.commit(next, opCreate, ev); err != nil {
 		return Request{}, false, err
 	}
 	return r.clone(now), true, nil
+}
+
+// keyConflict reports whether in (for paths) is refused because r waits with a
+// different key. The registered key may still ask for other things meanwhile; a
+// key that is not the registered one conflicts with everything waiting.
+func keyConflict(r *Request, in CreateInput, paths []string) bool {
+	offered := r.OfferedKey
+	if offered == "" {
+		offered = r.SealKey
+	}
+	switch {
+	case in.SealKey == "" || in.SealKey == offered:
+		return false
+	case in.KeyRefused:
+		return true
+	case offered == "":
+		return false
+	}
+	return !in.KeyRegistered || (r.Action == in.Action && slices.Equal(r.Paths, paths))
+}
+
+// otherKeyNote is when, and from where, a different key was refused.
+type otherKeyNote struct {
+	at        time.Time
+	ip        string
+	event     Event
+	attempted bool // its audit attempt line was written
+}
+
+// NoteOtherKey marks the agent's waiting requests that in conflicts with, for a
+// request that was refused for another reason. Create does it for its own.
+func (s *Store) NoteOtherKey(in CreateInput) {
+	paths, err := NormalizePaths(in.Paths)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.degraded() || (in.Current != nil && !in.Current()) {
+		return
+	}
+	now := s.now()
+	var waiting []*Request
+	for _, r := range s.snapshot().Requests {
+		if r.Status == StatusPending && now.Before(r.ExpiresAt) && r.Agent == in.Agent &&
+			r.sameToken(in.CredentialFP, in.IssueFP) && keyConflict(r, in, paths) {
+			waiting = append(waiting, r)
+		}
+	}
+	s.noteOtherKey(waiting, in)
+}
+
+// noteOtherKey marks waiting requests whose key differs from in's, once each, so
+// the human sees it and a yes given before that is refused. A note that cannot
+// be saved counts at once and is saved by a later Tick; then shown is false.
+// Caller holds s.mu.
+func (s *Store) noteOtherKey(waiting []*Request, in CreateInput) (shown bool) {
+	shown = true
+	for _, r := range waiting {
+		if _, unsaved := s.otherKeys[r.ID]; unsaved {
+			shown = false
+			continue
+		}
+		if !r.OtherKeyAt.IsZero() {
+			continue
+		}
+		ev := s.newEvent(EventOtherKeyRefused, PhaseCommitted, r.Agent, r.Agent, in.SourceIP).by(in.Labels)
+		ev.RequestID, ev.Paths, ev.Action = r.ID, r.Paths, r.Action
+		ev.Detail = map[string]string{"seal_public_key": in.SealKey}
+		note := otherKeyNote{at: s.now(), ip: in.SourceIP, event: ev}
+		next := s.snapshot().clone()
+		note.mark(next, r.ID)
+		if err := s.commit(next, opOtherKey, ev); err != nil {
+			s.logf("WARNING: grant store: noting a refused key on request %s, will retry: %v", r.ID, err)
+			note.attempted = !errors.Is(err, ErrAuditWriteFailed)
+			s.otherKeys[r.ID] = note
+			shown = false
+		}
+	}
+	return shown
+}
+
+// mark puts the note on a request that is still waiting and has none. It
+// reports whether it did.
+func (n otherKeyNote) mark(next *state, id string) bool {
+	r := next.Requests[id]
+	if r == nil || r.Status != StatusPending || !r.OtherKeyAt.IsZero() {
+		return false
+	}
+	nr := *r
+	nr.OtherKeyAt, nr.OtherKeyIP = n.at, n.ip
+	next.Requests[id] = &nr
+	return true
+}
+
+// dropSavedNotes forgets notes that are on their request now, and those of
+// requests that are no longer waiting. Caller holds s.mu.
+func (s *Store) dropSavedNotes() {
+	cur := s.snapshot()
+	for id := range s.otherKeys {
+		if r := cur.Requests[id]; r == nil || r.Status != StatusPending || !r.OtherKeyAt.IsZero() {
+			delete(s.otherKeys, id)
+		}
+	}
+}
+
+// otherKeyShown refuses a yes to a request when another key was refused
+// meanwhile and the human was not shown that. Caller holds s.mu.
+func (s *Store) otherKeyShown(r *Request, seen bool) error {
+	_, unsaved := s.otherKeys[r.ID]
+	if unsaved || (!r.OtherKeyAt.IsZero() && !seen) {
+		return newErr(CodeSealKeyNotShown, "the same token also asked with a different key, and this answer did not see that; look at the request again")
+	}
+	return nil
 }
 
 func overlaps(a, b []string) bool {
@@ -670,6 +830,7 @@ type ApproveInput struct {
 	MaxUses      int64         // uses allowed per path; 0 = any number until the time ends
 	SealedOnly   bool          // current require_sealed
 	BindSourceIP bool          // current bind_source_ip
+	OtherKeySeen bool          // the human was shown that another key was refused
 	Labels       Labels        // the approver's
 }
 
@@ -716,6 +877,9 @@ func (s *Store) Approve(in ApproveInput) (Request, Grant, error) {
 	if !s.exist(r.Agent) {
 		return Request{}, Grant{}, newErr(CodeUnknownAgent, "requesting agent no longer exists")
 	}
+	if err := s.otherKeyShown(r, in.OtherKeySeen); err != nil {
+		return Request{}, Grant{}, err
+	}
 	active := 0
 	for _, g := range cur.Grants {
 		if g.Agent == r.Agent && g.State(now) == GrantActive {
@@ -745,7 +909,15 @@ func (s *Store) Approve(in ApproveInput) (Request, Grant, error) {
 	if g.MaxUses > 0 {
 		ev.Detail["max_uses"] = fmt.Sprint(g.MaxUses)
 	}
-	if err := s.commit(next, opApprove, ev); err != nil {
+	if nr.SealKey != "" {
+		if s.opts.Always == nil {
+			return Request{}, Grant{}, newErr(CodeInvalidRequest, "this request brings a key and keys cannot be registered here")
+		}
+		err = s.commitStaged(next, &nr, ev, nil)
+	} else {
+		err = s.commit(next, opApprove, ev)
+	}
+	if err != nil {
 		return Request{}, Grant{}, err
 	}
 	return nr.clone(now), s.grantView(g), nil
@@ -1237,6 +1409,19 @@ func (s *Store) Tick() {
 			changed = true
 		}
 	}
+	for id, n := range s.otherKeys {
+		if !n.attempted {
+			if s.appendAudit(derive(n.event, opOtherKey, PhaseAttempt)) != nil {
+				continue
+			}
+			n.attempted = true
+			s.otherKeys[id] = n
+		}
+		if n.mark(next, id) {
+			next.AuditPending = append(next.AuditPending, n.event)
+			changed = true
+		}
+	}
 	if s.prune(next, now) {
 		changed = true
 	}
@@ -1277,7 +1462,10 @@ func (s *Store) Tick() {
 			s.publish(next)
 			s.setWriteFailed(nil)
 			s.auditDirty = false
+			s.dropSavedNotes()
 		}
+	} else {
+		s.dropSavedNotes()
 	}
 	// Emits what is durable on disk; skipped while memory is ahead of disk.
 	s.flushAudit()

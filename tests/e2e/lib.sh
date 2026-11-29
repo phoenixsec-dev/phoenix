@@ -93,6 +93,7 @@ init_scenario() {
   build_current
   RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/phoenix-e2e-s${id}.XXXXXX")"
   SERVER_PID=""
+  export PHOENIX_KEY_DIR="$RUN_DIR/keys" # never the developer's own keys
   "$PHOENIX_SERVER_BIN" --init "$RUN_DIR" >"$RUN_DIR/init.out" </dev/null
   ADMIN_TOKEN="$(token_from_init "$RUN_DIR/init.out")"
   [[ -n "$ADMIN_TOKEN" ]] || die "could not parse generated admin token"

@@ -36,10 +36,10 @@ func reads(a *ACL, path string) bool { return a.Authorize("courier", path, Actio
 // add stages and finishes, as an answered "always" does.
 func add(t *testing.T, a *ACL, id string, paths ...string) {
 	t.Helper()
-	if err := a.StageAlways("courier", from(id), paths, anyAgent); err != nil {
+	if err := a.StageAlways("courier", from(id), paths, "", anyAgent); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.FinishAlways("courier", id, anyAgent); err != nil {
+	if err := a.FinishAlways("courier", id, true, "", anyAgent); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -68,7 +68,7 @@ func TestAlwaysAddRemoveSurvivesRestart(t *testing.T) {
 		t.Fatal("remove touched a rule the operator wrote")
 	}
 	// Finishing again (a replay, a restart) brings nothing back.
-	if err := a.FinishAlways("courier", "req_1", anyAgent); err != nil || reads(a, "infra/a") {
+	if err := a.FinishAlways("courier", "req_1", true, "", anyAgent); err != nil || reads(a, "infra/a") {
 		t.Fatal("a second finish put removed access back")
 	}
 	a, _ = New(p)
@@ -80,7 +80,7 @@ func TestAlwaysAddRemoveSurvivesRestart(t *testing.T) {
 // A staged rule allows nothing, in memory or from the file, until it is finished.
 func TestStagedAllowsNothing(t *testing.T) {
 	a, p := alwaysACL(t)
-	if err := a.StageAlways("courier", from("req_1"), []string{"infra/a"}, anyAgent); err != nil {
+	if err := a.StageAlways("courier", from("req_1"), []string{"infra/a"}, "", anyAgent); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -95,13 +95,13 @@ func TestStagedAllowsNothing(t *testing.T) {
 		a, _ = New(p) // and after a restart
 	}
 	no := errors.New("token changed")
-	if err := a.FinishAlways("courier", "req_1", func(Agent) error { return no }); !errors.Is(err, no) || reads(a, "infra/a") {
+	if err := a.FinishAlways("courier", "req_1", true, "", func(Agent) error { return no }); !errors.Is(err, no) || reads(a, "infra/a") {
 		t.Fatalf("finished for another token: %v", err)
 	}
 	if err := a.DropStaged("req_1"); err != nil || len(a.StagedRequests()) != 0 {
 		t.Fatal("not dropped")
 	}
-	if err := a.FinishAlways("courier", "req_1", anyAgent); err != nil || reads(a, "infra/a") {
+	if err := a.FinishAlways("courier", "req_1", true, "", anyAgent); err != nil || reads(a, "infra/a") {
 		t.Fatal("a dropped rule was finished")
 	}
 }
@@ -109,15 +109,15 @@ func TestStagedAllowsNothing(t *testing.T) {
 func TestAlwaysRefusals(t *testing.T) {
 	a, _ := alwaysACL(t)
 	for _, path := range []string{"", "*", "**", "infra/*", "infra/**", "a*b"} {
-		if a.StageAlways("courier", from("req_1"), []string{path}, anyAgent) == nil {
+		if a.StageAlways("courier", from("req_1"), []string{path}, "", anyAgent) == nil {
 			t.Errorf("path %q accepted", path)
 		}
 	}
-	if err := a.StageAlways("nobody", from("req_1"), []string{"infra/a"}, anyAgent); !errors.Is(err, ErrAgentNotFound) {
+	if err := a.StageAlways("nobody", from("req_1"), []string{"infra/a"}, "", anyAgent); !errors.Is(err, ErrAgentNotFound) {
 		t.Errorf("unknown agent: %v", err)
 	}
 	no := errors.New("token changed")
-	if err := a.StageAlways("courier", from("req_1"), []string{"infra/a"}, func(Agent) error { return no }); !errors.Is(err, no) {
+	if err := a.StageAlways("courier", from("req_1"), []string{"infra/a"}, "", func(Agent) error { return no }); !errors.Is(err, no) {
 		t.Errorf("check ignored: %v", err)
 	}
 	// The mark cannot be set through the agent API.
@@ -132,7 +132,7 @@ func TestAlwaysSaveFailures(t *testing.T) {
 	good := a.writeFile
 	broken := func(string, []byte, os.FileMode) error { return disk }
 	a.writeFile = broken
-	if err := a.StageAlways("courier", from("req_1"), []string{"infra/a"}, anyAgent); !errors.Is(err, disk) || len(a.StagedRequests()) != 0 {
+	if err := a.StageAlways("courier", from("req_1"), []string{"infra/a"}, "", anyAgent); !errors.Is(err, disk) || len(a.StagedRequests()) != 0 {
 		t.Fatalf("failed stage: %v", err)
 	}
 	// Replaced but not confirmed: whatever is on disk allows nothing.
@@ -140,7 +140,7 @@ func TestAlwaysSaveFailures(t *testing.T) {
 		good(path, data, perm)
 		return fmt.Errorf("%w: x", fsutil.ErrDirSyncFailed)
 	}
-	if err := a.StageAlways("courier", from("req_1"), []string{"infra/a"}, anyAgent); err == nil {
+	if err := a.StageAlways("courier", from("req_1"), []string{"infra/a"}, "", anyAgent); err == nil {
 		t.Fatal("unconfirmed stage reported as saved")
 	}
 	if again, _ := New(p); reads(again, "infra/a") {
@@ -148,11 +148,11 @@ func TestAlwaysSaveFailures(t *testing.T) {
 	}
 	// A finish that cannot be saved counts now, and the next start finishes it.
 	a.writeFile = good
-	if err := a.StageAlways("courier", from("req_1"), []string{"infra/a"}, anyAgent); err != nil {
+	if err := a.StageAlways("courier", from("req_1"), []string{"infra/a"}, "", anyAgent); err != nil {
 		t.Fatal(err)
 	}
 	a.writeFile = broken
-	if err := a.FinishAlways("courier", "req_1", anyAgent); err == nil || !reads(a, "infra/a") {
+	if err := a.FinishAlways("courier", "req_1", true, "", anyAgent); err == nil || !reads(a, "infra/a") {
 		t.Fatalf("finish: %v", err)
 	}
 	a, _ = New(p)

@@ -53,7 +53,7 @@ func (e *credEnv) count(action, path string) int {
 func TestRemoveAndSetTokenRoutes(t *testing.T) {
 	e := newMachineEnv(t, false)
 	e.allow("nas", "worker", "worker")
-	if err := e.srv.acl.SetAgentSealKey("worker", strings.Repeat("A", 43)+"="); err != nil {
+	if err := e.srv.acl.SetAgentSealKey("worker", otherKey()); err != nil {
 		t.Fatal(err)
 	}
 	e.label(`{"who":"robin","authority":"night-desk"}`)
@@ -285,10 +285,10 @@ func TestRemoveTokenLeavesAlways(t *testing.T) {
 	e.allow("nas", "worker", "worker")
 	anyAgent := func(acl.Agent) error { return nil }
 	origin := acl.AlwaysOrigin{RequestID: "req_x", By: "someone", At: time.Now()}
-	if err := e.srv.acl.StageAlways("worker", origin, []string{"other/b"}, anyAgent); err != nil {
+	if err := e.srv.acl.StageAlways("worker", origin, []string{"other/b"}, "", anyAgent); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.srv.acl.FinishAlways("worker", "req_x", anyAgent); err != nil {
+	if err := e.srv.acl.FinishAlways("worker", "req_x", true, "", anyAgent); err != nil {
 		t.Fatal(err)
 	}
 	m := e.admin("POST", "/v1/agent-tokens/remove", `{"name":"worker"}`, 200)
@@ -350,8 +350,8 @@ func TestTokenRemovedWhileReading(t *testing.T) {
 					t.Fatal(err)
 				}
 				anyAgent := func(acl.Agent) error { return nil }
-				if err := errors.Join(e.srv.acl.StageAlways("worker", acl.AlwaysOrigin{RequestID: "req_x", By: "someone"}, []string{"test/a"}, anyAgent),
-					e.srv.acl.FinishAlways("worker", "req_x", anyAgent)); err != nil {
+				if err := errors.Join(e.srv.acl.StageAlways("worker", acl.AlwaysOrigin{RequestID: "req_x", By: "someone"}, []string{"test/a"}, "", anyAgent),
+					e.srv.acl.FinishAlways("worker", "req_x", true, "", anyAgent)); err != nil {
 					t.Fatal(err)
 				}
 				ran := false
@@ -441,8 +441,8 @@ func TestTokenRemovedBeforeRefusedRef(t *testing.T) {
 			for _, all := range []bool{false, true} {
 				e := newCredEnv(t)
 				anyAgent := func(acl.Agent) error { return nil }
-				if err := errors.Join(e.srv.acl.StageAlways("worker", acl.AlwaysOrigin{RequestID: "req_x", By: "someone"}, []string{"test/a"}, anyAgent),
-					e.srv.acl.FinishAlways("worker", "req_x", anyAgent)); err != nil {
+				if err := errors.Join(e.srv.acl.StageAlways("worker", acl.AlwaysOrigin{RequestID: "req_x", By: "someone"}, []string{"test/a"}, "", anyAgent),
+					e.srv.acl.FinishAlways("worker", "req_x", true, "", anyAgent)); err != nil {
 					t.Fatal(err)
 				}
 				e.srv.beforeResolveRef = func(i int) {
@@ -519,8 +519,8 @@ func TestTokenReplacedInsideSpend(t *testing.T) {
 			})
 			e.set(func(s *config.AccessRequestsSettings) { s.RequireSealed = false })
 			anyAgent := func(acl.Agent) error { return nil }
-			if err := errors.Join(e.srv.acl.StageAlways("courier", acl.AlwaysOrigin{RequestID: "req_x", By: "someone"}, []string{"infra/b2/app-key"}, anyAgent),
-				e.srv.acl.FinishAlways("courier", "req_x", anyAgent)); err != nil {
+			if err := errors.Join(e.srv.acl.StageAlways("courier", acl.AlwaysOrigin{RequestID: "req_x", By: "someone"}, []string{"infra/b2/app-key"}, "", anyAgent),
+				e.srv.acl.FinishAlways("courier", "req_x", true, "", anyAgent)); err != nil {
 				t.Fatal(err)
 			}
 			id := e.request(t, courierTok, "infra/other")

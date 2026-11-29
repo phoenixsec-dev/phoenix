@@ -326,7 +326,8 @@ Finding them reads the vault's items into the server's memory, as listing does.
 Everything about access requests on one live page: what is waiting (answer
 with **No**, **Once**, **15 minutes** or **Always**), what is open now with
 **Revoke**, what is on Always with **Remove**, what expired unanswered, and
-history. Details in [Access requests](access-requests.md#in-the-dashboard).
+history. Details in [Access requests](access-requests.md#in-the-dashboard). A card
+says when the request brings the agent's first key, which any yes registers.
 
 New requests show up within about two seconds on every open dashboard page: in
 the list here, as a popup elsewhere. The script polls

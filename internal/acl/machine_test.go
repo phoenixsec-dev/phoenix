@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"syscall"
 	"testing"
 
@@ -50,7 +49,7 @@ func TestTokenlessIdentity(t *testing.T) {
 // T-NT-3, 3c: a token is taken and given without touching anything else.
 func TestRemoveAndSetToken(t *testing.T) {
 	a, path := machineACL(t)
-	if err := a.SetAgentSealKey("svc", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="); err != nil {
+	if err := a.SetAgentSealKey("svc", keyA); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := a.GetAgent("svc")
@@ -128,10 +127,10 @@ func TestSerialChecks(t *testing.T) {
 			t.Errorf("%v: %v, want %v", c, got, want)
 		}
 	}
-	if err := a.SetAgentSealKey("svc", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="); err != nil {
+	if err := a.SetAgentSealKey("svc", keyA); err != nil {
 		t.Fatal(err)
 	}
-	if k, err := a.SealKeyBySerial("svc", ag.Serial); err != nil || k != strings.Repeat("A", 43)+"=" {
+	if k, err := a.SealKeyBySerial("svc", ag.Serial); err != nil || k != keyA {
 		t.Error("not the registered seal key:", err)
 	}
 	if got, err := a.IdentityBySerial("svc", ag.Serial); err != nil || got.Name != "svc" {
