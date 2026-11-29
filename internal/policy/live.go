@@ -33,7 +33,7 @@ var (
 	// against.
 	ErrChangedSince = errors.New("the rule changed since this change was worked out")
 	// ErrNotSavedYet means an earlier change is still waiting to be saved.
-	ErrNotSavedYet = errors.New("Phoenix has rule changes it could not save yet (a full disk?); free the disk and try again in a minute")
+	ErrNotSavedYet = errors.New("there are rule changes Phoenix it could not save yet (a full disk?); free the disk and try again in a minute")
 	// ErrNothingToLoad means the file holds what is in force already.
 	ErrNothingToLoad = errors.New("the policy file has not changed since Phoenix read it: nothing to load")
 	// ErrFileMoved means the file changed again between check and load.
