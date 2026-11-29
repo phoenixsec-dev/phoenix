@@ -64,10 +64,6 @@ func lockDataFiles(cfg *config.Config, logf func(string, ...any)) (*dataLocks, e
 		}
 		if l != nil {
 			sweep = append(sweep, p)
-			if p == cfg.Store.Path {
-				// A rotation's snapshot of the store, written under the store lock.
-				sweep = append(sweep, fsutil.RealPath(p)+".pre-rotate")
-			}
 		}
 	}
 	// Appending to one log together is fine, unless someone rotates it: that
@@ -92,9 +88,13 @@ func lockDataFiles(cfg *config.Config, logf func(string, ...any)) (*dataLocks, e
 	}
 	// Only now, with every lock held: a server refused above removes nothing,
 	// and no write of another server can be in flight on these files.
-	keep := configuredFiles(cfg)
 	for _, p := range sweep {
-		sweepTemps(p, keep, logf)
+		sweepTemps(p, true, logf)
+		if cfg.Backend() == "file" && p == cfg.Store.Path {
+			// A rotation's snapshot, written under the store lock next to the
+			// real store, by that name only.
+			sweepTemps(fsutil.RealPath(p)+".pre-rotate", false, logf)
+		}
 	}
 	if cfg.Backend() == "file" {
 		warnKeyTemps(cfg, logf)
@@ -102,60 +102,57 @@ func lockDataFiles(cfg *config.Config, logf func(string, ...any)) (*dataLocks, e
 	return d, nil
 }
 
-// sweepTemps removes p's leftover temp files while also holding the --init
-// lock of each folder they are in: --init writes the key, ACL, store and
-// machines file under that lock alone, not under the data locks. If a folder's
-// --init lock is busy or cannot be taken, p is left for the next start.
-func sweepTemps(p string, keep []os.FileInfo, logf func(string, ...any)) {
-	var locked []os.FileInfo
-	for _, path := range []string{p, fsutil.RealPath(p)} {
-		dir, _ := filepath.Split(path)
-		if fi, err := os.Stat(dir + "."); err == nil {
-			if slices.ContainsFunc(locked, func(l os.FileInfo) bool { return os.SameFile(l, fi) }) {
-				continue // a second lock on the same file would refuse the first
-			}
-			locked = append(locked, fi)
-		}
-		l, err := fsutil.Lock(dir + "init")
+// sweepTemps removes p's leftover temp files next to p and, with follow, next
+// to the file it leads to (writers of configured files use either). It also
+// holds the --init lock of each such folder where one exists: --init makes that lock before it
+// writes anything, and then writes the key, ACL, store and machines file under
+// it alone, not under the data locks. If that lock is busy, p is left for the
+// next start.
+func sweepTemps(p string, follow bool, logf func(string, ...any)) {
+	paths := []string{p}
+	if follow {
+		paths = append(paths, fsutil.RealPath(p))
+	}
+	type name struct {
+		dir  os.FileInfo
+		base string
+	}
+	var swept []name
+	var locked []os.FileInfo // folders whose --init lock is held
+	for _, path := range paths {
+		dir, base := filepath.Split(path)
+		fi, err := os.Stat(dir + ".")
 		if err != nil {
-			logf("not looking for leftover temp files of %s now: cannot lock %sinit (%v)", p, dir, err)
-			return
+			continue // no folder, so nothing in it
 		}
-		defer l.Release()
-	}
-	fsutil.RemoveTemps(p, keep, logf)
-}
-
-// warnKeyTemps names, without removing them, the temp files a killed rotation,
-// --protect-key or emergency save left next to the master key. One may hold
-// the only copy of a new key, so only the owner may delete them.
-func warnKeyTemps(cfg *config.Config, logf func(string, ...any)) {
-	key := cfg.Store.MasterKey
-	paths := []string{key, key + ".prev.new", fsutil.RealPath(cfg.Store.Path) + ".emergency-key"}
-	for _, p := range paths {
-		for _, name := range fsutil.FindTemps(p, logf) {
-			logf("WARNING: %s was left by a key write that never finished and may hold a master key. "+
-				"Once the server opens the store, keep it safe or delete it", name)
-		}
-	}
-}
-
-// configuredFiles is every file the config names, as itself and as what it
-// leads to. A sweep never removes one, even if its name looks like a temp file.
-func configuredFiles(cfg *config.Config) []os.FileInfo {
-	h := cfg.HTTPSListener
-	var keep []os.FileInfo
-	for _, p := range []string{cfg.Store.Path, cfg.Store.MasterKey, cfg.ACL.Path, cfg.Audit.Path, cfg.GrantStorePath(),
-		cfg.MachineStorePath(), cfg.SettingsStorePath(), cfg.SessionStorePath(), cfg.Policy.Path, h.Cert, h.Key, h.CACert, h.CAKey} {
-		if p == "" {
+		if slices.ContainsFunc(swept, func(n name) bool { return n.base == base && os.SameFile(n.dir, fi) }) {
 			continue
 		}
-		if fi, err := os.Lstat(p); err == nil {
-			keep = append(keep, fi)
+		swept = append(swept, name{fi, base})
+		held := slices.ContainsFunc(locked, func(l os.FileInfo) bool { return os.SameFile(l, fi) })
+		if _, err := os.Lstat(dir + "init.lock"); err == nil && !held {
+			l, err := fsutil.Lock(dir + "init")
+			if err != nil {
+				logf("not looking for leftover temp files of %s now: cannot lock %sinit (%v)", p, dir, err)
+				continue
+			}
+			defer l.Release()
+			locked = append(locked, fi)
 		}
-		if fi, err := os.Stat(p); err == nil {
-			keep = append(keep, fi)
+		fsutil.RemoveTemps(dir+base, logf)
+	}
+}
+
+// warnKeyTemps names, without removing them, temp files next to the master
+// key, its rotation backup and the store's emergency key. One may hold the
+// only copy of a new key from a rotation that was cut off, or belong to a
+// --protect-key running now, so only the owner may decide.
+func warnKeyTemps(cfg *config.Config, logf func(string, ...any)) {
+	key := fsutil.RealPath(cfg.Store.MasterKey)
+	for _, p := range []string{key, cfg.Store.MasterKey + ".prev.new", fsutil.RealPath(cfg.Store.Path) + ".emergency-key"} {
+		for _, name := range fsutil.FindTemps(p, logf) {
+			logf("WARNING: %s looks like a temp file of a key write that never finished, and may hold a master key. "+
+				"Phoenix leaves it alone: check it before you delete it", name)
 		}
 	}
-	return keep
 }

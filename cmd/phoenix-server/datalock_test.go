@@ -198,14 +198,13 @@ func TestStartRemovesLeftoverTemps(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var removed []string
-	warned := 0
+	var removed, warned []string
 	held, err := lockDataFiles(cfg, func(f string, a ...any) {
 		if strings.HasPrefix(f, "removed leftover") {
 			removed = append(removed, a[0].(string))
 		}
 		if strings.Contains(f, "may hold a master key") {
-			warned++
+			warned = append(warned, a[0].(string))
 		}
 	})
 	if err != nil {
@@ -227,25 +226,11 @@ func TestStartRemovesLeftoverTemps(t *testing.T) {
 	if !slices.Equal(removed, leftovers) {
 		t.Errorf("logged removals %v, want %v", removed, leftovers)
 	}
-	if warned != 3 {
-		t.Errorf("%d warnings about key temp files, want 3", warned)
-	}
-}
-
-// A file the config names is never swept, even with a temp file's name.
-func TestStartKeepsConfiguredFileNamedLikeTemp(t *testing.T) {
-	cfg := lockTestConfig(t.TempDir())
-	cfg.ACL.Path = cfg.Store.Path + ".tmp-7"
-	if err := os.WriteFile(cfg.ACL.Path, []byte(`{"agents":{}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	held, err := lockDataFiles(cfg, t.Logf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.release()
-	if _, err := os.Stat(cfg.ACL.Path); err != nil {
-		t.Errorf("the ACL was removed: %v", err)
+	slices.Sort(warned)
+	keyTemps := kept[1:]
+	slices.Sort(keyTemps)
+	if !slices.Equal(warned, keyTemps) {
+		t.Errorf("warned about %v, want %v", warned, keyTemps)
 	}
 }
 
@@ -305,5 +290,50 @@ func TestSweepWaitsForInit(t *testing.T) {
 	defer held.release()
 	if _, err := os.Lstat(inFlight); !os.IsNotExist(err) {
 		t.Errorf("leftover still there once --init is done: %v", err)
+	}
+}
+
+// Where --init never ran, the sweep makes no init.lock: that name may be one
+// the config uses for a file still to come.
+func TestSweepMakesNoInitLock(t *testing.T) {
+	cfg := lockTestConfig(t.TempDir())
+	held, err := lockDataFiles(cfg, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.release()
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(cfg.Store.Path), "init.lock")); !os.IsNotExist(err) {
+		t.Errorf("init.lock was made: %v", err)
+	}
+}
+
+// Behind a link, leftovers next to the real file go too. A .pre-rotate that
+// is a link is not followed: it may lead to another server's store, which
+// that server may be writing.
+func TestSweepFollowsOnlyTheConfiguredLink(t *testing.T) {
+	data, volume, other := t.TempDir(), t.TempDir(), t.TempDir()
+	cfg := lockTestConfig(data)
+	if err := os.Symlink(filepath.Join(volume, "store.json"), cfg.Store.Path); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(other, "store.json"), filepath.Join(volume, "store.json.pre-rotate")); err != nil {
+		t.Fatal(err)
+	}
+	leftover, othersTemp := filepath.Join(volume, "store.json.tmp-6"), filepath.Join(other, "store.json.tmp-6")
+	for _, f := range []string{leftover, othersTemp} {
+		if err := os.WriteFile(f, []byte("fake"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held, err := lockDataFiles(cfg, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.release()
+	if _, err := os.Lstat(leftover); !os.IsNotExist(err) {
+		t.Errorf("leftover next to the real store still there: %v", err)
+	}
+	if _, err := os.Stat(othersTemp); err != nil {
+		t.Errorf("another store's temp file removed: %v", err)
 	}
 }

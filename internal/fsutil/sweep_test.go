@@ -1,133 +1,75 @@
 package fsutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
-// A leftover is removed; files that only look alike, and a folder with a
-// leftover's name, stay.
+// needUnlink skips a test where unlinkFile removes nothing (no unlink(2)).
+func needUnlink(t *testing.T) {
+	t.Helper()
+	if errors.Is(unlinkFile(filepath.Join(t.TempDir(), "x")), errors.ErrUnsupported) {
+		t.Skip("leftovers are never removed on this platform")
+	}
+}
+
+// Only the exact name os.CreateTemp makes counts.
+func TestIsTempName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"store.json.tmp-0":          true,
+		"store.json.tmp-1234567":    true,
+		"store.json.tmp-4294967295": true,
+		"store.json.tmp-":           false, // no random part
+		"store.json.tmp-12ab":       false,
+		"store.json.tmp-00":         false, // CreateTemp never pads
+		"store.json.tmp-01":         false,
+		"store.json.tmp-+1":         false, // nor signs
+		"store.json.tmp-4294967296": false, // more than a uint32
+		"store.json.tmp-9999999999": false,
+		"store.json.tmp-1.bak":      false,
+		"mystore.json.tmp-1":        false,
+		"store.json.bak":            false,
+	} {
+		if got := IsTempName(name, "store.json"); got != want {
+			t.Errorf("IsTempName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// A leftover is removed; another file's, and a folder or symlink with a
+// leftover's name, stay. A symlink is never followed.
 func TestRemoveTempsOnlyLeftovers(t *testing.T) {
+	needUnlink(t)
 	dir := t.TempDir()
-	path := filepath.Join(dir, "store.json")
-	write := func(name string) {
+	write := func(name string) string {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("fake"), 0600); err != nil {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("fake"), 0600); err != nil {
 			t.Fatal(err)
 		}
+		return p
 	}
 	write("store.json")
-	leftovers := []string{"store.json.tmp-1234567", "store.json.tmp-4294967295", "store.json.tmp-0"}
-	for _, f := range leftovers {
-		write(f)
-	}
-	foreign := []string{
-		"store.json.tmp-",           // no random part
-		"store.json.tmp-12ab",       // not CreateTemp's digits
-		"store.json.tmp-00",         // CreateTemp never pads
-		"store.json.tmp-01",         //
-		"store.json.tmp-+1",         // nor signs
-		"store.json.tmp-4294967296", // more than a uint32
-		"store.json.tmp-9999999999", //
-		"store.json.tmp-1.bak",
-		"mystore.json.tmp-1",
-		"acl.json.tmp-1", // another file's: swept with that file's lock
-		"store.json.bak",
-	}
-	for _, f := range foreign {
-		write(f)
-	}
-	if err := os.Mkdir(filepath.Join(dir, "store.json.tmp-99"), 0700); err != nil {
+	leftover := write("store.json.tmp-1234567")
+	kept := []string{write("store.json.tmp-01"), write("acl.json.tmp-1"), write("precious")}
+	folder := filepath.Join(dir, "store.json.tmp-99")
+	if err := os.Mkdir(folder, 0700); err != nil {
 		t.Fatal(err)
 	}
-
-	RemoveTemps(path, nil, t.Logf)
-
-	for _, gone := range leftovers {
-		if _, err := os.Lstat(filepath.Join(dir, gone)); !os.IsNotExist(err) {
-			t.Errorf("%s still there: %v", gone, err)
-		}
-	}
-	for _, kept := range append(foreign, "store.json", "store.json.tmp-99") {
-		if _, err := os.Lstat(filepath.Join(dir, kept)); err != nil {
-			t.Errorf("%s removed: %v", kept, err)
-		}
-	}
-}
-
-// A symlink named like a leftover goes as a link; what it points to stays.
-func TestRemoveTempsSymlinkNotFollowed(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "precious")
-	if err := os.WriteFile(target, []byte("fake"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(dir, "store.json.tmp-42")
-	if err := os.Symlink(target, link); err != nil {
-		t.Skipf("no symlinks here: %v", err)
+	kept = append(kept, folder)
+	if err := os.Symlink(filepath.Join(dir, "precious"), filepath.Join(dir, "store.json.tmp-42")); err == nil {
+		kept = append(kept, filepath.Join(dir, "store.json.tmp-42"))
 	}
 
-	RemoveTemps(filepath.Join(dir, "store.json"), nil, t.Logf)
-
-	if _, err := os.Lstat(link); !os.IsNotExist(err) {
-		t.Errorf("link still there: %v", err)
-	}
-	if _, err := os.Stat(target); err != nil {
-		t.Errorf("link target removed: %v", err)
-	}
-}
-
-// When the data file is a symlink, leftovers next to the real file go too.
-func TestRemoveTempsBehindLink(t *testing.T) {
-	real, links := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(real, "store.json"), []byte("fake"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(real, "store.json"), filepath.Join(links, "store.json")); err != nil {
-		t.Skipf("no symlinks here: %v", err)
-	}
-	leftover := filepath.Join(real, "store.json.tmp-7")
-	if err := os.WriteFile(leftover, []byte("fake"), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	RemoveTemps(filepath.Join(links, "store.json"), nil, t.Logf)
+	RemoveTemps(filepath.Join(dir, "store.json"), t.Logf)
 
 	if _, err := os.Lstat(leftover); !os.IsNotExist(err) {
-		t.Errorf("leftover next to the real file still there: %v", err)
+		t.Errorf("%s still there: %v", leftover, err)
 	}
-}
-
-// A file Phoenix uses is never removed, even when its name looks like a temp
-// file: the ACL configured at store.json.tmp-7, or the file a store link leads to.
-func TestRemoveTempsKeepsUsedFiles(t *testing.T) {
-	dir := t.TempDir()
-	acl := filepath.Join(dir, "store.json.tmp-7")
-	target := filepath.Join(dir, "other.json.tmp-8")
-	if err := os.WriteFile(acl, []byte("fake"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(target, []byte("fake"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, filepath.Join(dir, "other.json")); err != nil {
-		t.Skipf("no symlinks here: %v", err)
-	}
-	var keep []os.FileInfo
-	for _, p := range []string{acl, target} {
-		fi, err := os.Stat(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		keep = append(keep, fi)
-	}
-
-	RemoveTemps(filepath.Join(dir, "store.json"), keep, t.Logf)
-	RemoveTemps(filepath.Join(dir, "other.json"), keep, t.Logf)
-
-	for _, p := range []string{acl, target} {
-		if _, err := os.Stat(p); err != nil {
+	for _, p := range kept {
+		if _, err := os.Lstat(p); err != nil {
 			t.Errorf("%s removed: %v", p, err)
 		}
 	}
@@ -136,6 +78,7 @@ func TestRemoveTempsKeepsUsedFiles(t *testing.T) {
 // "link/../store.json" is next to what link leads to, as the kernel sees it,
 // not in the folder that holds link.
 func TestRemoveTempsDotDotAfterLink(t *testing.T) {
+	needUnlink(t)
 	top, other := t.TempDir(), t.TempDir()
 	if err := os.Mkdir(filepath.Join(other, "sub"), 0700); err != nil {
 		t.Fatal(err)
@@ -150,7 +93,7 @@ func TestRemoveTempsDotDotAfterLink(t *testing.T) {
 		}
 	}
 
-	RemoveTemps(top+"/link/../store.json", nil, t.Logf)
+	RemoveTemps(top+"/link/../store.json", t.Logf)
 
 	if _, err := os.Lstat(near); !os.IsNotExist(err) {
 		t.Errorf("leftover next to the real file still there: %v", err)

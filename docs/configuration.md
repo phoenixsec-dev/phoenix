@@ -200,14 +200,16 @@ renaming it into place. A server killed mid-write leaves that temp file behind.
 Once it holds the locks, the server removes those next to the store, ACL, grants
 file, sessions file, machines file, settings file and the store's `.pre-rotate`
 snapshot, and logs one line per file. Only exact names go (the number as
-`os.CreateTemp` writes it), only files and symlinks (a symlink itself, never what
-it points to), and never a file the config names. It skips a folder while
-`--init` runs there (`init.lock`). One that cannot be removed is logged and left;
-the start goes on. Temp files next to the master key (`master.key.tmp-*`,
-`master.key.prev.new.tmp-*`) and `<store>.emergency-key.tmp-*` are never removed:
-one may hold the only copy of a new key from a rotation that was cut off. The
-server logs a `WARNING` naming each; once it opens the store, delete them or keep
-them somewhere safe.
+`os.CreateTemp` writes it) and only plain files: a folder or symlink with such a
+name is someone else's and stays. It skips a folder while `--init` runs there.
+One that cannot be removed is logged and left; the start goes on. Because of
+this, the config check refuses a config that names any file `<file>.tmp-<number>`
+after one of these files or the master key.
+
+Temp files next to the master key (`master.key.tmp-*`, `master.key.prev.new.tmp-*`)
+and `<store>.emergency-key.tmp-*` are never removed: one may hold the only copy of
+a new key from a rotation that was cut off. The server logs a `WARNING` naming
+each. Check what it holds before you delete it.
 
 **Upgrading and going back:** only v0.25.0 and newer lock. An older server neither
 makes nor checks a lock, so the two can run on the same files without an error and
