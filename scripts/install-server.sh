@@ -325,10 +325,7 @@ UNIT_END
 # back to the wrong port. A release without the flag gets the old pattern
 # match, which reads plainly written keys.
 read_listen() {
-  local help
-  # Read whole first: grep -q leaving a pipe early would fail it under pipefail.
-  help="$(as_phoenix "$1" -h 2>&1)" || true
-  if [[ "$help" == *-print-listen* ]]; then
+  if has_print_listen "$1"; then
     LISTEN="$(as_phoenix "$1" --print-listen --config "$CONFIG")" && [[ -n "$LISTEN" ]]
     return
   fi
@@ -336,6 +333,14 @@ read_listen() {
   LISTEN="$(tr -d '\n' <"$CONFIG" | grep -io '"server"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n1 |
     grep -io '"listen"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/')" || true
   [[ -n "$LISTEN" ]] || LISTEN=127.0.0.1:9090
+}
+
+# has_print_listen PROGRAM: that phoenix-server has --print-listen.
+has_print_listen() {
+  local help
+  # Read whole first: grep -q leaving a pipe early would fail it under pipefail.
+  help="$(as_phoenix "$1" -h 2>&1)" || true
+  [[ "$help" == *-print-listen* ]]
 }
 
 # health_url prints the server's health address: server.listen (never
@@ -382,8 +387,12 @@ rollback() {
   install -o root -g root -m 0644 "$TMP/old/unit" "$UNIT" || return 1
   systemctl daemon-reload || return 1
   systemctl start "$NAME.service" || return 1
-  # The restored server's own reading: the failed one may have read it the old way.
-  read_listen "$BIN/phoenix-server" || return 1
+  # The restored server's own reading, when it has one: the failed release may
+  # have read the address the old way. Only a program this script installed
+  # is run; otherwise the address read so far stands.
+  if ours && has_print_listen "$BIN/phoenix-server"; then
+    read_listen "$BIN/phoenix-server" || return 1
+  fi
   wait_healthy
 }
 
