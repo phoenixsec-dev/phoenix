@@ -16,13 +16,11 @@ it a seal key. Now it needs only its token.
 - The key belongs to the token that asked. A No, an expiry or a new token leaves
   none behind. A request never replaces a key (`SEAL_KEY_EXISTS`): that stays
   `phoenix keypair generate <agent> --force`. A second key while one waits is
-  refused (`SEAL_KEY_CONFLICT`) and noted on the card while it waits.
+  refused (`SEAL_KEY_CONFLICT`), and Phoenix tries to note that on the waiting card.
 - `phoenix approve` shows the key and confirms it; an older CLI gets
   `SEAL_KEY_NOT_SHOWN` for such a request. `phoenix whoami` prints the
   fingerprint of the registered key.
-- `phoenix export` opens sealed values (with a seal key set it printed empty
-  ones), `phoenix verify` sends the key, and an answer without the value asked for
-  is an error. Seal keys that protect nothing (low-order points) are refused.
+- Seal keys that protect nothing (low-order points) are refused.
 
 **Upgrading:** nothing to change; it is on wherever access requests are. Agents
 with a key keep it. Update the CLI where agents run. **Going back:** an older

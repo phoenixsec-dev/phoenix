@@ -52,7 +52,8 @@ r1="$(ask demo/first)"; [[ "$r1" == req_* ]] || die "no request id: $(cat "$RUN_
 key="$(awk '/^Key:/ {print $6}' "$RUN_DIR/ask")"
 [[ -s "$RUN_DIR/keys/fresh-seal.key" ]] || die "no key file"
 assert_eq "$(stat -c %a "$RUN_DIR/keys/fresh-seal.key" "$RUN_DIR/keys" | xargs)" "600 700" "key file modes"
-if grep -rqFf "$RUN_DIR/keys/fresh-seal.key" "$RUN_DIR"/{acl,grants}.json "$RUN_DIR/server.log"; then die "the private half reached the server"; fi
+private="$(tail -n1 "$RUN_DIR/keys/fresh-seal.key")"; [[ ${#private} -eq 44 ]] || die "kept key file has no key line"
+if grep -rqF -- "$private" "$RUN_DIR"/{acl,grants}.json "$RUN_DIR/server.log"; then die "the private half reached the server"; fi
 assert_eq "$(key_of fresh)" "(none)" "no key before the answer"
 agent whoami >/dev/null # and the unregistered key breaks nothing
 dash "$PHOENIX_SERVER/dashboard/requests" >/dev/null
