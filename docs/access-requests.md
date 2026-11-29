@@ -161,10 +161,12 @@ to set that up:
 | A host whose home folder is read-only or not kept (plugin hosts, services, containers) | `PHOENIX_KEY_DIR=<folder>` moves it. Set it for the part that asks and for `phoenix exec`, to a folder that survives restarts and that only this agent can write. A folder others can write to is refused |
 | `PHOENIX_SEAL_KEY` is set | That file. Nothing is made; its public half is what a request brings |
 
-The file starts with a line naming the agent it was made for. The CLI uses a
+The file's first line marks it as a kept key, and its second names the agent it
+was made for. The CLI uses a
 file at that path only when it names this agent, so a key saved there by hand
 (or by `keypair generate --output`) is never brought by mistake. `PHOENIX_SEAL_KEY`
-can point at either kind of file; the SDKs read only the `keypair generate` kind.
+can point at either kind of file; the per-role key file and the SDKs read only
+the `keypair generate` kind.
 
 If the key cannot be kept, the request says why and goes out without one; the
 server then refuses it with `SEAL_KEY_NOT_REGISTERED` when it needs one.
@@ -176,8 +178,8 @@ It is never a file `phoenix keypair generate` wrote (`<name>.seal.key`): point
 `PHOENIX_SEAL_KEY` at that one. Two machines that share one token must use the same
 file: copy it, or give each its own identity. The file and folder must belong to
 the account (or root). A folder for it is only made inside one the account can
-open, so that the new folder can be saved to disk before the key is sent;
-otherwise make the folder yourself.
+open, and is made shut until it is saved to disk, so no key goes out from a folder
+a power cut could lose; otherwise make the folder yourself.
 
 Before a read the CLI asks the server which key is registered. If it cannot find
 out, the command fails; it does not fall back to reading plain.
