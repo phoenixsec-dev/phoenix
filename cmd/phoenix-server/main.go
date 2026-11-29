@@ -972,13 +972,14 @@ func logNotifyToken(cfg *config.Config) {
 // logSwitches says at startup what the Settings page switched off, or that its
 // file cannot be used.
 func logSwitches(switches *settings.Store) {
-	off := switches.SwitchedOff()
+	off, on := switches.SwitchedOff(), switches.SwitchedOn()
 	if p := switches.Problem(); p != "" {
-		log.Printf("WARNING: the settings file %s can't be used: %s. Off to be safe: %v. Set the switches again on the Settings page", switches.Path(), p, off)
+		log.Printf("WARNING: the settings file %s can't be used: %s. On the safe side until set again on the Settings page: off %v, on %v",
+			switches.Path(), p, off, on)
 		return
 	}
-	if len(off) > 0 {
-		log.Printf("  Settings: switched off on the Settings page: %v (%s)", off, switches.Path())
+	if len(off)+len(on) > 0 {
+		log.Printf("  Settings: switched on the Settings page: off %v, on %v (%s)", off, on, switches.Path())
 	}
 }
 

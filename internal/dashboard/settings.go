@@ -7,7 +7,6 @@ import (
 	"html/template"
 	"log"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/phoenixsec/phoenix/internal/fsutil"
@@ -42,19 +41,8 @@ func (h *Handler) showing() bool { return h.reveal && !h.deps.Settings.Off(setti
 func (h *Handler) pinging() bool { return h.pingReveal && !h.deps.Settings.Off(settings.RevealAlerts) }
 
 // switchState changes whenever a switch does.
-func (h *Handler) switchState() string { return fmt.Sprint(h.deps.Settings.SwitchedOff()) }
-
-// switchText is what an alert or message calls each switch. The alerts among
-// them are also the ones that say goodbye before they stop.
-var switchText = map[settings.Switch]struct {
-	name  string
-	alert bool
-}{
-	settings.Reveal:        {"Showing secrets", false},
-	settings.RevealAlerts:  {"Look alerts", true},
-	settings.Requests:      {"Access requests", false},
-	settings.Always:        {"Always as an answer", false},
-	settings.RequestAlerts: {"Request alerts", true},
+func (h *Handler) switchState() string {
+	return fmt.Sprint(h.deps.Settings.SwitchedOff(), h.deps.Settings.SwitchedOn())
 }
 
 // featureList is the list the page shows.
@@ -80,8 +68,7 @@ func (h *Handler) handleSettings(w http.ResponseWriter, r *http.Request) {
 // it is now.
 func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 	sw, to := settings.Switch(r.PostFormValue("switch")), r.PostFormValue("to")
-	text, known := switchText[sw]
-	if !known || (to != "on" && to != "off") {
+	if !settings.Known(sw) || (to != "on" && to != "off") {
 		writeError(w, http.StatusBadRequest, "Bad request.")
 		return
 	}
@@ -103,7 +90,7 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 	on := to == "on"
 	if f.SwitchOn == on {
-		h.answerSetting(w, fmt.Sprintf("%s: already %s.", text.name, to), false)
+		h.answerSetting(w, fmt.Sprintf("%s: already %s.", f.Name, to), false)
 		return
 	}
 	ip := extractClientIP(r)
@@ -118,10 +105,10 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// An alert that is being turned off says so while it still can.
-	last := text.alert && !on
+	last := settings.IsAlert(sw) && !on
 	alert := ""
 	if last {
-		alert = h.alertSetting(r, sw, text.name+" are being turned off in the dashboard. This is the last alert before they stop.", md)
+		alert = h.alertSetting(r, sw, "Settings page: "+f.Name+" are being turned off. This is the last alert before they stop.", md)
 	}
 	// Waiting for the disk and the alert takes time.
 	if !h.maySwitch(w, r, sw, to) {
@@ -151,19 +138,17 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 		log.Printf("WARNING: audit log write failed for %s of %s to %s by dashboard@%s: %v", action, sw, to, ip, aerr)
 	}
 	if !last {
-		verb := " was turned "
-		if strings.HasSuffix(text.name, "s") && sw != settings.Reveal {
-			verb = " were turned "
-		}
-		alert = h.alertSetting(r, sw, text.name+verb+to+" in the dashboard.", md)
+		alert = h.alertSetting(r, sw, "Settings page: "+f.Name+" turned "+to+".", md)
 	}
 
-	msg, problem := fmt.Sprintf("%s: now %s.", text.name, to), alert == "failed"
+	msg, problem := fmt.Sprintf("%s: now %s.", f.Name, to), alert == "failed"
 	switch alert {
 	case "sent":
 		msg += " An alert about it was sent."
 	case "failed":
 		msg += " The alert about it could NOT be sent."
+	case "off":
+		msg += " No alert was sent: settings alerts are switched off."
 	default:
 		msg += " No alert was sent: no notify_url is set."
 	}
@@ -193,10 +178,15 @@ func (h *Handler) maySwitch(w http.ResponseWriter, r *http.Request, sw settings.
 }
 
 // alertSetting sends the alert about a change and says how that went: "sent",
-// "failed" (which is audited) or "unset" (nowhere to send it).
+// "failed" (which is audited), "off" (settings alerts are switched off) or
+// "unset" (nowhere to send it).
 func (h *Handler) alertSetting(r *http.Request, sw settings.Switch, text string, md map[string]string) string {
 	if h.deps.Notify == nil || !h.deps.Notify.NotifyConfigured() {
 		return "unset"
+	}
+	// Turning these off sends its own last alert: it is still on then.
+	if h.deps.Settings.Off(settings.ChangeAlerts) {
+		return "off"
 	}
 	c := settings.Change{Text: text, IP: extractClientIP(r)}
 	if l, ok := requestLogin(r); ok {

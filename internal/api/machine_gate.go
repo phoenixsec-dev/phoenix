@@ -18,6 +18,8 @@ import (
 	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/localops"
 	"github.com/phoenixsec/phoenix/internal/machine"
+
+	"github.com/phoenixsec/phoenix/internal/settings"
 )
 
 // The front gate for machine keys. A request with one never reaches the router
@@ -100,6 +102,12 @@ func (s *Server) serveMachine(w http.ResponseWriter, r *http.Request) {
 	if r.TLS == nil {
 		s.refuseMachine(w, r, machineRefusal{status: http.StatusBadRequest, code: CodeMachineTLSRequired,
 			detail: "machine keys are only accepted over HTTPS"})
+		return
+	}
+	// The Settings page can switch every machine off at once.
+	if s.switches.Off(settings.LocalService) {
+		s.refuseMachine(w, r, machineRefusal{status: http.StatusServiceUnavailable, code: CodeLocalServiceOff,
+			detail: "the local service is switched off on this server"})
 		return
 	}
 	// 2. One credential, one set of facts.

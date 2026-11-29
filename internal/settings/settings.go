@@ -1,9 +1,10 @@
-// Package settings holds what a person switched off on the dashboard's
-// Settings page, and the list of features that page shows.
+// Package settings holds what a person switched on the dashboard's Settings
+// page, and the list of features that page shows.
 //
-// The config file allows; the page switches within it. This package only ever
-// says "switched off": whether a feature is allowed at all is the config's to
-// say, so nothing saved here can widen it.
+// The config file allows; the page switches within it. Every switch moves its
+// feature only to its safe side: off for something that gives access, on for a
+// protection the config leaves off. Nothing saved here can widen what the
+// config allows.
 package settings
 
 import (
@@ -28,15 +29,54 @@ type Switch string
 
 const (
 	Reveal        Switch = "show_secrets"    // showing and copying secrets in the dashboard
-	RevealAlerts  Switch = "look_alerts"     // an alert when one is shown or copied
+	FindSecrets   Switch = "find_secrets"    // the dashboard's secrets pages
+	ChangeSecrets Switch = "change_secrets"  // adding and changing secrets there
 	Requests      Switch = "access_requests" // access requests as a whole
 	Always        Switch = "always"          // Always as an answer to one
-	RequestAlerts Switch = "request_alerts"  // an alert for each new one
+	CLIApprovers  Switch = "cli_approvers"   // answering requests from the command line
+	SealedOnly    Switch = "sealed_only"     // approved values only sealed, also where the config does not ask
+	SameMachine   Switch = "same_machine"    // approvals only from the address that asked, likewise
+	RequestAlerts Switch = "request_alerts"  // an alert for each new request
+	RevealAlerts  Switch = "look_alerts"     // an alert when a secret is shown or copied
+	ChangeAlerts  Switch = "settings_alerts" // an alert for each change on the Settings page
+	AlertNames    Switch = "alert_names"     // secret names in request alerts
+	AlertLink     Switch = "alert_link"      // a link to the dashboard in alerts
+	Sessions      Switch = "sessions"        // agent sessions with roles
+	SSHLogins     Switch = "ssh_logins"      // SSH login certificates
+	LocalService  Switch = "local_service"   // machines that run the local service
+	TrustProxies  Switch = "trust_proxies"   // believing the listed reverse proxies
 )
 
-// known is every switch, with what a damaged file makes of it: true = off.
-// That is the side on which less is allowed and more is reported.
-var known = map[Switch]bool{Reveal: true, RevealAlerts: false, Requests: true, Always: true, RequestAlerts: false}
+// kind is how a switch works.
+type kind struct {
+	safeOn  bool // its safe side is on (a protection); else off
+	damaged bool // a damaged file puts it on its safe side
+	alert   bool // it is an alert, which says goodbye before it stops
+}
+
+// known is every switch. A damaged file puts everything on its safe side, but
+// alerts stay on and the link in them too: being told is the safe side there.
+var known = map[Switch]kind{
+	Reveal: {damaged: true}, FindSecrets: {damaged: true}, ChangeSecrets: {damaged: true},
+	Requests: {damaged: true}, Always: {damaged: true}, CLIApprovers: {damaged: true},
+	SealedOnly: {safeOn: true, damaged: true}, SameMachine: {safeOn: true, damaged: true},
+	RequestAlerts: {alert: true}, RevealAlerts: {alert: true}, ChangeAlerts: {alert: true},
+	AlertNames: {damaged: true}, AlertLink: {},
+	Sessions: {damaged: true}, SSHLogins: {damaged: true}, LocalService: {damaged: true}, TrustProxies: {damaged: true},
+}
+
+// Known reports whether sw is a switch of this version.
+func Known(sw Switch) bool {
+	_, ok := known[sw]
+	return ok
+}
+
+// IsAlert reports whether sw switches an alert.
+func IsAlert(sw Switch) bool { return known[sw].alert }
+
+// SafeOn reports whether the page switches sw on to make things safer, as
+// opposed to off.
+func SafeOn(sw Switch) bool { return known[sw].safeOn }
 
 // Change is a change on the Settings page, for the alert about it.
 type Change struct {
@@ -53,11 +93,12 @@ var switchName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 // maxFileSize is far more than the switches can need.
 const maxFileSize = 64 << 10
 
-// file is the settings file: only what was switched off. Nothing switched, no
-// file.
+// file is the settings file: only what the page moved to its safe side.
+// Nothing switched, no file.
 type file struct {
 	Version     int       `json:"version"`
 	SwitchedOff *[]Switch `json:"switched_off"`
+	SwitchedOn  *[]Switch `json:"switched_on"`
 }
 
 // Store is the switches in force. Create one with Open. All methods are safe
@@ -73,22 +114,24 @@ type Store struct {
 
 // state is never changed once published.
 type state struct {
-	off     map[Switch]bool
-	problem string // why the file could not be read; "" = fine
+	off, on map[Switch]bool // moved to the safe side; unknown names kept where they were
+	problem string          // why the file could not be read; "" = fine
 }
 
 // Open reads the settings file. It never fails: without a file nothing is
-// switched off, and with one that cannot be read every switch is on its safe
-// side and Problem says why. It only reads; the file is written when something
-// is switched.
+// switched, and with one that cannot be read every switch is on its safe side
+// (see known) and Problem says why. It only reads; the file is written when
+// something is switched.
 func Open(path string) *Store {
 	s := &Store{path: path}
-	off, err := load(path)
-	st := &state{off: off}
+	st, err := load(path)
 	if err != nil {
-		st = &state{off: map[Switch]bool{}, problem: err.Error()}
-		for sw, safeOff := range known {
-			if safeOff {
+		st = &state{off: map[Switch]bool{}, on: map[Switch]bool{}, problem: err.Error()}
+		for sw, k := range known {
+			switch {
+			case k.damaged && k.safeOn:
+				st.on[sw] = true
+			case k.damaged:
 				st.off[sw] = true
 			}
 		}
@@ -97,12 +140,13 @@ func Open(path string) *Store {
 	return s
 }
 
-// load reads what is switched off. Names this version does not know are kept,
-// so a newer server's switches survive an older one.
-func load(path string) (map[Switch]bool, error) {
+// load reads what was switched. Names this version does not know are kept, so
+// a newer server's switches survive an older one.
+func load(path string) (*state, error) {
+	none := &state{off: map[Switch]bool{}, on: map[Switch]bool{}}
 	fi, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return map[Switch]bool{}, nil
+		return none, nil
 	}
 	if err != nil {
 		return nil, errors.New("it cannot be opened")
@@ -116,7 +160,7 @@ func load(path string) (map[Switch]bool, error) {
 		return nil, errors.New("it cannot be read")
 	}
 	var f file
-	if err := json.Unmarshal(data, &f); err != nil || f.SwitchedOff == nil {
+	if err := json.Unmarshal(data, &f); err != nil || f.SwitchedOff == nil || f.SwitchedOn == nil {
 		return nil, errors.New("it is damaged")
 	}
 	if f.Version != fileVersion {
@@ -129,22 +173,38 @@ func load(path string) (map[Switch]bool, error) {
 	if err != nil || json.Compact(&got, data) != nil || !bytes.Equal(got.Bytes(), want) {
 		return nil, errors.New("it is damaged")
 	}
-	off := map[Switch]bool{}
-	for _, sw := range *f.SwitchedOff {
-		// Also catches null, which decodes to an empty name.
-		if !switchName.MatchString(string(sw)) {
-			return nil, errors.New("it is damaged")
+	for _, list := range []struct {
+		names []Switch
+		into  map[Switch]bool
+		on    bool
+	}{{*f.SwitchedOff, none.off, false}, {*f.SwitchedOn, none.on, true}} {
+		for _, sw := range list.names {
+			// Also catches null, which decodes to an empty name. A known switch
+			// in the wrong list was not written by Phoenix.
+			if k, ok := known[sw]; !switchName.MatchString(string(sw)) || (ok && k.safeOn != list.on) {
+				return nil, errors.New("it is damaged")
+			}
+			list.into[sw] = true
 		}
-		off[sw] = true
 	}
-	return off, nil
+	return none, nil
 }
 
-// Off reports whether sw is switched off. The answer is the one in force now:
-// ask again instead of keeping it.
+// Off reports whether the page switched sw off. The answer is the one in force
+// now: ask again instead of keeping it. Only switches whose safe side is off
+// are ever off.
 func (s *Store) Off(sw Switch) bool {
 	return s != nil && s.cur.Load().off[sw]
 }
+
+// On reports whether the page switched on the protection sw, which the config
+// may leave off.
+func (s *Store) On(sw Switch) bool {
+	return s != nil && s.cur.Load().on[sw]
+}
+
+// Moved reports whether the page moved sw to its safe side.
+func (s *Store) Moved(sw Switch) bool { return s.Off(sw) || s.On(sw) }
 
 // Problem says why the settings file could not be read, or "". While it is not
 // empty every switch is on its safe side.
@@ -163,12 +223,20 @@ func (s *Store) Path() string {
 	return s.path
 }
 
-// SwitchedOff lists what is switched off, sorted.
+// SwitchedOff lists what the page switched off, sorted.
 func (s *Store) SwitchedOff() []Switch {
 	if s == nil {
 		return nil
 	}
 	return sorted(s.cur.Load().off)
+}
+
+// SwitchedOn lists the protections the page switched on, sorted.
+func (s *Store) SwitchedOn() []Switch {
+	if s == nil {
+		return nil
+	}
+	return sorted(s.cur.Load().on)
 }
 
 // Hold keeps the switches as they are until the returned function is called,
@@ -190,26 +258,32 @@ func (s *Store) Set(sw Switch, on bool) error {
 	if s == nil {
 		return errors.New("there is no settings file")
 	}
-	if _, ok := known[sw]; !ok {
+	k, ok := known[sw]
+	if !ok {
 		return fmt.Errorf("unknown switch %q", sw)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	off := maps.Clone(s.cur.Load().off)
-	if on {
-		delete(off, sw)
-	} else {
-		off[sw] = true
+	cur := s.cur.Load()
+	next := &state{off: maps.Clone(cur.off), on: maps.Clone(cur.on)}
+	moved := next.off
+	if k.safeOn {
+		moved = next.on
 	}
-	return s.saveOrUndo(&state{off: off})
+	if on == k.safeOn {
+		moved[sw] = true
+	} else {
+		delete(moved, sw)
+	}
+	return s.saveOrUndo(next)
 }
 
 // saveOrUndo saves next and puts it in force, unless the file still holds the
 // old content: then the old state stays, so the next save does not carry what
 // the caller was told failed.
 func (s *Store) saveOrUndo(next *state) error {
-	list := sorted(next.off)
-	data, err := json.MarshalIndent(file{Version: fileVersion, SwitchedOff: &list}, "", "  ")
+	off, on := sorted(next.off), sorted(next.on)
+	data, err := json.MarshalIndent(file{Version: fileVersion, SwitchedOff: &off, SwitchedOn: &on}, "", "  ")
 	if err != nil {
 		return err
 	}

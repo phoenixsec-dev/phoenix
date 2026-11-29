@@ -50,6 +50,7 @@ const (
 // The rest are internal/machine's.
 const (
 	CodeMachineTLSRequired    = "MACHINE_TLS_REQUIRED"
+	CodeLocalServiceOff       = "LOCAL_SERVICE_OFF"
 	CodeCallerFactsInvalid    = "CALLER_FACTS_INVALID"
 	CodeMachineUnknown        = "MACHINE_UNKNOWN"
 	CodeMachineNotConfirmed   = "MACHINE_NOT_CONFIRMED"
@@ -144,6 +145,7 @@ var denialNextStep = map[string]string{
 
 	// Machine codes: only a human can fix any of them.
 	CodeMachineTLSRequired:          NextAskUser,
+	CodeLocalServiceOff:             NextAskUser,
 	CodeCallerFactsInvalid:          NextAskUser,
 	CodeMachineUnknown:              NextAskUser,
 	CodeMachineNotConfirmed:         NextAskUser,

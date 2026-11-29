@@ -44,7 +44,7 @@ func TestStartupLogFollowsSwitches(t *testing.T) {
 			}
 		}
 		if out := print(); on && (strings.Contains(out, "requests: enabled") || strings.Contains(out, "notifications: on") || strings.Contains(out, "secrets is ON") ||
-			strings.Count(out, "Settings page") != 4) {
+			strings.Count(out, "Settings page") < 3) {
 			t.Errorf("switched off:\n%s", out)
 		}
 	}

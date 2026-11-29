@@ -89,6 +89,7 @@ var machineRemedy = map[string]string{
 	machine.CodeSocketNotFound:      "check phoenix machine list",
 	machine.CodeSaveFailed:          "fix the server's disk, then run it again",
 	CodeMachineTLSRequired:          "use the server's https address",
+	CodeLocalServiceOff:             "a person switches it on again on the dashboard's Settings page",
 	CodeOperationNotAvailable:       "use phoenix exec, or a token",
 	CodeMachineRateLimited:          "wait, then try again",
 	CodeMachineUnknown:              "enrol this machine again, or check phoenix machine list",

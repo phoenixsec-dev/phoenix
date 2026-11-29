@@ -461,6 +461,9 @@ func (s *Server) authenticateInfo(r *http.Request) (*authInfo, error) {
 	// for all operations after bootstrap. If present, session auth is
 	// authoritative for identity.
 	if s.sessions != nil && tok != "" && strings.HasPrefix(tok, session.TokenPrefix) {
+		if s.switches.Off(settings.Sessions) {
+			return nil, &sessionAuthError{code: "SESSION_REVOKED", err: errSessionsOff}
+		}
 		sess, err := s.sessions.Validate(tok)
 		if err != nil {
 			code := sessionErrorCode(err)
@@ -2240,9 +2243,18 @@ type sessionMintRequest struct {
 	SealPublicKey string `json:"seal_public_key,omitempty"` // base64-encoded 32-byte X25519 key
 }
 
+// errSessionsOff is why a session token is refused while agent sessions are
+// switched off on the Settings page. It is not a revoke: switched on again, the
+// same token works.
+var errSessionsOff = errors.New("agent sessions are switched off on this server; ask its owner")
+
 func (s *Server) handleSessionMint(w http.ResponseWriter, r *http.Request) {
 	if s.sessions == nil || s.sessionRoles == nil {
 		jsonError(w, "session identity not enabled", http.StatusNotImplemented)
+		return
+	}
+	if s.switches.Off(settings.Sessions) {
+		jsonError(w, errSessionsOff.Error(), http.StatusNotImplemented)
 		return
 	}
 
@@ -2363,6 +2375,10 @@ func (s *Server) handleSessionMint(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSessionRenew(w http.ResponseWriter, r *http.Request) {
 	if s.sessions == nil || s.sessionRoles == nil {
 		jsonError(w, "session identity not enabled", http.StatusNotImplemented)
+		return
+	}
+	if s.switches.Off(settings.Sessions) {
+		jsonError(w, errSessionsOff.Error(), http.StatusNotImplemented)
 		return
 	}
 

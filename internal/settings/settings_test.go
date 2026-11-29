@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -51,14 +52,15 @@ func TestSwitchesAreSaved(t *testing.T) {
 func TestUnusableFileIsSafeSide(t *testing.T) {
 	for name, content := range map[string]string{
 		"empty": "", "cut off": `{"version":1,"switched_off":["al`, "null": "null", "no list": `{"version":1}`,
-		"newer layout": `{"version":2,"switched_off":[]}`, "wrong type": `{"version":1,"switched_off":"show_secrets"}`,
+		"newer layout": `{"version":2,"switched_off":[],"switched_on":[]}`, "no second list": `{"version":1,"switched_off":[]}`,
+		"in the wrong list": `{"version":1,"switched_off":["sealed_only"],"switched_on":[]}`, "wrong type": `{"version":1,"switched_off":"show_secrets"}`,
 		"null name": `{"version":1,"switched_off":[null]}`, "empty name": `{"version":1,"switched_off":[""]}`,
 		"odd name":            `{"version":1,"switched_off":["a\nb"]}`,
 		"list twice":          `{"version":1,"switched_off":[null],"switched_off":[]}`,
 		"list twice, reverse": `{"version":1,"switched_off":["always"],"switched_off":[null]}`,
 		"list twice, case":    `{"version":1,"switched_off":["show_secrets"],"Switched_Off":[]}`,
-		"unknown field":       `{"version":1,"switched_off":[],"more":1}`,
-		"too big":             `{"version":1,"switched_off":[]}` + string(make([]byte, maxFileSize)),
+		"unknown field":       `{"version":1,"switched_off":[],"switched_on":[],"more":1}`,
+		"too big":             `{"version":1,"switched_off":[],"switched_on":[]}` + string(make([]byte, maxFileSize)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "s.json")
@@ -66,8 +68,16 @@ func TestUnusableFileIsSafeSide(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := Open(path)
-			if s.Problem() == "" || !s.Off(Reveal) || !s.Off(Always) || !s.Off(Requests) || s.Off(RevealAlerts) || s.Off(RequestAlerts) {
-				t.Fatalf("problem %q, off %v", s.Problem(), s.SwitchedOff())
+			if s.Problem() == "" {
+				t.Fatal("no problem")
+			}
+			for sw, k := range known {
+				if want := k.damaged; s.Moved(sw) != want || (want && (s.On(sw) != k.safeOn)) {
+					t.Errorf("%s: moved %v", sw, s.Moved(sw))
+				}
+			}
+			if s.Off(RevealAlerts) || s.Off(RequestAlerts) || s.Off(ChangeAlerts) || !s.On(SealedOnly) {
+				t.Error("alerts must stay on and protections go on")
 			}
 			if b, _ := os.ReadFile(path); string(b) != content {
 				t.Error("opening changed the file")
@@ -75,7 +85,7 @@ func TestUnusableFileIsSafeSide(t *testing.T) {
 			if err := s.Set(Requests, true); err != nil {
 				t.Fatal(err)
 			}
-			if s = Open(path); s.Problem() != "" || !reflect.DeepEqual(s.SwitchedOff(), []Switch{Always, Reveal}) {
+			if s = Open(path); s.Problem() != "" || slices.Contains(s.SwitchedOff(), Requests) || !s.Off(Reveal) || !s.On(SameMachine) {
 				t.Errorf("after a change: problem %q, off %v", s.Problem(), s.SwitchedOff())
 			}
 		})
@@ -88,13 +98,17 @@ func TestUnusableFileIsSafeSide(t *testing.T) {
 // A newer server's switch survives a change made by this one.
 func TestUnknownSwitchIsKept(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.json")
-	os.WriteFile(path, []byte(`{ "version": 1, "switched_off": [ "later" ] }`), 0600)
+	os.WriteFile(path, []byte(`{ "version": 1, "switched_off": [ "later" ], "switched_on": [ "sooner" ] }`), 0600)
 	s := Open(path)
-	if err := s.Set(Always, false); err != nil {
+	if err := errors.Join(s.Set(Always, false), s.Set(SealedOnly, true)); err != nil {
 		t.Fatal(err)
 	}
-	if got := Open(path).SwitchedOff(); !reflect.DeepEqual(got, []Switch{Always, "later"}) {
-		t.Errorf("got %v", got)
+	if s := Open(path); !reflect.DeepEqual(s.SwitchedOff(), []Switch{Always, "later"}) || !reflect.DeepEqual(s.SwitchedOn(), []Switch{SealedOnly, "sooner"}) {
+		t.Errorf("got %v %v", s.SwitchedOff(), s.SwitchedOn())
+	}
+	// A protection goes on and off again; the file then holds nothing of it.
+	if err := s.Set(SealedOnly, false); err != nil || Open(path).On(SealedOnly) || s.On(SealedOnly) {
+		t.Errorf("protection off again: %v", err)
 	}
 }
 
@@ -105,7 +119,8 @@ func TestTooMuchToSave(t *testing.T) {
 	for i := range 4000 {
 		names = append(names, Switch(fmt.Sprintf("later_%04d", i)))
 	}
-	b, _ := json.Marshal(file{Version: fileVersion, SwitchedOff: &names})
+	none := []Switch{}
+	b, _ := json.Marshal(file{Version: fileVersion, SwitchedOff: &names, SwitchedOn: &none})
 	if len(b) > maxFileSize {
 		t.Fatal("too big to load")
 	}

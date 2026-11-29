@@ -182,11 +182,97 @@ func TestAlertSwitches(t *testing.T) {
 func TestStatusListsSettings(t *testing.T) {
 	e := newGrantEnv(t)
 	sw := e.switches(t)
-	sw.Set(settings.Always, false)
-	if w := e.do("GET", "/v1/status", adminTok, ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"name":"Always as an answer"`) || !strings.Contains(w.Body.String(), settings.FromPage) {
+	sw.Set(settings.LocalService, false)
+	if w := e.do("GET", "/v1/status", adminTok, ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"name":"Local service"`) || !strings.Contains(w.Body.String(), settings.FromPage) {
 		t.Errorf("admin: %d", w.Code)
 	}
-	if w := e.do("GET", "/v1/status", courierTok, ""); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "Always") {
+	if w := e.do("GET", "/v1/status", courierTok, ""); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "Local service") {
 		t.Errorf("agent: %d", w.Code)
 	}
+}
+
+// The switches that only make things safer, and the ones for what agents use
+// besides access requests, act at once and undo.
+func TestMoreSwitches(t *testing.T) {
+	e := newSSHEnv(t)
+	e.set(func(s *config.AccessRequestsSettings) {
+		s.DenyPaths, s.RequireSealed, s.BindSourceIP = nil, false, false
+	})
+	sw := e.switches(t)
+
+	// Protections the config leaves off apply to answers given from then on.
+	sw.Set(settings.SealedOnly, true)
+	sw.Set(settings.SameMachine, true)
+	gid := e.approve(t, e.request(t, courierTok, "infra/b2/app-key"), "")
+	if g, _ := e.store.GetGrant(gid); !g.SealedOnly || g.BoundSourceIP == "" {
+		t.Errorf("sealed %v, bound %q", g.SealedOnly, g.BoundSourceIP)
+	}
+	sw.Set(settings.SealedOnly, false)
+	sw.Set(settings.SameMachine, false)
+	gid = e.approve(t, e.request(t, courierTok, "infra/other"), "")
+	if g, _ := e.store.GetGrant(gid); g.SealedOnly || g.BoundSourceIP != "" {
+		t.Error("the protection stayed after it was switched off")
+	}
+
+	// Answering from the command line.
+	sw.Set(settings.CLIApprovers, false)
+	waiting := e.request(t, courierTok, "infra/b2/app-key")
+	expect(t, e.do("POST", "/v1/access-requests/"+waiting+"/approve", approverTok, ""), http.StatusForbidden, CodeApproverRequired)
+	sw.Set(settings.CLIApprovers, true)
+	e.approve(t, waiting, "")
+
+	// SSH logins: nothing signed, every open login told no, the machine list empty.
+	const ip = "192.0.2.30"
+	login := e.loginGrant(t, deployerTok, "build-1", ip)
+	sw.Set(settings.SSHLogins, false)
+	if code, _ := e.sign(t, deployerTok, "build-1", ip); code == http.StatusOK || e.windowOpen(t, "build-1", login) || e.machines(t, deployerTok, ip)["enabled"] != false {
+		t.Errorf("SSH switched off: sign %d", code)
+	}
+	sw.Set(settings.SSHLogins, true)
+	if code, _ := e.sign(t, deployerTok, "build-1", ip); code != http.StatusOK || !e.windowOpen(t, "build-1", login) {
+		t.Errorf("SSH on again: sign %d", code)
+	}
+
+	// Agent sessions: no new ones, and the ones out there stop until switched on.
+	e.addSessions(t)
+	tok := e.mintSession(t, "")
+	sw.Set(settings.Sessions, false)
+	expect(t, e.do("GET", "/v1/whoami", tok, ""), http.StatusUnauthorized, "SESSION_REVOKED")
+	if w := e.do("POST", "/v1/session/mint", courierTok, `{"role":"wide"}`); w.Code != http.StatusNotImplemented {
+		t.Errorf("mint while off: %d", w.Code)
+	}
+	sw.Set(settings.Sessions, true)
+	expect(t, e.do("GET", "/v1/whoami", tok, ""), http.StatusOK, "")
+}
+
+// The secret names and the link can be taken out of request alerts.
+func TestAlertContentSwitches(t *testing.T) {
+	e := newGrantEnv(t)
+	sw := e.switches(t)
+	ts, hits := fakeNtfy(t, http.StatusOK)
+	e.set(func(s *config.AccessRequestsSettings) {
+		s.NotifyURL, s.NotifyIncludePaths, s.NotifyDashboardURL = ts.URL+"/fake", true, "https://phoenix.example.net"
+	})
+	e.request(t, courierTok, "infra/other")
+	if h := waitHit(t, hits); !strings.Contains(h.body, "infra/other") || h.header.Get("Click") == "" {
+		t.Error("names and link missing while on")
+	}
+	sw.Set(settings.AlertNames, false)
+	sw.Set(settings.AlertLink, false)
+	e.request(t, courierTok, "infra/b2/app-key")
+	if h := waitHit(t, hits); strings.Contains(h.body, "infra/b2") || h.header.Get("Click") != "" || strings.Contains(h.body, "phoenix.example.net") {
+		t.Error("names or link sent while switched off")
+	}
+}
+
+// Switched off, the local service gets nothing, from any machine.
+func TestLocalServiceSwitchedOff(t *testing.T) {
+	e := newMachineEnv(t, false)
+	sw := settings.Open(filepath.Join(t.TempDir(), "s.json"))
+	e.srv.SetSettings(sw, nil)
+	e.want(e.resolve("test/a"), 200, "")
+	sw.Set(settings.LocalService, false)
+	e.want(e.resolve("test/a"), http.StatusServiceUnavailable, CodeLocalServiceOff)
+	sw.Set(settings.LocalService, true)
+	e.want(e.resolve("test/a"), 200, "")
 }

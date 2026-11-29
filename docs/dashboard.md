@@ -393,22 +393,41 @@ Every feature in plain words: whether it is on, what it does, where that comes
 from, what else is missing (such as a `notify_url` for alerts), and the exact
 config line that changes it. `phoenix status` shows admins the same list.
 
-**The config file allows; the page switches within it.** A feature is on only
-when the config allows it and the page has not switched it off. So the page can
-always make things safer and can undo its own switch, but a stolen dashboard
-password cannot turn on anything the config has off.
+**The config file allows; the page switches within it.** Every switch moves its
+feature to the safe side only: off for something that gives access, on for a
+protection the config leaves off. The page can undo its own switch, but a stolen
+dashboard password cannot get past what the config allows.
 
-| Switch | Needs in the config | Switched off |
-|--------|---------------------|--------------|
-| Show and copy secrets | `dashboard.reveal: true` | Nothing is shown or copied |
-| Access requests | `access_requests.enabled: true` | No requests or approvals; access approved for a time and open SSH logins stop; Always rules keep working |
-| Always as an answer | access requests allowed | Only new Always answers stop |
-| Request alerts | `access_requests.notify_url` | No message for new requests |
-| Look alerts | `notify_url`, and `notify_on_reveal` not `false` | No message when a secret is shown or copied |
+| Switch | There when the config | Switched to the safe side |
+|--------|-----------------------|---------------------------|
+| Find secrets | has the dashboard on | The secrets pages are closed; nothing is shown or changed there |
+| Add and change secrets | has the dashboard on and Phoenix's own file | Read-only |
+| Show and copy secrets | has `dashboard.reveal: true` | Nothing is shown or copied |
+| Access requests | has `access_requests.enabled: true` | No requests or approvals; access approved for a time and open SSH logins stop; Always rules keep working |
+| Always as an answer | allows access requests | Only new Always answers stop |
+| Sealed delivery only | allows access requests and has `require_sealed: false` | On: answers from now on are sealed |
+| Same machine only | allows access requests and has `bind_source_ip: false` | On: answers from now on work only from the asking address |
+| Answering from the command line | lists `approvers` | Only the dashboard answers |
+| Request, look and settings alerts | has a `notify_url` (look alerts: `notify_on_reveal` not `false`) | No message. Turning one off sends a last one first |
+| Secret names in request alerts | has `notify_include_paths: true` | The names are left out |
+| Link in alerts | has a `notify_dashboard_url` | The link is left out |
+| Agent sessions and roles | has `session.enabled: true` | No new sessions; session tokens are refused until it is on again |
+| SSH logins | has `ssh_ca.enabled: true` | Nothing is signed; open logins end within about 30 seconds |
+| Local service | always | Every machine's local service gets `LOCAL_SERVICE_OFF` |
+| Reverse proxies | lists `trusted_proxies` | `X-Forwarded-For` is ignored; every visitor counts as the proxy |
+
+No switch: the audit log (always written), the dashboard and HTTPS (switching
+them off here could lock the page out), plain HTTP (the server's own tools use
+it), agent tokens (everybody signs in with one), policy rules and the deny list
+(only the config file holds them), the alert token (alerts without it could go
+to anyone), where the secrets are kept, and browser notifications (each browser
+decides). Their rows give the config line instead. Where following that line
+would make the server refuse the config, because something else in it is wrong,
+the row names what to fix first.
 
 Each change needs the password typed in the last 5 minutes, is written to the
-audit log first, and sends an alert wherever `notify_url` points. These alerts
-have no switch. Turning an alert off sends that alert before it stops. An alert
+audit log first, and sends an alert wherever `notify_url` points, unless settings
+alerts are switched off. Turning an alert off sends that alert before it stops. An alert
 that fails does not block the change; the page and the audit log say it failed.
 Without a `notify_url` nobody is alerted, and the page says so.
 
@@ -420,12 +439,12 @@ while alerts were on is still sent. The config file is read at start, so a chang
 restart.
 
 **Where it is saved:** `dashboard-settings.json` next to the ACL file (mode 0600),
-only what was switched off. There is no file until something is switched, so a
+only what was switched. There is no file until something is switched, so a
 read-only config is fine but the data folder must be writable. Deleting the file
 and restarting undoes every switch. A server older than v0.26.0 ignores it, so
 after a downgrade everything the config allows is on. If the file cannot be read,
-the server starts with showing, access requests and Always off and alerts on,
-logs a warning, and the page says so; the first change writes a new file.
+the server starts with every switch on its safe side (alerts and the link in
+them stay on), logs a warning, and the page says so; the first change writes a new file.
 Don't edit it by hand: any other layout counts as damaged.
 
 ## Audit trail

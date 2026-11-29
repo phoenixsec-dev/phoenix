@@ -47,15 +47,25 @@ func (s *Server) SetAccessRequests(cfg config.AccessRequestsSettings) {
 	s.accessCfg.Store(&c)
 }
 
-// accessSettings returns the current settings (Enabled=false when unset, or
-// while access requests are switched off on the Settings page).
+// accessSettings returns the settings in force: the config's, with what the
+// Settings page switched (Enabled=false when the block is missing).
 func (s *Server) accessSettings() config.AccessRequestsSettings {
 	c := s.accessCfg.Load()
 	if c == nil {
 		return config.AccessRequestsSettings{}
 	}
 	set := *c
-	set.Enabled = set.Enabled && !s.switches.Off(settings.Requests)
+	sw := s.switches
+	set.Enabled = set.Enabled && !sw.Off(settings.Requests)
+	set.RequireSealed = set.RequireSealed || sw.On(settings.SealedOnly)
+	set.BindSourceIP = set.BindSourceIP || sw.On(settings.SameMachine)
+	if sw.Off(settings.CLIApprovers) {
+		set.Approvers = nil
+	}
+	set.NotifyIncludePaths = set.NotifyIncludePaths && !sw.Off(settings.AlertNames)
+	if sw.Off(settings.AlertLink) {
+		set.NotifyDashboardURL = ""
+	}
 	return set
 }
 

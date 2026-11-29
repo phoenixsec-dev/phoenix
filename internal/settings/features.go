@@ -98,7 +98,7 @@ type lister struct {
 // Features builds the list. configPath is how pages name the config file.
 func Features(cfg *config.Config, st *Store, configPath string) List {
 	b := lister{cfg, st}
-	return List{
+	l := List{
 		Config:  configPath,
 		File:    st.Path(),
 		Check:   checkCommand(configPath),
@@ -112,6 +112,8 @@ func Features(cfg *config.Config, st *Store, configPath string) List {
 			{"Log", b.log()},
 		},
 	}
+	checkEdits(cfg, l.Groups)
+	return l
 }
 
 // checkCommand checks the config file at path, quoted for a shell.
@@ -172,23 +174,6 @@ func (b lister) config(f Feature, key string, want any, needs ...need) Feature {
 	return f
 }
 
-// alsoNeeds adds to f.Why what the server would refuse about the config once
-// turnOn was done to it: a need the line can't bring along. A need that is
-// missing altogether is in the line, so then there is nothing to add.
-func (b lister) alsoNeeds(f Feature, turnOn func(*config.Config), needs ...need) Feature {
-	for _, n := range needs {
-		if n.missing {
-			return f
-		}
-	}
-	c := *b.cfg
-	turnOn(&c)
-	if err := c.Validate(); err != nil && !f.On {
-		f.Why = strings.TrimSpace(f.Why + " Turning it on also needs this fixed: " + err.Error() + ".")
-	}
-	return f
-}
-
 // onlyIf is needs when turning something on.
 func onlyIf(on bool, needs ...need) []need {
 	if on {
@@ -198,26 +183,38 @@ func onlyIf(on bool, needs ...need) []need {
 }
 
 // page adds the page's switch to f, whose On is what the config says. allowed
-// is whether the page may switch it.
+// is whether the page may switch it now. An off switch can turn off what the
+// config has on; an on switch can turn on a protection the config leaves off.
 func (b lister) page(f Feature, sw Switch, allowed bool) Feature {
-	off := b.st.Off(sw)
-	if off {
-		f.From, f.Why = FromPage, "Switched off on the Settings page."
-		if b.st.Problem() != "" {
-			f.Why = "The settings file can't be read, so this is off to be safe."
-		}
+	moved, why := b.st.Moved(sw), "Switched off on the Settings page."
+	if SafeOn(sw) {
+		why = "Switched on on the Settings page."
 	}
-	f.On = f.On && !off
+	if b.st.Problem() != "" {
+		why = "The settings file can't be read, so this is on its safe side."
+	}
+	switch {
+	case moved && SafeOn(sw) && !f.On:
+		f.On, f.From, f.Why = true, FromPage, why
+	case moved && !SafeOn(sw) && f.On:
+		f.On, f.From, f.Why = false, FromPage, why
+	}
 	if allowed {
-		f.Switch, f.SwitchOn = sw, !off
+		f.Switch, f.SwitchOn = sw, f.On
 		f.How, f.Line = "", ""
 	}
 	return f
 }
 
+// noSwitch says why a feature has none.
+func noSwitch(f Feature, why string) Feature {
+	f.Why = strings.TrimSpace(f.Why + " No switch: " + why)
+	return f
+}
+
 // builtIn is a feature nothing changes.
 func builtIn(name, what string) Feature {
-	return Feature{Name: name, What: what, On: true, From: FromBuiltIn, Why: "Always on."}
+	return Feature{Name: name, What: what, On: true, From: FromBuiltIn}
 }
 
 // missing notes what else f needs to work.
@@ -230,65 +227,55 @@ func missing(f Feature, why string) Feature {
 func (b lister) secrets() []Feature {
 	d := b.cfg.Dashboard
 	readOnly := b.cfg.Backend() != "file"
-	var out []Feature
+	needs := func(f Feature) Feature {
+		if !d.Enabled {
+			f = missing(f, "The dashboard is off.")
+		}
+		return f
+	}
 
-	find := builtIn("Find, add and edit secrets", "Search by name, add new ones and change details in the dashboard.")
+	find := b.page(needs(builtIn("Find secrets", "Search them by name, description, tag or username in the dashboard.")), FindSecrets, d.Enabled)
+	change := b.page(needs(builtIn("Add and change secrets", "Add secrets and change their value or details in the dashboard.")), ChangeSecrets, d.Enabled && !readOnly)
 	if readOnly {
-		find.What, find.Why = "Search by name in the dashboard.", "1Password holds the secrets, so they can be found here but not changed."
+		change = missing(change, "1Password holds the secrets, so they can't be changed here.")
 	}
-	if !d.Enabled {
-		find = missing(Feature{Name: find.Name, What: find.What, From: FromBuiltIn}, "The dashboard is off.")
-	}
-	out = append(out, find)
 
 	show := b.config(Feature{Name: "Show and copy secrets", What: "Whoever knows the dashboard password can read every secret that no rule blocks.", On: d.Reveal}, "dashboard.reveal", !d.Reveal)
 	if !d.Reveal {
 		show.Why = "Only the config file can allow it, so a stolen password can't."
 	}
-	show = b.page(show, Reveal, d.Reveal)
-	if !d.Enabled {
-		show = missing(show, "The dashboard is off.")
-	}
-	out = append(out, show)
+	show = needs(b.page(show, Reveal, d.Reveal && d.Enabled))
 
 	rules := b.config(Feature{Name: "Rules for secrets", What: "Limits a secret to certain machines, or to sealed (encrypted) delivery.", On: b.cfg.Policy.Path != ""}, "policy.path", "/path/to/policy.json")
 	if rules.On {
-		rules.How, rules.Line = "The rules are in "+b.cfg.Policy.Path+". To stop using them, inside \"policy\", change \"path\" to:", `"path": ""`
+		rules.Value = b.cfg.Policy.Path
+		rules.How, rules.Line = `To stop using them, inside "policy", change "path" to:`, `"path": ""`
 	} else {
 		rules.Why = "No policy file is set. Put in your own file's path."
 	}
-	out = append(out, rules)
+	rules = noSwitch(rules, "only the config file adds or removes rules.")
 
 	backend := b.config(Feature{Name: "1Password", What: "Reads secrets from a 1Password vault instead of Phoenix's own file.", On: readOnly}, "store.backend", "1password")
-	if readOnly {
-		backend.How, backend.Line = `Inside "store", change "backend" to:`, `"backend": "file"`
-	} else {
-		backend.Why = "Phoenix keeps the secrets in its own encrypted file."
-		backend = b.alsoNeeds(backend, func(c *config.Config) { c.Store.Backend = "1password" })
-	}
-	out = append(out, backend)
 	if readOnly {
 		ttl := b.cfg.OnePassword.CacheTTL
 		if ttl == "" {
 			ttl = "60s"
 		}
-		d, err := time.ParseDuration(ttl)
-		cache := b.config(Feature{Name: "1Password cache", What: "Keeps what was read from 1Password in memory for this long.", On: err == nil && d > 0, Value: ttl}, "onepassword.cache_ttl", "0s")
-		if !cache.On {
-			cache.Line = strings.Replace(cache.Line, `"0s"`, `"60s"`, 1)
-		}
-		out = append(out, cache)
+		backend.Value = "kept in memory for " + ttl + " (onepassword.cache_ttl)"
+		backend.How, backend.Line = `Inside "store", change "backend" to:`, `"backend": "file"`
+	} else {
+		backend.Why = "Phoenix keeps the secrets in its own encrypted file. 1Password also needs onepassword.vault."
 	}
-	return out
+	backend = noSwitch(backend, "it says where the secrets are.")
+	return []Feature{find, change, show, rules, backend}
 }
 
 func (b lister) requests() []Feature {
 	s := b.cfg.AccessRequestsSettings()
-	var out []Feature
-
-	on := b.config(Feature{Name: "Access requests", What: "Agents may ask you for a secret or an SSH login. Off: no new requests, no approvals, and access you approved for a time stops working. Always keeps working.", On: s.Enabled}, "access_requests.enabled", !s.Enabled)
+	on := b.config(Feature{Name: "Access requests", What: "Agents may ask you for a secret or an SSH login. Off: no new requests, no approvals, and access you approved for a time stops working. Always keeps working.", On: s.Enabled,
+		Value: fmt.Sprintf("a request waits %s; access lasts %s unless asked, at most %s", short(s.RequestTTL), short(s.DefaultGrantTTL), short(s.MaxGrantTTL))}, "access_requests.enabled", !s.Enabled)
+	on.Why = "The times are request_ttl, default_grant_ttl and max_grant_ttl in \"access_requests\"."
 	on = b.page(on, Requests, s.Enabled)
-	out = append(out, on)
 	working := on.On
 	needs := func(f Feature) Feature {
 		if !working {
@@ -297,22 +284,21 @@ func (b lister) requests() []Feature {
 		return f
 	}
 
-	always := Feature{Name: "Always as an answer", What: "Lets you answer a request with access that has no end. Off: the button goes away; what is already on Always stays until you remove it on the Requests page.", On: s.Enabled, From: FromDefault}
-	always = needs(b.page(always, Always, s.Enabled))
-	if !s.Enabled {
-		always.How = "Turn on access requests first."
-	}
+	always := needs(b.page(Feature{Name: "Always as an answer", What: "Lets you answer a request with access that has no end. Off: the button goes away; what is already on Always stays until you remove it on the Requests page.", On: s.Enabled, From: FromDefault}, Always, s.Enabled))
 	if s.Enabled && !b.cfg.Dashboard.Enabled {
 		always = missing(always, "Only the dashboard can answer Always, and it is off.")
 	}
-	out = append(out, always)
 
-	out = append(out,
-		needs(b.config(Feature{Name: "Sealed delivery only", What: "Once and timed answers hand a secret over encrypted to the agent's own key.", On: s.RequireSealed}, "access_requests.require_sealed", !s.RequireSealed)),
-		needs(b.config(Feature{Name: "Same machine only", What: "Once and timed answers work only from the address that asked.", On: s.BindSourceIP}, "access_requests.bind_source_ip", !s.BindSourceIP)),
-		needs(b.config(Feature{Name: "How long a request waits", What: "After that it ends unanswered.", On: true, Value: short(s.RequestTTL)}, "access_requests.request_ttl", short(s.RequestTTL))),
-		needs(b.config(Feature{Name: "Usual length of access", What: "When the agent doesn't say how long it needs.", On: true, Value: short(s.DefaultGrantTTL)}, "access_requests.default_grant_ttl", short(s.DefaultGrantTTL))),
-		needs(b.config(Feature{Name: "Longest access", What: "No timed answer lasts longer.", On: true, Value: short(s.MaxGrantTTL)}, "access_requests.max_grant_ttl", short(s.MaxGrantTTL))))
+	// Protections: the config can ask for them; the page can add them.
+	protect := func(name, what, key string, cfgOn bool, sw Switch) Feature {
+		f := b.config(Feature{Name: name, What: what, On: cfgOn}, key, !cfgOn)
+		if cfgOn {
+			f.Why = "The config file asks for it."
+		}
+		return needs(b.page(f, sw, s.Enabled && !cfgOn))
+	}
+	sealed := protect("Sealed delivery only", "Once and timed answers hand a secret over encrypted to the agent's own key. For answers from now on.", "access_requests.require_sealed", s.RequireSealed, SealedOnly)
+	same := protect("Same machine only", "Once and timed answers work only from the address that asked. For answers from now on.", "access_requests.bind_source_ip", s.BindSourceIP, SameMachine)
 
 	never := b.config(Feature{Name: "Secrets nobody may ask for", What: "Requests for these are refused without asking you.", On: len(s.DenyPaths) > 0}, "access_requests.deny_paths", []string{"private/**"})
 	if never.On {
@@ -320,7 +306,7 @@ func (b lister) requests() []Feature {
 	} else {
 		never.Why = "None are listed."
 	}
-	out = append(out, needs(never))
+	never = needs(noSwitch(never, "the list is in the config file."))
 
 	approvers := b.config(Feature{Name: "Answering from the command line", What: "Lets the listed agents answer requests with phoenix approve.", On: len(s.Approvers) > 0}, "access_requests.approvers", []string{"agent-name"})
 	if approvers.On {
@@ -328,7 +314,8 @@ func (b lister) requests() []Feature {
 	} else {
 		approvers.Why = "Nobody is listed, so only the dashboard answers."
 	}
-	return append(out, needs(approvers))
+	approvers = needs(b.page(approvers, CLIApprovers, s.Enabled && len(s.Approvers) > 0))
+	return []Feature{on, always, sealed, same, never, approvers}
 }
 
 func (b lister) alerts() []Feature {
@@ -341,45 +328,32 @@ func (b lister) alerts() []Feature {
 		f.How = strings.TrimSuffix(f.How, ":") + " (with your own address):"
 		return f
 	}
-	var out []Feature
-
-	rq := b.config(Feature{Name: "Request alerts", What: "A message to your phone for each new request.", On: send}, "access_requests.notify_url", "")
-	if !send {
-		rq = urlLine(missing(rq, noURL))
+	needs := func(f Feature) Feature {
+		if !send {
+			f = urlLine(missing(f, noURL))
+		}
+		return f
 	}
-	rq = b.page(rq, RequestAlerts, send)
+
+	rq := b.page(needs(b.config(Feature{Name: "Request alerts", What: "A message to your phone for each new request.", On: send}, "access_requests.notify_url", "")), RequestAlerts, send)
 	if rq.On && (!s.Enabled || b.st.Off(Requests)) {
 		rq.Why = "Nothing to report while access requests are off."
 	}
-	out = append(out, rq)
 
 	pings := b.cfg.Dashboard.NotifyOnRevealEnabled()
 	look := b.config(Feature{Name: "Look alerts", What: "A message to your phone when a secret is shown or copied in the dashboard.", On: pings && send}, "dashboard.notify_on_reveal", !pings)
-	if pings && !send {
-		look = urlLine(missing(look, noURL))
+	if pings {
+		look = needs(look)
 	}
 	look = b.page(look, RevealAlerts, pings && send)
 	if look.On && (!b.cfg.Dashboard.Enabled || !b.cfg.Dashboard.Reveal || b.st.Off(Reveal)) {
 		look.Why = "Nothing to report while showing secrets is off."
 	}
-	out = append(out, look)
 
-	changes := b.config(Feature{Name: "Settings alerts", What: "A message to your phone when a switch on this page is changed.", On: send}, "access_requests.notify_url", "")
-	if send {
-		changes.Why = "Always on while there is somewhere to send it."
-		changes.How, changes.Line = "", ""
-	} else {
-		changes = urlLine(missing(changes, noURL))
-	}
-	out = append(out, changes)
+	changes := b.page(needs(Feature{Name: "Settings alerts", What: "A message to your phone for each change on this page. Turning it off sends one last one.", On: send, From: FromDefault}), ChangeAlerts, send)
 
-	needs := func(f Feature) Feature {
-		if !send {
-			f = missing(f, noURL)
-		}
-		return f
-	}
-	out = append(out, needs(b.config(Feature{Name: "Secret names in request alerts", What: "Adds the names the agent asked for. Look alerts always name the secret.", On: s.NotifyIncludePaths}, "access_requests.notify_include_paths", !s.NotifyIncludePaths)))
+	names := b.config(Feature{Name: "Secret names in request alerts", What: "Adds the names the agent asked for. Look alerts always name the secret.", On: s.NotifyIncludePaths}, "access_requests.notify_include_paths", !s.NotifyIncludePaths)
+	names = needs(b.page(names, AlertNames, send && s.NotifyIncludePaths))
 
 	link := b.config(Feature{Name: "Link in alerts", What: "Tapping an alert opens the dashboard.", On: s.NotifyDashboardURL != ""}, "access_requests.notify_dashboard_url", "https://phoenix.example.net")
 	if link.On {
@@ -388,7 +362,7 @@ func (b lister) alerts() []Feature {
 		link.Why = "No notify_dashboard_url is set."
 		link.How = strings.TrimSuffix(link.How, ":") + " (with your own address):"
 	}
-	out = append(out, needs(link))
+	link = needs(b.page(link, AlertLink, send && s.NotifyDashboardURL != ""))
 
 	token := b.config(Feature{Name: "Password for the alert service", What: "Sends a token kept in Phoenix along with each alert.", On: s.NotifyTokenRef != ""}, "access_requests.notify_token_ref", "phoenix://phoenix/ntfy-token")
 	if token.On {
@@ -396,73 +370,62 @@ func (b lister) alerts() []Feature {
 	} else {
 		token.Why = "No notify_token_ref is set. Needed only if your alert service asks for one."
 	}
-	out = append(out, needs(token))
+	token = needs(noSwitch(token, "the alert service needs it, and alerts without it could go to anyone."))
 
 	browser := Feature{Name: "Browser notifications", What: "A browser tells you about new requests while the dashboard is open in it.", From: "each browser", PerBrowser: true,
 		Why: "Only the browser knows. It allows them only over HTTPS.", How: "Turned on in each browser, with the button on the Requests page."}
-	return append(out, browser)
+	return []Feature{rq, look, changes, names, link, token, browser}
 }
 
 func (b lister) machines() []Feature {
+	tokens := noSwitch(builtIn("Agent tokens", "Every agent and admin proves who it is with its own token."), "switching it off would lock everybody out.")
+
+	needRoles := need{"roles", `{"dev": {"namespaces": ["dev/**"], "bootstrap_trust": ["bearer"]}}`, len(b.cfg.Session.Roles) == 0}
+	roles := b.config(Feature{Name: "Agent sessions and roles", What: "Agents sign in for a short time with a role instead of using their token for everything. Off: session tokens stop working.", On: b.cfg.Session.Enabled}, "session.enabled", !b.cfg.Session.Enabled, onlyIf(!b.cfg.Session.Enabled, needRoles)...)
+	if roles.On {
+		ttl := b.cfg.Session.TTL
+		if d, err := time.ParseDuration(ttl); err != nil || d <= 0 {
+			ttl = short(session.DefaultTTL) // as the session store does
+		}
+		roles.Value = count(len(b.cfg.Session.Roles), "role") + ", " + ttl + " each unless its role says (max_ttl)"
+		roles.Why = "The roles are under session.roles, and on the Roles page."
+	} else {
+		roles.Why = "Needs at least one role under session.roles."
+	}
+	roles = b.page(roles, Sessions, b.cfg.Session.Enabled)
+
 	on := b.cfg.SSHCAEnabled()
 	hosts := need{"hosts", `{"my-server": {"address": "192.0.2.20"}}`, b.cfg.SSHCA == nil || len(b.cfg.SSHCA.Hosts) == 0}
 	ssh := b.config(Feature{Name: "SSH logins", What: "An agent may ask for a login on a listed machine. It ends by itself.", On: on}, "ssh_ca.enabled", !on, onlyIf(!on, hosts)...)
-	switch {
-	case on && b.st.Off(Requests):
-		ssh = missing(ssh, "Access requests are off.")
-	case on:
+	if on {
 		ssh.Value = count(len(b.cfg.SSHCA.Hosts), "machine")
-	default:
-		ssh.Why = "Needs at least one machine under ssh_ca.hosts."
-		ssh = b.alsoNeeds(ssh, func(c *config.Config) {
-			ca := config.SSHCAConfig{Hosts: map[string]config.SSHHost{"my-server": {Address: "192.0.2.20"}}}
-			if !hosts.missing {
-				ca = *c.SSHCA
-			}
-			ca.Enabled, c.SSHCA = true, &ca
-		})
+	} else {
+		ssh.Why = "Needs access requests, and at least one machine under ssh_ca.hosts."
+	}
+	ssh = b.page(ssh, SSHLogins, on)
+	if !b.cfg.AccessRequestsSettings().Enabled || b.st.Off(Requests) {
+		ssh = missing(ssh, "Access requests are off.")
 	}
 
-	needRoles := need{"roles", `{"dev": {"namespaces": ["dev/**"], "bootstrap_trust": ["bearer"]}}`, len(b.cfg.Session.Roles) == 0}
-	roles := b.config(Feature{Name: "Agent sessions and roles", What: "Agents sign in for a short time with a role instead of using their token for everything.", On: b.cfg.Session.Enabled}, "session.enabled", !b.cfg.Session.Enabled, onlyIf(!b.cfg.Session.Enabled, needRoles)...)
-	if roles.On {
-		roles.Value = count(len(b.cfg.Session.Roles), "role")
-		roles.Why = "Each role's limits are under session.roles, and on the Roles page."
-	} else {
-		roles.Why = "Needs at least one role under session.roles."
-		roles = b.alsoNeeds(roles, func(c *config.Config) { c.Session.Enabled = true }, needRoles)
-	}
-	ttl := b.cfg.Session.TTL
-	if d, err := time.ParseDuration(ttl); err != nil || d <= 0 {
-		ttl = short(session.DefaultTTL) // as the session store does
-	}
-	length := b.config(Feature{Name: "Agent session lasts", What: "Unless its role sets its own time (max_ttl). Then the agent signs in again by itself.", On: b.cfg.Session.Enabled, Value: ttl}, "session.ttl", ttl)
-	if !length.On {
-		length = missing(length, "Agent sessions are off.")
-	}
-	return []Feature{
-		builtIn("Agent tokens", "Every agent proves who it is with its own token."),
-		roles, length, ssh,
-	}
+	local := b.page(builtIn("Local service", "Machines that run phoenix-local hand secrets to their containers without a token. Off: those machines get nothing."), LocalService, true)
+	local.How = "Machines are added with phoenix machine add."
+	return []Feature{tokens, roles, ssh, local}
 }
 
 func (b lister) network() []Feature {
 	d := b.cfg.Dashboard
 	hash := need{"password_hash", `"<from phoenix-server --hash-password>"`, d.PasswordHash == ""}
 	dash := b.config(Feature{Name: "Dashboard", What: "These pages.", On: d.Enabled}, "dashboard.enabled", !d.Enabled, onlyIf(!d.Enabled, hash)...)
-	if !d.Enabled {
+	if d.Enabled {
+		ttl := d.SessionTTL
+		if ttl == "" {
+			ttl = "4h"
+		}
+		dash.Value = "a sign-in lasts " + ttl + " (dashboard.session_ttl)"
+	} else {
 		dash.Why = "Needs a password: phoenix-server --hash-password."
-		dash = b.alsoNeeds(dash, func(c *config.Config) { c.Dashboard.Enabled = true }, hash)
 	}
-
-	ttl := d.SessionTTL
-	if ttl == "" {
-		ttl = "4h"
-	}
-	signIn := b.config(Feature{Name: "Dashboard sign-in lasts", What: "Then this browser has to sign in again.", On: d.Enabled, Value: ttl}, "dashboard.session_ttl", ttl)
-	if !d.Enabled {
-		signIn = missing(signIn, "The dashboard is off.")
-	}
+	dash = noSwitch(dash, "switching it off here would lock this page out.")
 
 	https := b.config(Feature{Name: "HTTPS", What: "Encrypted connections from other machines.", On: b.cfg.HTTPSListener.Enabled}, "https_listener.enabled", !b.cfg.HTTPSListener.Enabled, onlyIf(!b.cfg.HTTPSListener.Enabled,
 		need{"listen", `"0.0.0.0:9443"`, b.cfg.HTTPSListener.Listen == ""},
@@ -474,6 +437,7 @@ func (b lister) network() []Feature {
 	} else {
 		https.Why = "Needs a certificate; phoenix-server --init makes one. A reverse proxy can do HTTPS instead."
 	}
+	https = noSwitch(https, "switching it off here could lock this page out.")
 
 	listen, loopback := "127.0.0.1:9090", transport.IsLoopbackListen(b.cfg.Server.Listen)
 	if loopback {
@@ -485,26 +449,26 @@ func (b lister) network() []Feature {
 	} else {
 		plain.Why = "Other machines can reach it, and nothing sent over it is encrypted."
 	}
+	plain = noSwitch(plain, "the server's own tools and health check use it.")
 
-	proxies := b.config(Feature{Name: "Reverse proxies", What: "Believes these proxies about where a visitor comes from.", On: len(d.TrustedProxies) > 0}, "dashboard.trusted_proxies", []string{"127.0.0.1"})
+	proxies := b.config(Feature{Name: "Reverse proxies", What: "Believes these proxies about where a visitor comes from. Off: every visitor counts as the proxy's address.", On: len(d.TrustedProxies) > 0}, "dashboard.trusted_proxies", []string{"127.0.0.1"})
 	if proxies.On {
 		proxies.Value, proxies.Line = count(len(d.TrustedProxies), "address"), strings.Replace(proxies.Line, `["127.0.0.1"]`, `[]`, 1)
 	} else {
 		proxies.Why = "None are listed. Needed only behind a reverse proxy."
 	}
-	return []Feature{dash, signIn, https, plain, proxies}
+	proxies = b.page(proxies, TrustProxies, len(d.TrustedProxies) > 0)
+	return []Feature{dash, https, plain, proxies}
 }
 
 func (b lister) log() []Feature {
 	audit := builtIn("Audit log", "Writes down who used what, and when, every change on this page included.")
-	audit.Why = "Always on. It has no switch."
-	rotate := b.config(Feature{Name: "New log file when it gets big", What: "Starts a new file at this size. Old ones are kept.", On: b.cfg.AuditRotateBytes() > 0}, "audit.rotate_mb", -1)
-	if rotate.On {
-		rotate.Value = fmt.Sprintf("%d MB", b.cfg.AuditRotateBytes()>>20)
+	if mb := b.cfg.AuditRotateBytes(); mb > 0 {
+		audit.Value = fmt.Sprintf("a new file at %d MB (audit.rotate_mb); old ones are kept", mb>>20)
 	} else {
-		rotate.Line = strings.Replace(rotate.Line, "-1", fmt.Sprint(config.DefaultAuditRotateMB), 1)
+		audit.Value = "one file that is never rotated (audit.rotate_mb)"
 	}
-	return []Feature{audit, rotate}
+	return []Feature{noSwitch(audit, "it is always written.")}
 }
 
 // count is "1 role", "2 roles", "2 addresses".

@@ -9,16 +9,17 @@ words, on or off, what it does, what else is missing, and a switch or the exact
 config line that changes it. `phoenix status` shows admins the same list. Nothing
 to configure, and nothing changes until somebody switches something.
 
-- **The config file allows; the page switches within it.** Switches: showing
-  secrets, access requests, Always as an answer, request alerts, look alerts. The
-  page can make things safer and undo that, but never go past the config.
+- **The config file allows; the page switches within it.** Every feature has a
+  switch, except a few the page can't safely switch (the audit log, the dashboard
+  itself, HTTPS, tokens, rule lists); their rows say why and give the config
+  line. A switch only moves its feature to the safe side, and back.
 - Changes take effect at once, for requests under way too. Each needs a recent
   password, an audit line, and sends an alert to `notify_url`. Turning alerts off
   sends one last alert first.
 - **New file:** `dashboard-settings.json` next to the ACL file, made when something
   is first switched (and `dashboard-settings.json.lock` at start). Older servers
   ignore it, so a downgrade turns everything the config allows back on. If it can't
-  be read, showing, access requests and Always are off until set again.
+  be read, every switch is on its safe side until set again (alerts stay on).
 - **Two servers with their ACL files in one folder:** give each its own
   `dashboard.settings_path`, or the second one refuses to start.
 

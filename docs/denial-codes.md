@@ -128,6 +128,7 @@ among it, when the identity was swapped after the gate let the request in.
 
 | Code | HTTP | When |
 |---|---|---|
+| `LOCAL_SERVICE_OFF` | 503 | The local service is switched off on the dashboard's Settings page. Every machine gets this until it is switched on again |
 | `MACHINE_TLS_REQUIRED` | 400 | A machine key or enrolment sent without HTTPS. Nothing was looked up |
 | `MACHINE_REQUEST_INVALID` | 400 | More than one credential, or a malformed body, name, address or code |
 | `CALLER_FACTS_INVALID` | 400 | What the local service said about the caller is malformed |

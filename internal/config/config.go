@@ -40,6 +40,7 @@ type Config struct {
 	file string
 	// keys is what the file sets (keys.go).
 	keys map[string]keyInfo
+	raw  []byte // the file as read
 
 	// removed lists the removed settings Load found in the file (removed.go);
 	// Validate refuses to start while any are left.
@@ -363,22 +364,32 @@ func Load(path string) (*Config, error) {
 // LoadExisting is Load, but a file that does not exist is an error
 // (os.ErrNotExist).
 func LoadExisting(path string) (*Config, error) {
-	cfg := DefaultConfig()
-	cfg.file = path
-
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading config: %w", err)
 	}
+	return Parse(data, path)
+}
 
+// Parse is LoadExisting for a config already read from path: the Settings page
+// tries a change on a copy of the file before it suggests it.
+func Parse(data []byte, path string) (*Config, error) {
+	cfg := DefaultConfig()
+	cfg.file = path
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
 	cfg.keys = indexKeys(data)
+	cfg.raw = data
 	cfg.removed = removed.Find(data, removedSettings)
-
 	return cfg, nil
 }
+
+// File is the path the config was loaded from.
+func (c *Config) File() string { return c.file }
+
+// Raw is the config file as it was read, nil when there was none.
+func (c *Config) Raw() []byte { return c.raw }
 
 // settingsFileName is the settings file, kept next to the ACL file.
 const settingsFileName = "dashboard-settings.json"

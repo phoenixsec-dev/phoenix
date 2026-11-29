@@ -41,10 +41,13 @@ var newSecretName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9
 
 // secretRoutes registers the secrets pages.
 func (h *Handler) secretRoutes() {
-	page := func(path string, f http.HandlerFunc) { h.mux.HandleFunc("GET "+path, h.requireAuth(f)) }
+	page := func(path string, f http.HandlerFunc) { h.mux.HandleFunc("GET "+path, h.requireAuth(h.findingOn(f))) }
 	// The body is capped before requireAuth reads the form for the CSRF token.
 	post := func(path string, f http.HandlerFunc) {
 		checked := h.requireAuth(f)
+		if path != "/dashboard/reauth" {
+			checked = h.requireAuth(h.findingOn(f))
+		}
 		h.mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, maxSecretForm)
 			checked(w, r)
@@ -131,9 +134,30 @@ func (h *Handler) handleSecrets(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// readOnly reports whether secrets can be added and edited here.
+// readOnly reports whether secrets can't be added and edited here: the backend
+// can't, or the Settings page switched it off.
 func (h *Handler) readOnly() bool {
-	return h.deps.Backend == nil || h.deps.Backend.ReadOnly()
+	return h.deps.Backend == nil || h.deps.Backend.ReadOnly() || h.deps.Settings.Off(settings.ChangeSecrets)
+}
+
+// findingOn lets a secrets page through unless the Settings page switched the
+// secrets pages off. A form answers in JSON, a page with a message.
+func (h *Handler) findingOn(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !h.deps.Settings.Off(settings.FindSecrets) {
+			next(w, r)
+			return
+		}
+		const msg = "The secrets pages are switched off. The Settings page can turn them on again."
+		if r.Method == http.MethodPost {
+			writeError(w, http.StatusForbidden, msg)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		h.render(w, "secret.html", map[string]interface{}{
+			"CSRF": r.Header.Get("X-Csrf-Token"), "Active": "secrets", "Problem": msg,
+		})
+	}
 }
 
 // secretMeta returns a secret's metadata, or store.ErrSecretNotFound. Another
@@ -531,7 +555,11 @@ func formValue(w http.ResponseWriter, r *http.Request) (string, bool) {
 // writable answers with an error unless secrets can be changed here.
 func (h *Handler) writable(w http.ResponseWriter) bool {
 	if h.readOnly() {
-		writeError(w, http.StatusMethodNotAllowed, "Secrets can't be changed on this server (read-only backend).")
+		msg := "Secrets can't be changed on this server (read-only backend)."
+		if h.deps.Settings.Off(settings.ChangeSecrets) {
+			msg = "Changing secrets is switched off. The Settings page can turn it on again."
+		}
+		writeError(w, http.StatusMethodNotAllowed, msg)
 		return false
 	}
 	return true

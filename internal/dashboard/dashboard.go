@@ -283,8 +283,12 @@ func New(cfg config.DashboardConfig, deps Deps) (*Handler, error) {
 
 // ServeHTTP implements http.Handler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	h.hints.check(r, h.trusted)
-	r = withClient(r, h.trusted)
+	trusted := h.trusted
+	if h.deps.Settings.Off(settings.TrustProxies) {
+		trusted = nil // the Settings page took them back
+	}
+	h.hints.check(r, trusted)
+	r = withClient(r, trusted)
 	setSecurityHeaders(w, r)
 	if r.Method == http.MethodPost && !sameOrigin(r) {
 		if h.deps.Audit != nil {

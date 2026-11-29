@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +33,13 @@ func newSettingsEnv(t *testing.T, change func(*config.Config)) *settingsEnv {
 	cfg.Dashboard = config.DashboardConfig{Enabled: true, Reveal: true}
 	cfg.AccessRequests = config.NewInstallAccessRequests()
 	cfg.AccessRequests.NotifyURL = "https://ntfy.example.net/fake-topic"
+	cfg.AccessRequests.NotifyIncludePaths, cfg.AccessRequests.NotifyDashboardURL = true, "https://phoenix.example.net"
+	cfg.AccessRequests.Approvers = []string{"courier"}
+	no := false
+	cfg.AccessRequests.RequireSealed, cfg.AccessRequests.BindSourceIP = &no, &no
+	cfg.Dashboard.TrustedProxies = []string{"192.0.2.9"}
+	cfg.Session = config.SessionConfig{Enabled: true, Roles: map[string]config.RoleConfig{"dev": {Namespaces: []string{"dev/**"}, BootstrapTrust: []string{"bearer"}}}}
+	cfg.SSHCA = &config.SSHCAConfig{Enabled: true, Hosts: map[string]config.SSHHost{"build-1": {Address: "192.0.2.20"}}}
 	if change != nil {
 		change(cfg)
 	}
@@ -47,6 +56,27 @@ func (e *settingsEnv) use(sw *settings.Store, cfg *config.Config) {
 	e.h.deps.Features = func() settings.List { return settings.Features(cfg, sw, "/etc/phoenix/config.json") }
 }
 
+// switches lists every switch the page offers now.
+func (e *settingsEnv) switches() []settings.Switch {
+	var out []settings.Switch
+	for _, g := range e.h.featureList().Groups {
+		for _, f := range g.Features {
+			if f.Switch != "" {
+				out = append(out, f.Switch)
+			}
+		}
+	}
+	return out
+}
+
+// safe is the position that moves sw to its safe side, and the other one.
+func safe(sw settings.Switch) (to, back string) {
+	if settings.SafeOn(sw) {
+		return "on", "off"
+	}
+	return "off", "on"
+}
+
 // flip taps a switch and returns the status and the page's message.
 func (e *settingsEnv) flip(sw settings.Switch, to string) (int, string) {
 	w := e.post("/dashboard/settings/switch", "switch", string(sw), "to", to)
@@ -60,20 +90,22 @@ func (e *settingsEnv) flip(sw settings.Switch, to string) (int, string) {
 func TestSwitchesOnThePage(t *testing.T) {
 	e := newSettingsEnv(t, nil)
 	page := e.do("GET", "/dashboard/settings", nil).Body.String()
-	if n := strings.Count(page, `aria-checked="true"`); n != len(switchText) {
-		t.Fatalf("%d switches on, want %d", n, len(switchText))
+	all := e.switches()
+	if n := strings.Count(page, `role="switch"`); n != len(all) || n != 17 {
+		t.Fatalf("%d switches, want %d", n, len(all))
 	}
 	if strings.Contains(page, "fake-topic") || !strings.Contains(page, "Audit log") || !strings.Contains(page, "/etc/phoenix/config.json") {
 		t.Error("the page shows the alert address, or not the log or config file")
 	}
-	for sw := range switchText {
-		for i, to := range []string{"off", "on"} {
+	for _, sw := range all {
+		there, back := safe(sw)
+		for i, to := range []string{there, back} {
 			e.audit.Reset()
 			e.n.changes = nil
 			if code, msg := e.flip(sw, to); code != http.StatusOK || !strings.Contains(msg, "now "+to) || !strings.Contains(msg, "alert about it was sent") {
 				t.Fatalf("%s %s: %d %s", sw, to, code, msg)
 			}
-			if e.sw.Off(sw) != (to == "off") {
+			if e.sw.Moved(sw) != (i == 0) {
 				t.Errorf("%s: not in force", sw)
 			}
 			log := e.audit.String()
@@ -85,13 +117,13 @@ func TestSwitchesOnThePage(t *testing.T) {
 			if len(e.n.changes) != 1 || e.n.changes[0].Login == "" || e.n.changes[0].IP != "192.0.2.1" {
 				t.Errorf("%s %s: %d alerts", sw, to, len(e.n.changes))
 			}
-			if i == 0 && !strings.Contains(e.do("GET", "/dashboard/settings", nil).Body.String(), `aria-checked="false"`) {
-				t.Error("the page does not show it off")
+			if i == 0 && !strings.Contains(e.do("GET", "/dashboard/settings", nil).Body.String(), `aria-checked="`+map[string]string{"on": "true", "off": "false"}[to]+`" aria-labelledby="st-`+string(sw)) {
+				t.Errorf("%s: the page does not show it %s", sw, to)
 			}
 		}
 		// Asked for what it already is: nothing happens.
 		e.n.changes = nil
-		if code, msg := e.flip(sw, "on"); code != http.StatusOK || !strings.Contains(msg, "already on") || len(e.n.changes) != 0 {
+		if code, msg := e.flip(sw, back); code != http.StatusOK || !strings.Contains(msg, "already "+back) || len(e.n.changes) != 0 {
 			t.Errorf("%s again: %d %s", sw, code, msg)
 		}
 	}
@@ -107,10 +139,17 @@ func TestPageCannotGoPastTheConfig(t *testing.T) {
 		settings.Requests:      func(c *config.Config) { c.AccessRequests.Enabled = false },
 		settings.Always:        func(c *config.Config) { c.AccessRequests.Enabled = false },
 		settings.RequestAlerts: func(c *config.Config) { c.AccessRequests.NotifyURL = "" },
+		settings.ChangeAlerts:  func(c *config.Config) { c.AccessRequests.NotifyURL = "" },
+		settings.CLIApprovers:  func(c *config.Config) { c.AccessRequests.Approvers = nil },
+		settings.SealedOnly:    func(c *config.Config) { c.AccessRequests.RequireSealed = nil }, // the config asks for it
+		settings.Sessions:      func(c *config.Config) { c.Session.Enabled = false },
+		settings.SSHLogins:     func(c *config.Config) { c.SSHCA = nil },
+		settings.TrustProxies:  func(c *config.Config) { c.Dashboard.TrustedProxies = nil },
+		settings.AlertLink:     func(c *config.Config) { c.AccessRequests.NotifyDashboardURL = "" },
 	} {
 		e := newSettingsEnv(t, change)
 		for _, to := range []string{"on", "off"} {
-			if code, _ := e.flip(sw, to); code != http.StatusForbidden || e.sw.Off(sw) || len(e.n.changes) != 0 {
+			if code, _ := e.flip(sw, to); code != http.StatusForbidden || e.sw.Moved(sw) || len(e.n.changes) != 0 {
 				t.Errorf("%s %s: %d", sw, to, code)
 			}
 		}
@@ -150,24 +189,43 @@ func TestSwitchNeedsRecentPassword(t *testing.T) {
 // effect. A failed alert blocks neither, and the page says so.
 func TestAlertAboutAChange(t *testing.T) {
 	e := newSettingsEnv(t, nil)
-	var offDuring bool
-	for sw, text := range switchText {
-		e.n.before = func() { offDuring = e.sw.Off(sw) }
-		if code, msg := e.flip(sw, "off"); code != http.StatusOK {
+	var movedDuring bool
+	for _, sw := range e.switches() {
+		e.n.before = func() { movedDuring = e.sw.Moved(sw) }
+		to, _ := safe(sw)
+		e.n.changes = nil
+		if code, msg := e.flip(sw, to); code != http.StatusOK {
 			t.Fatalf("%s: %d %s", sw, code, msg)
 		}
-		if offDuring == text.alert {
-			t.Errorf("%s: already off when the alert went out: %v", sw, offDuring)
+		if sw == settings.ChangeAlerts || e.sw.Off(settings.ChangeAlerts) {
+			// Off, they send only their own last alert.
+			if sw == settings.ChangeAlerts && (movedDuring || len(e.n.changes) != 1) {
+				t.Error("settings alerts did not say goodbye")
+			}
+			continue
 		}
-		if text.alert && !strings.Contains(e.n.changes[len(e.n.changes)-1].Text, "last alert") {
+		if movedDuring == settings.IsAlert(sw) {
+			t.Errorf("%s: already switched when the alert went out: %v", sw, movedDuring)
+		}
+		if settings.IsAlert(sw) && !strings.Contains(e.n.changes[len(e.n.changes)-1].Text, "last alert") {
 			t.Errorf("%s: the last alert does not say so", sw)
 		}
 	}
+	// While settings alerts are off, a change says that nobody was told.
+	if _, msg := e.flip(settings.Always, "on"); !strings.Contains(msg, "settings alerts are switched off") {
+		t.Error(msg)
+	}
+	e.flip(settings.Always, "off")
+	e.flip(settings.ChangeAlerts, "on")
 	e.n.before, e.n.fail = nil, errors.New("down")
 	e.audit.Reset()
-	for sw := range switchText {
-		for _, to := range []string{"on", "off"} {
-			if code, msg := e.flip(sw, to); code != http.StatusOK || !strings.Contains(msg, "could NOT be sent") || e.sw.Off(sw) != (to == "off") {
+	for _, sw := range e.switches() {
+		if sw == settings.ChangeAlerts {
+			continue
+		}
+		back, there := safe(sw)
+		for i, to := range []string{there, back} {
+			if code, msg := e.flip(sw, to); code != http.StatusOK || !strings.Contains(msg, "could NOT be sent") || e.sw.Moved(sw) != (i == 1) {
 				t.Errorf("%s %s: %d %s", sw, to, code, msg)
 			}
 		}
@@ -345,8 +403,10 @@ func TestDamagedSettingsFileOnThePage(t *testing.T) {
 	if w := e.showValue(); w.Code != http.StatusForbidden {
 		t.Errorf("shown: %d", w.Code)
 	}
-	if code, msg := e.flip(settings.Reveal, "on"); code != http.StatusOK {
-		t.Fatalf("%d %s", code, msg)
+	for _, sw := range []settings.Switch{settings.Reveal, settings.FindSecrets} {
+		if code, msg := e.flip(sw, "on"); code != http.StatusOK {
+			t.Fatalf("%d %s", code, msg)
+		}
 	}
 	if page := e.do("GET", "/dashboard/settings", nil).Body.String(); strings.Contains(page, `id="settings-problem"`) || e.showValue().Code != http.StatusOK {
 		t.Error("not repaired")
@@ -381,5 +441,60 @@ func TestAlwaysSwitchedOff(t *testing.T) {
 	rq = e.request(t, "why", 30*time.Minute, "infra/b")
 	if code := redirectParam(t, e.answer(t, rq.ID, "always", map[string][]string{"path": {"infra/b"}}), "error"); code != "" || !e.canRead("infra/b") {
 		t.Errorf("on again: %q", code)
+	}
+}
+
+// The secrets pages, changing secrets and the reverse proxies each switch off
+// at once.
+func TestDashboardSwitches(t *testing.T) {
+	e := newSettingsEnv(t, nil)
+	add := func() int {
+		return e.post("/dashboard/secrets/new", "path", "shop/other", "value", "fake-new-value").Code
+	}
+	e.sw.Set(settings.ChangeSecrets, false)
+	if code := add(); code != http.StatusMethodNotAllowed || strings.Contains(e.do("GET", "/dashboard/secrets", nil).Body.String(), "Add secret") {
+		t.Errorf("change off: add %d", code)
+	}
+	if e.showValue().Code != http.StatusOK {
+		t.Error("showing stopped with changing")
+	}
+	e.sw.Set(settings.ChangeSecrets, true)
+	if code := add(); code != http.StatusOK {
+		t.Errorf("change on again: %d", code)
+	}
+
+	e.sw.Set(settings.FindSecrets, false)
+	for _, p := range []string{"/dashboard/secrets", "/dashboard/secrets/open?path=shop/petstore", "/dashboard/secrets/new"} {
+		if w := e.do("GET", p, nil); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "petstore") && p == "/dashboard/secrets" {
+			t.Errorf("%s: %d", p, w.Code)
+		}
+	}
+	if w := e.showValue(); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), fakeValue) {
+		t.Errorf("value while the pages are off: %d", w.Code)
+	}
+	e.sw.Set(settings.FindSecrets, true)
+
+	// From the listed proxy its header counts, until the switch says no.
+	via := func() string {
+		form := url.Values{"_csrf": {e.csrf}, "path": {"shop/petstore"}, "use": {"copy"}}
+		r := httptest.NewRequest("POST", "/dashboard/secrets/value", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("X-Forwarded-For", "203.0.113.9")
+		r.RemoteAddr = "192.0.2.9:1234"
+		r.AddCookie(e.cookie)
+		e.n.pings = nil
+		e.h.ServeHTTP(httptest.NewRecorder(), r)
+		if len(e.n.pings) != 1 {
+			return ""
+		}
+		return e.n.pings[0]
+	}
+	e.age(0)
+	if got := via(); !strings.HasSuffix(got, " 203.0.113.9") {
+		t.Errorf("trusted: %q", got)
+	}
+	e.sw.Set(settings.TrustProxies, false)
+	if got := via(); !strings.HasSuffix(got, " 192.0.2.9") {
+		t.Errorf("switched off: %q", got)
 	}
 }

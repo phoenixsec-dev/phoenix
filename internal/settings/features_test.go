@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -45,53 +44,12 @@ func noSwitches(t *testing.T) *Store {
 	return Open(filepath.Join(t.TempDir(), "dashboard-settings.json"))
 }
 
-// follow makes the change a feature's How and Line describe, to the letter.
-func follow(t *testing.T, content string, f Feature) string {
-	t.Helper()
-	block, _, _ := strings.Cut(f.Key, ".")
-	name := regexp.MustCompile(`"(\w+)":`).FindStringSubmatch(f.Line)[1]
-	var old *regexp.Regexp
-	at := 0
-	switch {
-	case strings.Contains(f.How, "replacing what is there"):
-		var all, set map[string]map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(content), &all); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal([]byte(`{"x": {`+f.Line+`}}`), &set); err != nil {
-			t.Fatal(err)
-		}
-		for k, v := range set["x"] {
-			all[block][k] = v
-		}
-		b, _ := json.Marshal(all)
-		return string(b)
-	case strings.Contains(f.How, "Put this in the file"):
-		return f.Line
-	case strings.Contains(f.How, ": null to"):
-		old = regexp.MustCompile(`"` + block + `": null`)
-	case strings.Contains(f.How, "change \""):
-		old, at = regexp.MustCompile(`"`+name+`":\s*(\[[^\]]*\]|"[^"]*"|[^,}\s]+)`), strings.Index(content, `"`+block+`"`)
-	case strings.Contains(f.How, "right after \""), strings.Contains(f.How, "which is empty"):
-		old, f.Line = regexp.MustCompile(`"`+block+`": \{`), `"`+block+`": {`+f.Line
-	case strings.Contains(f.How, "after the first {"):
-		old, f.Line = regexp.MustCompile(`\{`), "{"+f.Line
-	default:
-		t.Fatalf("%s: what does %q mean?", f.Name, f.How)
-	}
-	loc := old.FindStringIndex(content[at:])
-	if loc == nil {
-		t.Fatalf("%s: nowhere to do %q", f.Name, f.How)
-	}
-	return content[:at+loc[0]] + f.Line + content[at+loc[1]:]
-}
-
 // Doing what the page says, to the letter, gives a config the server accepts,
 // and for a setting that is on or off the list then says the opposite.
 func TestConfigLinesDoWhatTheySay(t *testing.T) {
 	// Values, and settings that also need something their Why names.
 	alsoNeed := map[string]bool{"Always as an answer": true, "How long a request waits": true, "Usual length of access": true,
-		"Longest access": true, "Plain HTTP": true, "Dashboard sign-in lasts": true, "Agent session lasts": true}
+		"Plain HTTP": true}
 	const hash = "$2a$10$fakefakefakefakefakefakefakefakefakefakefakefakefakefakefa"
 	for name, content := range map[string]string{
 		"empty":               `{}`,
@@ -129,71 +87,104 @@ func TestConfigLinesDoWhatTheySay(t *testing.T) {
 			before := Features(loadConfig(t, content), noSwitches(t), "config.json")
 			for _, g := range before.Groups {
 				for _, f := range g.Features {
-					if f.From == "" || f.What == "" || (!f.On && f.Why == "" && f.Line == "") {
+					if f.From == "" || f.What == "" || (!f.On && f.Why == "" && f.Line == "" && f.Switch == "") {
 						t.Errorf("%s: says too little: %+v", f.Name, f)
 					}
 					if f.Switch != "" && f.Line != "" {
 						t.Errorf("%s: both a switch and a line", f.Name)
 					}
+					if f.Switch == "" && f.Line == "" && f.On && !strings.Contains(f.Why, "No switch: ") && !f.PerBrowser {
+						t.Errorf("%s: no switch, and no word why", f.Name)
+					}
 					if f.Line == "" {
 						continue
 					}
-					// The one thing only its owner can make.
-					f.Line = strings.Replace(f.Line, "<from phoenix-server --hash-password>", hash, 1)
-					cfg := loadConfig(t, follow(t, content, f))
-					if err := cfg.Validate(); (err != nil) != strings.Contains(f.Why, "also needs") {
+					// Every line shown is one the server accepts, done to the letter.
+					edited, ok := applyEdit(loadConfig(t, content).Raw(), f)
+					if !ok {
+						t.Errorf("%s: can't do %q", f.Name, f.How)
+						continue
+					}
+					cfg := loadConfig(t, strings.Replace(string(edited), "<from phoenix-server --hash-password>", hash, 1))
+					if err := cfg.Validate(); err != nil {
 						t.Errorf("%s: after %s %s: %v", f.Name, f.How, f.Line, err)
+					}
+					// A line for the row's own setting turns it the other way.
+					_, own, _ := strings.Cut(f.Key, ".")
+					if !strings.HasPrefix(f.Line, `"`+own+`"`) && !strings.Contains(f.Line, `{"`+own+`"`) {
+						continue
 					}
 					after := feature(t, Features(cfg, noSwitches(t), "config.json"), f.Name)
 					blocked := strings.Contains(f.Why, "Access requests are off") || strings.Contains(f.Why, "The dashboard is off") || strings.Contains(f.Why, "notify_url")
 					if after.On == f.On && !blocked && !alsoNeed[f.Name] {
 						t.Errorf("%s stays %v after %s", f.Name, f.On, f.Line)
 					}
-					if after.From != FromConfig && !alsoNeed[f.Name] && f.Name != "Look alerts" { // its line may be the address
+					if after.From != FromConfig && !blocked {
 						t.Errorf("%s: from %q after the change", f.Name, after.From)
 					}
 				}
 			}
 		})
 	}
+
+	// Where something else in the block would stop the server, the row says so
+	// instead of giving a line.
+	broken := `{"session": {"enabled": false, "ttl": "soon"}, "dashboard": {"session_ttl": "soon"}, "access_requests": {"enabled": true}, "ssh_ca": {"key_path": "/a.log"}, "audit": {"path": "/a.log"}, "store": {"path": "/s", "master_key": "/k"}}`
+	l := Features(loadConfig(t, broken), noSwitches(t), "")
+	for _, name := range []string{"Agent sessions and roles", "Dashboard", "SSH logins"} {
+		if f := feature(t, l, name); f.Line != "" || !strings.HasPrefix(f.How, "First fix") {
+			t.Errorf("%s: %q %q", name, f.How, f.Line)
+		}
+	}
 }
 
-// The page can only switch what the config allows, whatever is saved.
+// Every switch moves its feature to the safe side and back, and only where the
+// config allows it; nothing saved shows without the config.
 func TestConfigAllowsPageSwitchesWithin(t *testing.T) {
-	const all = `{"dashboard": {"enabled": true, "reveal": true}, "access_requests": {"enabled": true, "notify_url": "https://ntfy.example.net/t"}}`
-	names := map[Switch]string{Reveal: "Show and copy secrets", RevealAlerts: "Look alerts", Requests: "Access requests", Always: "Always as an answer", RequestAlerts: "Request alerts"}
+	const all = `{"dashboard": {"enabled": true, "reveal": true, "trusted_proxies": ["127.0.0.1"]},
+		"access_requests": {"enabled": true, "require_sealed": false, "bind_source_ip": false, "approvers": ["x"], "notify_url": "https://ntfy.example.net/t",
+		"notify_include_paths": true, "notify_dashboard_url": "https://p.example.net"},
+		"session": {"enabled": true, "roles": {"dev": {"namespaces": ["dev/**"], "bootstrap_trust": ["bearer"]}}},
+		"ssh_ca": {"enabled": true, "hosts": {"a": {"address": "192.0.2.1"}}}}`
+	names := map[Switch]string{Reveal: "Show and copy secrets", FindSecrets: "Find secrets", ChangeSecrets: "Add and change secrets",
+		Requests: "Access requests", Always: "Always as an answer", CLIApprovers: "Answering from the command line",
+		SealedOnly: "Sealed delivery only", SameMachine: "Same machine only",
+		RequestAlerts: "Request alerts", RevealAlerts: "Look alerts", ChangeAlerts: "Settings alerts", AlertNames: "Secret names in request alerts", AlertLink: "Link in alerts",
+		Sessions: "Agent sessions and roles", SSHLogins: "SSH logins", LocalService: "Local service", TrustProxies: "Reverse proxies"}
 	if len(names) != len(known) {
 		t.Fatal("a switch is missing here")
 	}
 	for sw, name := range names {
 		st := noSwitches(t)
-		on := feature(t, Features(loadConfig(t, all), st, ""), name)
-		if !on.On || on.Switch != sw || !on.SwitchOn {
-			t.Errorf("%s, allowed: %+v", name, on)
+		start := feature(t, Features(loadConfig(t, all), st, ""), name)
+		if start.On == SafeOn(sw) || start.Switch != sw || start.SwitchOn != start.On {
+			t.Errorf("%s, allowed: %+v", name, start)
 		}
-		if err := st.Set(sw, false); err != nil {
+		if err := st.Set(sw, SafeOn(sw)); err != nil {
 			t.Fatal(err)
 		}
-		off := feature(t, Features(loadConfig(t, all), st, ""), name)
-		if off.On || off.Switch != sw || off.SwitchOn || off.From != FromPage {
-			t.Errorf("%s, switched off: %+v", name, off)
+		moved := feature(t, Features(loadConfig(t, all), st, ""), name)
+		if moved.On != SafeOn(sw) || moved.SwitchOn != moved.On || moved.From != FromPage {
+			t.Errorf("%s, switched: %+v", name, moved)
 		}
-		// Not allowed: no switch, and off, even with nothing switched off.
-		none := feature(t, Features(loadConfig(t, `{"dashboard": {"enabled": true}}`), noSwitches(t), ""), name)
-		if none.On || none.Switch != "" {
-			t.Errorf("%s, not allowed: %+v", name, none)
-		}
-		if _, ok := Features(loadConfig(t, `{}`), noSwitches(t), "").Find(sw); ok {
+		// Without the config there is nothing to switch, whatever is saved.
+		if _, ok := Features(loadConfig(t, `{}`), st, "").Find(sw); ok && sw != LocalService && sw != SealedOnly && sw != SameMachine {
 			t.Errorf("%s can be switched without the config", sw)
 		}
+	}
+	// A protection the config asks for has no switch: the page can't loosen it.
+	st := noSwitches(t)
+	if f := feature(t, Features(loadConfig(t, `{"access_requests": {"enabled": true}}`), st, ""), "Sealed delivery only"); !f.On || f.Switch != "" {
+		t.Errorf("sealed from the config: %+v", f)
 	}
 }
 
 // The session length is the one in force, and only a browser knows whether it
 // notifies.
 func TestSessionLengthAndBrowserState(t *testing.T) {
-	for content, want := range map[string]string{`{"session": {"enabled": true, "ttl": "0s"}}`: "1h", `{"session": {"enabled": true, "ttl": "15m"}}`: "15m", `{"session": {"enabled": true}}`: "1h"} {
-		if f := feature(t, Features(loadConfig(t, content), noSwitches(t), ""), "Agent session lasts"); f.Value != want || !strings.Contains(f.What, "max_ttl") {
+	roles := `"roles": {"dev": {"namespaces": ["dev/**"], "bootstrap_trust": ["bearer"]}}`
+	for content, want := range map[string]string{`{"session": {"enabled": true, "ttl": "0s", ` + roles + `}}`: " 1h ", `{"session": {"enabled": true, "ttl": "15m", ` + roles + `}}`: " 15m ", `{"session": {"enabled": true, ` + roles + `}}`: " 1h "} {
+		if f := feature(t, Features(loadConfig(t, content), noSwitches(t), ""), "Agent sessions and roles"); !strings.Contains(f.Value, want) || !strings.Contains(f.Value, "max_ttl") {
 			t.Errorf("%s: %+v", content, f)
 		}
 	}
@@ -208,7 +199,7 @@ func TestSessionLengthAndBrowserState(t *testing.T) {
 // What else is missing is said, and what is secret is not.
 func TestListSaysWhatIsMissing(t *testing.T) {
 	l := Features(loadConfig(t, `{"dashboard": {"enabled": true}, "access_requests": {"enabled": true}}`), noSwitches(t), "/etc/phoenix.json")
-	for name, want := range map[string]string{"Request alerts": "notify_url", "Look alerts": "notify_url", "Browser notifications": "HTTPS", "Agent session lasts": "sessions are off", "SSH logins": "ssh_ca.hosts"} {
+	for name, want := range map[string]string{"Request alerts": "notify_url", "Look alerts": "notify_url", "Browser notifications": "HTTPS", "SSH logins": "ssh_ca.hosts"} {
 		if f := feature(t, l, name); f.On || !strings.Contains(f.Why, want) {
 			t.Errorf("%s: on %v, %q", name, f.On, f.Why)
 		}
