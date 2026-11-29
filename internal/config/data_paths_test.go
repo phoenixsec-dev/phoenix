@@ -189,9 +189,9 @@ func TestHarmlessPathSharingIsAllowed(t *testing.T) {
 		}
 	}
 	// Only a real lock file's name is taken: these make none of their own, and
-	// nothing locks the SSH key.
+	// nothing locks the SSH key. (The policy file is written and locked now.)
 	cfg = dataPathsConfig(t, t.TempDir())
-	cfg.Policy.Path, cfg.HTTPSListener.Cert = cfg.Store.MasterKey+".users", cfg.SSHCAKeyPath()+".lock"
+	cfg.HTTPSListener.CACert, cfg.HTTPSListener.Cert = cfg.Store.MasterKey+".users", cfg.SSHCAKeyPath()+".lock"
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("lock lookalikes: %v", err)
 	}
@@ -235,5 +235,20 @@ func TestSettingsPathMustBeAFile(t *testing.T) {
 	}
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Errorf("Validate = %v", err)
+	}
+}
+
+// The policy file and the change record are written now (live changes), so
+// neither may share a path with another written file.
+func TestLiveChangeFilesAreWritten(t *testing.T) {
+	cfg := dataPathsConfig(t, t.TempDir())
+	cfg.Policy.Path = cfg.ChangesStorePath()
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "same file") {
+		t.Errorf("policy file on the change record: %v", err)
+	}
+	cfg = dataPathsConfig(t, t.TempDir())
+	cfg.Policy.Path = cfg.SettingsStorePath()
+	if err := cfg.Validate(); err == nil {
+		t.Error("policy file on the settings file was allowed")
 	}
 }

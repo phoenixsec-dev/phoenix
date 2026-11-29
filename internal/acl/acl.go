@@ -209,6 +209,10 @@ func (a *ACL) saveLocked() error {
 		return errors.New("no file path set for ACL")
 	}
 
+	// Never over a hand edit Phoenix has not loaded (phoenix reload acl).
+	if err := a.editedLocked(); err != nil {
+		return err
+	}
 	a.fillSerialsLocked()
 	a.dirty = true
 	data, err := json.MarshalIndent(a.config, "", "  ")

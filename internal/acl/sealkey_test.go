@@ -65,6 +65,11 @@ func TestStagedKeyIsInert(t *testing.T) {
 	if err := again.FinishAlways("courier", "req_1", false, keyB, anyAgent); err != nil || keyOf(t, again) != "" || len(again.StagedRequests()) != 0 {
 		t.Fatalf("finished a key the request did not bring: %v", err)
 	}
+	// One ACL per file from here: another one writing it counts as a hand edit.
+	a, p = alwaysACL(t)
+	if err := a.StageAlways("courier", from("req_1"), nil, keyA, anyAgent); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.DropStaged("req_other"); err != nil || len(a.StagedRequests()) != 1 {
 		t.Fatal("dropped another request's key")
 	}

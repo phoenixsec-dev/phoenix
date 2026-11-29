@@ -2,9 +2,12 @@ package policy
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/phoenixsec/phoenix/internal/fsutil"
 )
 
 // newFileEngine writes a policy file with one rule and loads it.
@@ -49,12 +52,21 @@ func TestSetRuleRefuses(t *testing.T) {
 	if err := e.SetRule("app/*", nil, &Rule{RequireSealed: true}); !errors.Is(err, ErrChangedSince) {
 		t.Errorf("stale: %v", err)
 	}
-	if err := e.SetRule("x/*", nil, &Rule{AllowedIPs: []string{"not-an-ip"}}); err == nil {
+	// New rules are checked strictly; SetRule itself takes what a start takes,
+	// so an undo can restore any rule the file held.
+	if err := CheckChange("x/*", &Rule{AllowedIPs: []string{"not-an-ip"}}); err == nil {
 		t.Error("bad address accepted")
 	}
-	if err := e.SetRule("a*b", nil, &Rule{RequireSealed: true}); err == nil {
+	if err := CheckChange("a*b", &Rule{RequireSealed: true}); err == nil {
 		t.Error("bad pattern accepted")
 	}
+	if err := CheckChange("x/*", &Rule{}); err == nil {
+		t.Error("an empty new rule accepted")
+	}
+	if err := e.SetRule("app/x", nil, &Rule{}); err != nil {
+		t.Errorf("restoring an empty rule (undo): %v", err)
+	}
+	e.SetRule("app/x", &Rule{}, nil)
 	if err := os.WriteFile(path, []byte(`{"attestation": {}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -73,36 +85,28 @@ func TestSetRuleRefuses(t *testing.T) {
 	}
 }
 
-// A failed save never loosens: a loosening is taken back, a tightening stays.
+// A failed save never keeps a rule change: even a stricter-looking new rule
+// can replace a stricter rule on a wider pattern. A save the disk did not
+// confirm is in the file, so it stays and says so.
 func TestSetRuleFailedSave(t *testing.T) {
 	e, _ := newFileEngine(t)
-	e.writeFile = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
 	cur := e.Rule("app/*")
+	e.writeFile = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
 	var ns *ErrNotSaved
-	if err := e.SetRule("app/*", cur, nil); !errors.As(err, &ns) || ns.InForce || e.Rule("app/*") == nil {
-		t.Errorf("loosening: %v", err)
+	// app/x would replace the IP rule on app/* for app/x.
+	if err := e.SetRule("app/x", nil, &Rule{RequireSealed: true}); !errors.As(err, &ns) || ns.InForce || e.Rule("app/x") != nil {
+		t.Errorf("new exact rule: %v", err)
 	}
-	tighter := &Rule{AllowedIPs: []string{"192.0.2.1"}, RequireSealed: true}
-	if err := e.SetRule("app/*", cur, tighter); !errors.As(err, &ns) || !ns.InForce || !SameRule(e.Rule("app/*"), tighter) {
-		t.Errorf("tightening: %v", err)
+	if err := e.Evaluate("app/x", &RequestContext{SourceIP: "198.51.100.1", SealKeyPresented: true}); err == nil {
+		t.Error("the wider IP rule no longer applies")
 	}
-}
-
-func TestLoosens(t *testing.T) {
-	ip := func(s ...string) *Rule { return &Rule{AllowedIPs: s} }
-	for _, c := range []struct {
-		b, a *Rule
-		want bool
-	}{
-		{nil, ip("192.0.2.1"), false},
-		{ip("192.0.2.1"), nil, true},
-		{ip("192.0.2.1"), ip("192.0.2.1", "192.0.2.2"), true},
-		{ip("192.0.2.1", "192.0.2.2"), ip("192.0.2.1"), false},
-		{&Rule{RequireSealed: true}, &Rule{AllowUnseal: true}, true},
-		{nil, &Rule{AllowUnseal: true}, true},
-	} {
-		if got := Loosens(c.b, c.a); got != c.want {
-			t.Errorf("Loosens(%+v, %+v) = %v", c.b, c.a, got)
+	e.writeFile = func(p string, d []byte, m os.FileMode) error {
+		if err := os.WriteFile(p, d, m); err != nil {
+			return err
 		}
+		return fmt.Errorf("%w: test", fsutil.ErrDirSyncFailed)
+	}
+	if err := e.SetRule("app/*", cur, nil); !errors.As(err, &ns) || !ns.InForce || e.Rule("app/*") != nil {
+		t.Errorf("unconfirmed save: %v", err)
 	}
 }

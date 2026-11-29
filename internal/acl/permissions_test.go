@@ -3,9 +3,12 @@ package acl
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/phoenixsec/phoenix/internal/fsutil"
 )
 
 // newFileACL makes an ACL file with an admin and a worker, and opens it.
@@ -89,6 +92,40 @@ func TestSetPermissionsFailedSave(t *testing.T) {
 	err = a.SetPermissions("worker", perms("app/*", ActionList), nil)
 	if !errors.As(err, &ns) || !ns.InForce || a.Authorize("worker", "app/x", ActionList) == nil {
 		t.Errorf("narrowing: %v", err)
+	}
+}
+
+// No writer goes over a hand edit, also not the ones that came before live
+// changes, and a save the disk did not confirm is reported as in force.
+func TestNoWriterOverwritesHandEdit(t *testing.T) {
+	a, path := newFileACL(t)
+	edited := []byte(`{"agents": {}}`)
+	if err := os.WriteFile(path, edited, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AddAgent("other", "other-token", nil); !errors.Is(err, ErrEditedOnDisk) {
+		t.Errorf("add agent over a hand edit: %v", err)
+	}
+	a.retrySave()
+	if got, _ := os.ReadFile(path); string(got) != string(edited) {
+		t.Error("the hand edit was overwritten")
+	}
+
+	a, path = newFileACL(t)
+	a.writeFile = func(p string, d []byte, m os.FileMode) error {
+		if err := os.WriteFile(p, d, m); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: test", fsutil.ErrDirSyncFailed)
+	}
+	var ns *ErrNotSaved
+	err := a.SetPermissions("worker", perms("app/*", ActionList), perms("app/*", ActionList, ActionReadValue))
+	if !errors.As(err, &ns) || !ns.InForce || a.Authorize("worker", "app/x", ActionReadValue) != nil {
+		t.Errorf("unconfirmed save: %v", err)
+	}
+	again, _ := New(path)
+	if again.Authorize("worker", "app/x", ActionReadValue) != nil {
+		t.Error("in force here but not in the file")
 	}
 }
 

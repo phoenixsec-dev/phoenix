@@ -118,29 +118,6 @@ func checkPattern(p string) error {
 	return nil
 }
 
-// Loosens reports whether going from before to after (nil = no rule) lets
-// anything through that before stopped: a rule gone, an address added to a
-// list or the list gone, sealing no longer required, unsealing newly allowed.
-func Loosens(before, after *Rule) bool {
-	if before == nil {
-		return after != nil && after.AllowUnseal
-	}
-	if after == nil {
-		return true
-	}
-	if len(before.AllowedIPs) > 0 {
-		if len(after.AllowedIPs) == 0 {
-			return true
-		}
-		for _, ip := range after.AllowedIPs {
-			if !slices.Contains(before.AllowedIPs, ip) {
-				return true
-			}
-		}
-	}
-	return (before.RequireSealed && !after.RequireSealed) || (!before.AllowUnseal && after.AllowUnseal)
-}
-
 // Describe says in words what changes on pattern, such as
 // "rule app/*: source_ip none -> 192.0.2.1; require_sealed off -> on".
 func Describe(pattern string, before, after *Rule) string {
@@ -257,7 +234,7 @@ type ErrNotSaved struct {
 
 func (e *ErrNotSaved) Error() string {
 	if e.InForce {
-		return "the rule is in force but could not be saved yet; Phoenix keeps trying: " + e.Err.Error()
+		return "the rule is in force, but saving it is not confirmed yet; Phoenix keeps trying: " + e.Err.Error()
 	}
 	return "the rule could not be saved, so it was taken back and nothing changed: " + e.Err.Error()
 }
@@ -268,9 +245,12 @@ func (e *ErrNotSaved) Unwrap() error { return e.Err }
 // still before. A change answered with an error may take access away, never
 // give it: when the save fails, a change that only tightens stays in force and
 // is saved later (RetrySaves); anything else is taken back.
+//
+// Only the start-up check applies here, so an undo can restore any rule the
+// file could hold; new rules get the stricter CheckChange first (the API).
 func (e *Engine) SetRule(pattern string, before, after *Rule) error {
-	if err := CheckChange(pattern, after); err != nil {
-		return err
+	if strings.TrimSpace(pattern) == "" {
+		return errors.New("a rule needs a path pattern")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -306,19 +286,18 @@ func (e *Engine) SetRule(pattern string, before, after *Rule) error {
 	old := e.rules
 	e.rules = next
 	err = e.saveLocked()
-	if err == nil {
+	switch {
+	case err == nil:
 		return nil
-	}
-	if !Loosens(curp, after) {
-		log.Printf("WARNING: rule %q changed but not saved yet, will retry: %v", pattern, err)
+	case errors.Is(err, fsutil.ErrDirSyncFailed):
+		// The new file is in place; only the disk's confirmation is missing.
+		log.Printf("WARNING: rule %q changed, but the disk did not confirm the save: %v", pattern, err)
 		return &ErrNotSaved{InForce: true, Err: err}
 	}
-	e.rules = old
-	if errors.Is(err, fsutil.ErrDirSyncFailed) { // the file has the change
-		if uerr := e.saveLocked(); uerr != nil && !errors.Is(uerr, fsutil.ErrDirSyncFailed) {
-			log.Printf("WARNING: %s still holds a rule change that was refused, will retry: %v", e.path, uerr)
-		}
-	}
+	// The old file is intact. Always back to it: a new rule can replace a
+	// stricter one on a wider pattern (the most specific rule wins), so no
+	// kind of rule change is safe to keep unsaved.
+	e.rules, e.dirty = old, false
 	return &ErrNotSaved{Err: err}
 }
 
@@ -412,7 +391,11 @@ func (e *Engine) RetrySaves(ctx context.Context, interval time.Duration) {
 		case <-t.C:
 			e.mu.Lock()
 			if e.dirty && e.path != "" {
-				if err := e.saveLocked(); err != nil {
+				err := e.editedLocked() // never over a hand edit
+				if err == nil {
+					err = e.saveLocked()
+				}
+				if err != nil {
 					log.Printf("WARNING: policy rule changes are still not saved, will retry: %v", err)
 				}
 			}

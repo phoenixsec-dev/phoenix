@@ -69,6 +69,8 @@ func (a *ACL) editedLocked() error {
 	switch {
 	case errors.Is(err, os.ErrNotExist) && a.diskSum == "":
 		return nil // never written yet
+	case errors.Is(err, os.ErrNotExist):
+		return ErrEditedOnDisk // removed by hand
 	case err != nil:
 		return fmt.Errorf("reading ACL file: %w", err)
 	case fileSum(data) != a.diskSum:
@@ -220,7 +222,7 @@ type ErrNotSaved struct {
 
 func (e *ErrNotSaved) Error() string {
 	if e.InForce {
-		return "the change is in force but could not be saved yet; Phoenix keeps trying: " + e.Err.Error()
+		return "the change is in force, but saving it is not confirmed yet; Phoenix keeps trying: " + e.Err.Error()
 	}
 	return "the change could not be saved, so it was taken back and nothing changed: " + e.Err.Error()
 }
@@ -261,21 +263,24 @@ func (a *ACL) SetPermissions(name string, before, after []Permission) error {
 		return nil
 	}
 	err := a.saveLocked()
-	if err == nil {
+	switch {
+	case err == nil:
 		return nil
-	}
-	if !Widens(editable, after) {
+	case errors.Is(err, fsutil.ErrDirSyncFailed):
+		// The new file is in place; only the disk's confirmation is
+		// missing. Saying it was taken back would be wrong: a restart loads it.
+		log.Printf("WARNING: permissions of %q changed, but the disk did not confirm the save: %v", name, err)
+		return &ErrNotSaved{InForce: true, Err: err}
+	case errors.Is(err, ErrEditedOnDisk):
+		// Checked above under the same lock; only a race with an editor.
+	case !Widens(editable, after):
 		// Only takes away: keep it; RetrySaves writes it.
 		log.Printf("WARNING: permissions of %q changed but not saved yet, will retry: %v", name, err)
 		return &ErrNotSaved{InForce: true, Err: err}
 	}
+	// The old file is intact (the rename did not happen): back to it.
 	old.Serial = a.config.Agents[name].Serial // the save may have given it one
 	a.config.Agents[name] = old
-	if errors.Is(err, fsutil.ErrDirSyncFailed) { // the file has the change
-		if uerr := a.saveLocked(); uerr != nil && !errors.Is(uerr, fsutil.ErrDirSyncFailed) {
-			log.Printf("WARNING: %s still holds a change that was refused, will retry: %v", a.path, uerr)
-		}
-	}
 	return &ErrNotSaved{Err: err}
 }
 
