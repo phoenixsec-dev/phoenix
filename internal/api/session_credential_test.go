@@ -370,6 +370,14 @@ func TestEveryEndpointChecksSessionCredential(t *testing.T) {
 		{"PUT", "/v1/machines/nas/addresses", `{}`},
 		{"PUT", "/v1/machines/nas/sockets/app", `{}`},
 		{"DELETE", "/v1/machines/nas/sockets/app", ""},
+		{"GET", "/v1/agents/worker/permissions", ""},
+		{"POST", "/v1/agents/worker/permissions", `{}`},
+		{"GET", "/v1/policy/rules", ""},
+		{"POST", "/v1/policy/rules", `{}`},
+		{"GET", "/v1/changes", ""},
+		{"GET", "/v1/changes/requests/chr_x", ""},
+		{"POST", "/v1/changes/chg_x/undo", ""},
+		{"POST", "/v1/reload", `{}`},
 	}
 	wantRowPerRoute(t, endpoints)
 	changes := map[string]func(e *credEnv) error{

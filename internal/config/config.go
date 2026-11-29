@@ -35,6 +35,9 @@ type Config struct {
 	SSHCA *SSHCAConfig `json:"ssh_ca,omitempty"`
 	// Machines is about machines that run Phoenix's local service.
 	Machines MachinesConfig `json:"machines,omitzero"`
+	// PermissionChanges is about agents changing permissions and policy rules
+	// while the server runs (permission_changes.go).
+	PermissionChanges PermissionChangesConfig `json:"permission_changes,omitzero"`
 
 	// file is the path Load was given, "" if this was not loaded.
 	file string
@@ -445,6 +448,9 @@ func (c *Config) Validate() error {
 
 	if c.ACL.Path == "" {
 		return errors.New("acl.path is required")
+	}
+	if err := c.PermissionChanges.validate(); err != nil {
+		return err
 	}
 	if c.Audit.Path == "" {
 		return errors.New("audit.path is required")

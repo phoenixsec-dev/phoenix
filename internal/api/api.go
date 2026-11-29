@@ -193,6 +193,8 @@ type Server struct {
 
 	switches    *settings.Store      // settings.go; nil = nothing switched off
 	featureList func() settings.List // nil = not in /v1/status
+
+	changes changeState // live permission and policy changes (changes.go)
 }
 
 // NewServer creates a new API server with all dependencies.
@@ -386,6 +388,7 @@ func (s *Server) routes() {
 	s.machineRoutes()
 	s.sshRoutes()
 	s.removedRouteRoutes()
+	s.changeRoutes()
 }
 
 // authInfo contains authentication result and attestation evidence.
@@ -1427,6 +1430,13 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if force {
+		// Replacing an identity also replaces its permissions, so the rules
+		// for live changes apply to that part (changes.go).
+		if msg := s.forceUpdateRefusal(info, req.Name, req.Permissions); msg != "" {
+			s.auditDenied(r, info, "update-agent", req.Name, clientIP(r), "needs_person")
+			jsonError(w, msg, http.StatusForbidden)
+			return
+		}
 		// Try update first; if agent doesn't exist, fall through to add
 		err := s.changeAgentCredential(r, info.Agent, req.Name, "token_replaced", func() error {
 			if req.Name == info.Agent {

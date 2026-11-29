@@ -25,6 +25,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/api"
 	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/ca"
+	"github.com/phoenixsec/phoenix/internal/change"
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/dashboard"
@@ -304,6 +305,18 @@ func main() {
 	defer stopGrants()
 	go grantStore.Run(grantCtx, 30*time.Second)
 	go a.RetrySaves(grantCtx, 30*time.Second)
+	// Live permission and rule changes: what waits for a person, and what
+	// can be undone.
+	changes, err := change.Open(cfg.ChangesStorePath())
+	if err != nil {
+		log.Fatalf("opening the change record: %v", err)
+	}
+	srv.SetChanges(changes, cfg.PermissionChanges)
+	go changes.RetrySaves(grantCtx, 30*time.Second)
+	if pe != nil {
+		go pe.RetrySaves(grantCtx, 30*time.Second)
+	}
+	logChanges(cfg, switches, pe)
 	logAccessRequests(cfg, a, switches, srv.AccessRequestSettings())
 	logNotifyToken(cfg)
 	// Machines that run the local service. Always on: where --init did not make
@@ -337,6 +350,7 @@ func main() {
 			Policy:       pe,
 			Grants:       grantStore,
 			Access:       srv,
+			Changes:      srv,
 			Machines:     machines,
 			Notify:       srv,
 			Settings:     switches,
@@ -536,6 +550,9 @@ func runCheckConfig(path string) error {
 			fmt.Printf("acl OK: %s (%d agents)\n", cfg.ACL.Path, len(a.ListAgents()))
 		}
 	}
+	if _, err := change.Open(cfg.ChangesStorePath()); err != nil {
+		errs = append(errs, err)
+	}
 	if m, err := machine.Open(machine.Options{Path: cfg.MachineStorePath(), MustExist: there.machines}); err != nil {
 		errs = append(errs, err)
 	} else if list, _ := m.List(); len(list) > 0 {
@@ -586,7 +603,7 @@ type initOptions struct {
 // write, or a store: a key, store, machine records, CA or config there is one
 // nobody can make again. Lstat, so a link that leads nowhere counts.
 func refuseExisting(dir string) error {
-	for _, name := range []string{"master.key", "store.json", "acl.json", "machines.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key"} {
+	for _, name := range []string{"master.key", "store.json", "acl.json", "machines.json", "policy.json", "changes.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key"} {
 		path := filepath.Join(dir, name)
 		if _, err := os.Lstat(path); err == nil {
 			return fmt.Errorf("%s already exists — refusing to overwrite. --init is for a new directory; "+
@@ -596,6 +613,23 @@ func refuseExisting(dir string) error {
 		}
 	}
 	return nil
+}
+
+// logChanges says at start how agents' permission and rule changes work.
+func logChanges(cfg *config.Config, switches *settings.Store, pe *policy.Engine) {
+	self := "ask (a person approves)"
+	if cfg.PermissionChanges.SelfWidenLive() && !switches.Off(settings.SelfWidenLive) {
+		self = "live"
+	}
+	live := "at once for admin on agents/policy"
+	if switches.Off(settings.LiveChanges) {
+		live = "every change waits for a person (switched on the Settings page)"
+	}
+	rules := "no policy file, so rules can't be changed live (set policy.path)"
+	if pe != nil {
+		rules = "saved to " + pe.Path()
+	}
+	log.Printf("  Changes: %s; an agent widening its own: %s; rules %s; record %s", live, self, rules, cfg.ChangesStorePath())
 }
 
 // runInit is --init: it fills dir with everything a first start needs (master
@@ -674,6 +708,12 @@ func runInit(dir string, opts initOptions) error {
 	if err := machine.CreateEmpty(filepath.Join(dir, "machines.json")); err != nil {
 		return fmt.Errorf("creating machines file: %w", err)
 	}
+	// An empty rule file, so rules for secrets can be changed live from the
+	// first start (phoenix policy set).
+	policyPath := config.NewInstallPolicyPath(dir)
+	if err := fsutil.WriteFileAtomic(policyPath, []byte("{\n  \"attestation\": {}\n}\n"), 0600); err != nil {
+		return fmt.Errorf("creating policy file: %w", err)
+	}
 	fmt.Printf("\n*** ADMIN TOKEN (save this — it won't be shown again): ***\n%s\n\n", adminToken)
 
 	// Generate internal CA
@@ -722,6 +762,8 @@ func runInit(dir string, opts initOptions) error {
 	// New installs get request-use grants switched on (plan Q1); configs
 	// written before this release have no block and stay off.
 	cfg.AccessRequests = config.NewInstallAccessRequests()
+	cfg.Policy.Path = policyPath
+	cfg.PermissionChanges = config.NewInstallPermissionChanges()
 	// On, so there is somebody who can answer those requests.
 	cfg.Dashboard.Enabled = true
 	cfg.Dashboard.PasswordHash = passwordHash

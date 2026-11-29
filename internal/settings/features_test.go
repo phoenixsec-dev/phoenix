@@ -159,8 +159,10 @@ func TestConfigAllowsPageSwitchesWithin(t *testing.T) {
 		"access_requests": {"enabled": true, "require_sealed": false, "bind_source_ip": false, "approvers": ["x"], "notify_url": "https://ntfy.example.net/t",
 		"notify_include_paths": true, "notify_dashboard_url": "https://p.example.net"},
 		"session": {"enabled": true, "roles": {"dev": {"namespaces": ["dev/**"], "bootstrap_trust": ["bearer"]}}},
-		"ssh_ca": {"enabled": true, "hosts": {"a": {"address": "192.0.2.1"}}}}`
-	names := map[Switch]string{Reveal: "Show and copy secrets", FindSecrets: "Find secrets", ChangeSecrets: "Add and change secrets",
+		"ssh_ca": {"enabled": true, "hosts": {"a": {"address": "192.0.2.1"}}},
+		"permission_changes": {"self_widen": "live"}}`
+	names := map[Switch]string{LiveChanges: "Changes by agents apply at once", SelfWidenLive: "Agents give themselves more at once", PermissionAlerts: "Permission change alerts",
+		Reveal: "Show and copy secrets", FindSecrets: "Find secrets", ChangeSecrets: "Add and change secrets",
 		Requests: "Access requests", Always: "Always as an answer", CLIApprovers: "Answering from the command line",
 		SealedOnly: "Sealed delivery only", SameMachine: "Same machine only",
 		RequestAlerts: "Request alerts", RevealAlerts: "Look alerts", ChangeAlerts: "Settings alerts", AlertNames: "Secret names in request alerts", AlertLink: "Link in alerts",
@@ -182,7 +184,7 @@ func TestConfigAllowsPageSwitchesWithin(t *testing.T) {
 			t.Errorf("%s, switched: %+v", name, moved)
 		}
 		// Without the config there is nothing to switch, whatever is saved.
-		if _, ok := Features(loadConfig(t, `{}`), st, "").Find(sw); ok && sw != LocalService && sw != SealedOnly && sw != SameMachine {
+		if _, ok := Features(loadConfig(t, `{}`), st, "").Find(sw); ok && sw != LocalService && sw != LiveChanges && sw != SealedOnly && sw != SameMachine {
 			t.Errorf("%s can be switched without the config", sw)
 		}
 	}
