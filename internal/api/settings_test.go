@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/grant"
@@ -429,17 +430,25 @@ func TestRefusalIsAlwaysTheSame(t *testing.T) {
 		return rec
 	}
 	a, b := answer(200, map[string]string{"Cache-Control": "no-store", "Allow": "GET"}), answer(404, nil)
-	if a.Code != b.Code || a.Body.String() != b.Body.String() || fmt.Sprint(a.Header()) != fmt.Sprint(b.Header()) {
-		t.Errorf("%d %v\n%d %v", a.Code, a.Header(), b.Code, b.Header())
+	// ... and the refusal written straight away looks the same too.
+	c := httptest.NewRecorder()
+	c.Header().Set("Allow", "GET")
+	handleAuthError(c, &sessionAuthError{code: CodeSessionsOff, err: errSessionsOff})
+	if a.Code != b.Code || a.Body.String() != b.Body.String() || fmt.Sprint(a.Header()) != fmt.Sprint(b.Header()) || fmt.Sprint(c.Header()) != fmt.Sprint(a.Header()) {
+		t.Errorf("%d %v\n%d %v\n%v", a.Code, a.Header(), b.Code, b.Header(), c.Header())
 	}
 
-	// Switched off during the read: one denial line, with the session id.
+	// Switched off during the read: one denial line, with this session's id.
+	sid := ""
+	for _, ss := range e.srv.sessions.List() {
+		sid = ss.ID
+	}
 	e.srv.backend = switchingBackend{e.srv.backend, func() { sw.Set(settings.Sessions, false) }}
-	before := strings.Count(readAudit(t, e), `"reason":"SESSIONS_OFF"`)
+	before := len(readAudit(t, e))
 	e.do("GET", "/v1/secrets/dev/db", tok, "")
-	log := readAudit(t, e)
-	if n := strings.Count(log, `"reason":"SESSIONS_OFF"`) - before; n != 1 || !strings.Contains(log, `"session_id":"`) {
-		t.Errorf("%d denial lines", n)
+	added := readAudit(t, e)[before:]
+	if n := strings.Count(added, `"reason":"SESSIONS_OFF"`); n != 1 || sid == "" || !strings.Contains(added, `"session_id":"`+sid+`"`) {
+		t.Errorf("%d denial lines: %s", n, added)
 	}
 }
 
@@ -451,4 +460,42 @@ func readAudit(t *testing.T, e *grantEnv) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// Paused on the Settings page, a request with another seal key is still noted
+// on the one that waits, so the approver sees it once requests are back.
+func TestPausedRequestsStillNoteAKey(t *testing.T) {
+	e := newKeyEnv(t)
+	sw := e.switches(t)
+	id := e.ask(t, e.sealPub, "infra/other")
+	sw.Set(settings.Requests, false)
+	expect(t, e.do("POST", "/v1/access-requests", freshTok, askBody(otherKey(), "infra/other"), "RemoteAddr: 10.0.0.66"), http.StatusNotImplemented, CodeRequestsDisabled)
+	sw.Set(settings.Requests, true)
+	if v := expect(t, e.do("GET", "/v1/access-requests/"+id, approverTok, ""), http.StatusOK, ""); v["other_key_refused_from"] != "10.0.0.66" {
+		t.Errorf("not noted: %v", v)
+	}
+}
+
+// A machine refused after the gate: one audit line, the one the answer names.
+func TestOneLineForALateMachineRefusal(t *testing.T) {
+	e := newMachineEnv(t, false)
+	sw := settings.Open(filepath.Join(t.TempDir(), "s.json"))
+	e.srv.SetSettings(sw, nil)
+	before := e.auditCount()
+	e.srv.afterMachineAuth = func() { sw.Set(settings.LocalService, false) }
+	a := e.resolve("test/a")
+	_, ref, _ := strings.Cut(a.body, `"ref":"`)
+	ref, _, _ = strings.Cut(ref, `"`)
+	lines := 0
+	for _, l := range e.lines(audit.QueryOptions{})[before:] {
+		if l.Reason == CodeLocalServiceOff {
+			lines++
+			if l.Metadata["ref"] != ref {
+				t.Errorf("ref %q, answer %q", l.Metadata["ref"], ref)
+			}
+		}
+	}
+	if lines != 1 {
+		t.Errorf("%d lines", lines)
+	}
 }

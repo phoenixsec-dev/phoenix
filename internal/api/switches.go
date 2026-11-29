@@ -90,12 +90,9 @@ func alreadyRefused(r *http.Request) bool {
 }
 
 // refuseSwitchedOff answers in place of a read that would have gone out. Not
-// one header of that answer stays: which ones it had would tell something.
+// one header of that answer stays (handleAuthError and refuseLocalServiceOff
+// clear them): which ones it had would tell something.
 func (s *Server) refuseSwitchedOff(w http.ResponseWriter, r *http.Request, code string) {
-	for h := range w.Header() {
-		w.Header().Del(h)
-	}
-	w.Header().Set("Cache-Control", "no-store")
 	if code == CodeLocalServiceOff {
 		s.refuseLocalServiceOff(w, r)
 		return
@@ -114,6 +111,10 @@ func (s *Server) refuseSwitchedOff(w http.ResponseWriter, r *http.Request, code 
 // machine treats it as the gate's.
 func (s *Server) refuseLocalServiceOff(w http.ResponseWriter, r *http.Request) {
 	markRefused(r)
+	for h := range w.Header() {
+		w.Header().Del(h)
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	md, host := map[string]string{}, ""
 	if rc, ok := r.Context().Value(callerKey{}).(*requestCaller); ok {
 		for k, v := range rc.machine {

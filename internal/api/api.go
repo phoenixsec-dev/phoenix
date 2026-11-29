@@ -695,6 +695,11 @@ func handleAuthError(w http.ResponseWriter, err error) {
 		remedy := "mint a new session"
 		if sae.code == CodeSessionsOff || sae.code == CodeLocalServiceOff {
 			remedy = "ask the server's owner; it was switched off on the dashboard's Settings page"
+			// The same headers whatever was going on: they would tell something.
+			for h := range w.Header() {
+				w.Header().Del(h)
+			}
+			w.Header().Set("Cache-Control", "no-store")
 		}
 		jsonDenied(w, "access_denied", sae.code, sae.err.Error(), remedy, http.StatusUnauthorized)
 		return
@@ -885,11 +890,11 @@ func (s *Server) writeLoginEnded(w http.ResponseWriter, r *http.Request, info *a
 	if reason == "" {
 		return false
 	}
-	s.auditDenied(r, info, "request", r.Method+" "+r.URL.Path, clientIP(r), reason)
 	if reason == CodeLocalServiceOff {
-		s.refuseLocalServiceOff(w, r)
+		s.refuseLocalServiceOff(w, r) // the gate's refusal has its own audit line
 		return true
 	}
+	s.auditDenied(r, info, "request", r.Method+" "+r.URL.Path, clientIP(r), reason)
 	if reason == CodeSessionsOff {
 		markRefused(r)
 	}

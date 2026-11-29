@@ -98,13 +98,18 @@
         var token = fresh.querySelector('input[name=_csrf]');
         var old = card.querySelector('input[name=_csrf]');
         if (token && old) old.value = token.value;
+        // The switches first, so that arm holds every button, a new Always too.
+        syncFacts(card, fresh);
         var key = fresh.querySelector('[data-card-key]');
         var oldKey = card.querySelector('[data-card-key]');
         if (key && oldKey && !card.dataset.busy && !card.classList.contains('rq-done') && key.textContent !== oldKey.textContent) {
             oldKey.replaceWith(key);
             arm(card);
         }
-        syncFacts(card, fresh);
+    }
+    // problems are a card's general warnings, not the ones about its key.
+    function problems(el) {
+        return Array.prototype.filter.call(el.querySelectorAll('.rq-problem'), function (p) { return !p.closest('[data-card-key]'); });
     }
     // syncFacts follows the Settings page while the card is open: the Always
     // button, what an answer hands over, and why a yes would fail. Ticked boxes,
@@ -116,12 +121,12 @@
         if (want && !have) card.querySelector('.rq-buttons').appendChild(want);
         var facts = card.querySelector('.rq-facts'), now = fresh.querySelector('.rq-facts');
         if (facts && now && facts.innerHTML !== now.innerHTML) facts.replaceWith(now);
-        var old = card.querySelectorAll('.rq-problem'), news = fresh.querySelectorAll('.rq-problem');
-        var same = old.length === news.length && Array.prototype.every.call(old, function (p, i) { return p.textContent === news[i].textContent; });
+        var old = problems(card), news = problems(fresh);
+        var same = old.length === news.length && old.every(function (p, i) { return p.textContent === news[i].textContent; });
         if (!same) {
-            var at = card.querySelector('.rq-reason');
+            var at = card.querySelector('[data-card-key]') || card.querySelector('.rq-reason');
             old.forEach(function (p) { p.remove(); });
-            Array.prototype.slice.call(news).reverse().forEach(function (p) { at.after(p); });
+            news.slice().reverse().forEach(function (p) { at.after(p); });
         }
     }
     function arm(card) {

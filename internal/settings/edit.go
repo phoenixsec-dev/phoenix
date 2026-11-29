@@ -2,6 +2,9 @@ package settings
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -112,33 +115,47 @@ func refused(data []byte, file string, before *config.Config) string {
 	return ""
 }
 
-// holds reports whether the file at path has a PEM block of this kind that
-// parses: a certificate, or a private key. For when its partner is not known yet.
+// holds reports whether the file at path would do as a certificate or a
+// private key for Go's TLS loader (tls.X509KeyPair), judged on its own, for
+// when its partner is not known yet. It follows that loader: the first
+// CERTIFICATE block is the one used; the first block named "PRIVATE KEY" or
+// "... PRIVATE KEY" is the key, of a kind TLS can sign with.
 func holds(path, kind string) bool {
 	data, err := os.ReadFile(path)
-	for err == nil {
+	if err != nil {
+		return false
+	}
+	for {
 		var b *pem.Block
 		if b, data = pem.Decode(data); b == nil {
 			return false
 		}
 		switch {
-		case kind == "CERTIFICATE" && b.Type == kind:
-			if _, err := x509.ParseCertificate(b.Bytes); err == nil {
+		case kind == "CERTIFICATE" && b.Type == "CERTIFICATE":
+			c, err := x509.ParseCertificate(b.Bytes)
+			if err != nil {
+				return false
+			}
+			switch c.PublicKey.(type) {
+			case *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey:
 				return true
 			}
-		case kind == "PRIVATE KEY" && strings.HasSuffix(b.Type, kind):
-			if _, err := x509.ParsePKCS8PrivateKey(b.Bytes); err == nil {
-				return true
-			}
-			if _, err := x509.ParseECPrivateKey(b.Bytes); err == nil {
-				return true
-			}
+			return false
+		case kind == "PRIVATE KEY" && (b.Type == "PRIVATE KEY" || strings.HasSuffix(b.Type, " PRIVATE KEY")):
 			if _, err := x509.ParsePKCS1PrivateKey(b.Bytes); err == nil {
 				return true
 			}
+			if k, err := x509.ParsePKCS8PrivateKey(b.Bytes); err == nil {
+				switch k.(type) {
+				case *rsa.PrivateKey, *ecdsa.PrivateKey, ed25519.PrivateKey:
+					return true
+				}
+				return false
+			}
+			_, err := x509.ParseECPrivateKey(b.Bytes)
+			return err == nil
 		}
 	}
-	return false
 }
 
 // topLevel counts the file's top-level keys that the decoder reads as name.

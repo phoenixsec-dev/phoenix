@@ -706,7 +706,10 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 	}
 	ip := clientIP(r)
 	cfg := s.accessSettings()
-	if !cfg.Enabled {
+	// Paused on the Settings page (the config has them on), the request is
+	// checked as usual and refused when it would be filed, so a different seal
+	// key in it is still shown on the ones that wait.
+	if raw := s.accessCfg.Load(); !cfg.Enabled && (raw == nil || !raw.Enabled) {
 		writeAccessError(w, CodeRequestsDisabled, "access requests are turned off on this server", http.StatusNotImplemented)
 		return
 	}

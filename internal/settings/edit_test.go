@@ -1,12 +1,18 @@
 package settings
 
 import (
+	"crypto/ecdh"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/phoenixsec/phoenix/internal/ca"
 )
 
 // A name the owner chose (a role) is never repeated in the list.
@@ -95,8 +101,15 @@ func TestEditFindsTheTopLevelBlock(t *testing.T) {
 			t.Errorf("%s: %s", f.How, out)
 		}
 	}
-	if out, _ := applyEdit(raw, Feature{Key: "https_listener.enabled", How: `Inside "https_listener", change "enabled" to:`, Line: `"enabled": true`}); !strings.Contains(string(out), `"https_listener": {"enabled": true`) {
-		t.Errorf("%s", out)
+	out, _ := applyEdit(raw, Feature{Key: "https_listener.enabled", How: `Inside "https_listener", change "enabled" to:`, Line: `"enabled": true`})
+	var got struct {
+		Session struct {
+			Roles map[string]struct{ Enabled bool } `json:"roles"`
+		} `json:"session"`
+		HTTPS struct{ Enabled bool } `json:"https_listener"`
+	}
+	if json.Unmarshal(out, &got) != nil || !got.HTTPS.Enabled || got.Session.Roles["https_listener"].Enabled {
+		t.Errorf("the wrong enabled changed: %s", out)
 	}
 }
 
@@ -109,6 +122,46 @@ func TestHTTPSFileThatIsNoCertificate(t *testing.T) {
 		cfg := `{"https_listener": {"enabled": false, "listen": "127.0.0.1:1", "` + field + `": "` + junk + `"}}`
 		if f := feature(t, Features(loadConfig(t, cfg), noSwitches(t), ""), "HTTPS"); f.Line != "" || !strings.Contains(f.How, "https_listener."+field) {
 			t.Errorf("%s: %q", field, f.How)
+		}
+	}
+}
+
+// A lone certificate or key is judged as Go's TLS loader would: the first
+// certificate, the first key, and only kinds TLS signs with.
+func TestHoldsLikeTheLoader(t *testing.T) {
+	dir := t.TempDir()
+	authority, err := ca.GenerateCA("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := authority.IssueServerCert([]string{"localhost"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, key := filepath.Join(dir, "c"), filepath.Join(dir, "k")
+	if err := b.Save(cert, key, filepath.Join(dir, "ca")); err != nil {
+		t.Fatal(err)
+	}
+	good := func(p string) []byte { d, _ := os.ReadFile(p); return d }
+	x25519, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	xder, _ := x509.MarshalPKCS8PrivateKey(x25519)
+	bad := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("junk")})
+	for name, c := range map[string]struct {
+		data []byte
+		kind string
+		want bool
+	}{
+		"certificate":               {good(cert), "CERTIFICATE", true},
+		"key":                       {good(key), "PRIVATE KEY", true},
+		"broken first certificate":  {append(bad, good(cert)...), "CERTIFICATE", false},
+		"broken first key":          {append(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("junk")}), good(key)...), "PRIVATE KEY", false},
+		"an X25519 key":             {pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: xder}), "PRIVATE KEY", false},
+		"a label without the space": {[]byte(strings.Replace(string(good(key)), " PRIVATE KEY", "XPRIVATE KEY", 2)), "PRIVATE KEY", false},
+	} {
+		p := filepath.Join(dir, "f")
+		os.WriteFile(p, c.data, 0600)
+		if got := holds(p, c.kind); got != c.want {
+			t.Errorf("%s: %v", name, got)
 		}
 	}
 }
