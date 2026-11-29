@@ -154,9 +154,12 @@ for a person, and a reload that gives the agent itself more is self-widening.
 What a person approves is exactly the file that was checked: if it changes again
 before the yes, the approval is refused.
 
-A token changed (or taken away) in the file ends that agent's sessions and
-grants for good, as replacing a token does: putting the old file back does not
-bring them back. The approval card lists everything the file changes: new
+A token changed, taken away or given back in the file ends that agent's
+sessions and grants for good, as replacing a token does: putting the old file
+back does not bring them back. The grants are revoked and the file swapped in
+under one lock, so none can be approved in between. A reload loads the file
+as it is, as a restart would, also over changes Phoenix could not save yet
+(a full disk); the summary lists every token it brings back. The approval card lists everything the file changes: new
 identities with all their rules, removed ones, and for the others their rules,
 token, seal key, serial and labels (never a hash). A reload can't be undone;
 edit the file back and reload again.

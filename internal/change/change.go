@@ -115,6 +115,10 @@ type Request struct {
 	ChangeID  string    `json:"change_id,omitempty"`
 }
 
+// InterruptedNote closes a request Phoenix stopped in the middle of applying:
+// whether the change went in is not known.
+const InterruptedNote = "Phoenix stopped while applying it; check the current rules and ask again if it is still needed"
+
 // Limits.
 const (
 	RequestTTL         = 24 * time.Hour      // how long a request waits for a person
@@ -187,7 +191,7 @@ func Open(path string) (*Store, error) {
 	// so, instead of showing an approval that did nothing.
 	for _, r := range s.requests {
 		if r.Status == Approved && r.ChangeID == "" {
-			r.Status, r.Note = Failed, "Phoenix stopped while applying it; check the current rules and ask again if it is still needed"
+			r.Status, r.Note = Failed, InterruptedNote
 			s.dirty = true
 		}
 	}

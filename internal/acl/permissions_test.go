@@ -269,3 +269,48 @@ func TestRefusalOverHandEditLeavesNothing(t *testing.T) {
 		t.Error("a refused replacement changed the token")
 	}
 }
+
+// A file Phoenix can't read is never written over; and changes Phoenix could
+// not save do not stop a hand edit from loading.
+func TestUnreadableEditIsKept(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads anything")
+	}
+	a, path := newFileACL(t)
+	edited := []byte(`{"agents": {}}`)
+	os.WriteFile(path, edited, 0600)
+	os.Chmod(path, 0)
+	if err := a.AddAgent("other", "other-token", nil); err == nil {
+		t.Error("saved over a file it could not read")
+	}
+	os.Chmod(path, 0600)
+	if got, _ := os.ReadFile(path); string(got) != string(edited) {
+		t.Error("the unreadable edit was replaced")
+	}
+
+	a, path = newFileACL(t)
+	a.writeFile = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
+	a.RemoveToken("worker")
+	a.writeFile = fsutil.WriteFileAtomicStrict
+	cfg := a.Snapshot()
+	os.WriteFile(path, mustMarshal(t, cfg), 0600)
+	if _, _, err := a.ReadFileForReload(); err != nil {
+		t.Errorf("an unsaved change blocks loading a hand edit: %v", err)
+	}
+}
+
+// Token changes count in both directions, so loading a file and the old one
+// again never revives a token's grants.
+func TestTokenChangedBothWays(t *testing.T) {
+	with := &ACLConfig{Agents: map[string]Agent{"x": {TokenHash: "h1", CredentialID: "c1"}}}
+	without := &ACLConfig{Agents: map[string]Agent{"x": {}}}
+	gone := &ACLConfig{Agents: map[string]Agent{}}
+	for name, pair := range map[string][2]*ACLConfig{"taken away": {with, without}, "given back": {without, with}, "removed": {with, gone}, "added": {gone, with}} {
+		if got := TokenChanged(pair[0], pair[1]); len(got) != 1 || got[0] != "x" {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if got := TokenChanged(with, with); len(got) != 0 {
+		t.Errorf("unchanged: %v", got)
+	}
+}

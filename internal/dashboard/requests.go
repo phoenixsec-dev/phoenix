@@ -450,12 +450,13 @@ func (h *Handler) handleRequests(w http.ResponseWriter, r *http.Request) {
 // requestDoneText is the fixed message for each ?done= code, so a crafted link cannot
 // put words on the page.
 var requestDoneText = map[string]string{
-	"revoked":         "Revoked. A value already handed over is not taken back.",
-	"removed":         "Removed. The agent can no longer read it.",
-	"removed-open":    "Removed from Always. The agent also has an open grant for it; revoke that under Active now if you want it gone too.",
-	"removed-still":   "Removed, but another rule on this agent's access list still lets it read that secret.",
-	"change-approved": "Approved. The change is in force now; the audit log has it.",
-	"change-denied":   "Answered No. Nothing changed.",
+	"revoked":                 "Revoked. A value already handed over is not taken back.",
+	"removed":                 "Removed. The agent can no longer read it.",
+	"removed-open":            "Removed from Always. The agent also has an open grant for it; revoke that under Active now if you want it gone too.",
+	"removed-still":           "Removed, but another rule on this agent's access list still lets it read that secret.",
+	"change-approved":         "Approved. The change is in force now; the audit log has it.",
+	"change-denied":           "Answered No. Nothing changed.",
+	"change-approved-warning": "Approved and in force, but something after it did not work out: the server log and the audit log say what.",
 }
 
 // backToRequests sends a browser without the script back to the page.

@@ -115,6 +115,10 @@ func (s *Server) handleAgentTokenRemove(w http.ResponseWriter, r *http.Request) 
 	case errors.As(err, &ge):
 		writeGrantError(w, err)
 		return
+	case errors.Is(err, acl.ErrEditedOnDisk):
+		s.auditLogDenied(r, actor, "agent.token_removed", target, ip, "edited_on_disk")
+		jsonError(w, "refused, and the token still works: "+err.Error()+". Its grants were revoked already.", http.StatusConflict)
+		return
 	case err != nil:
 		s.tokenRemovalNotSaved(w, r, actor, target, err)
 		return
@@ -152,6 +156,9 @@ func (s *Server) handleAgentTokenSet(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "agent not found", http.StatusNotFound)
 	case errors.Is(err, acl.ErrTokenInUse):
 		jsonError(w, "another identity already has that token", http.StatusConflict)
+	case errors.Is(err, acl.ErrEditedOnDisk):
+		s.auditDenied(r, info, "agent.token_set", body.Name, clientIP(r), "edited_on_disk")
+		jsonError(w, "refused, and the old token still works: "+err.Error(), http.StatusConflict)
 	case err != nil:
 		log.Printf("error saving agent.token_set of %q: %v", body.Name, err)
 		s.auditDenied(r, info, "agent.token_set", body.Name, clientIP(r), "not_saved")

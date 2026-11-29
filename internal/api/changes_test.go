@@ -446,7 +446,7 @@ func TestReloadWithLegacyIdentity(t *testing.T) {
 	edit(func(r map[string]map[string]map[string]any) { delete(r["agents"]["vector"], "serial") })
 	e.call("admin", "POST", "/v1/reload", map[string]any{"file": "acl"})
 	edit(func(r map[string]map[string]map[string]any) { r["agents"]["worker"]["permissions"] = []any{} })
-	if code, _, _ := e.call("ops", "POST", "/v1/agent-tokens/remove", map[string]any{"name": "worker"}); code < 400 {
+	if code, _, _ := e.call("ops", "POST", "/v1/agent-tokens/remove", map[string]any{"name": "worker"}); code != 409 {
 		t.Errorf("token removal over a hand edit: %d", code)
 	}
 	if name, err := e.srv.acl.Authenticate("worker-token"); err != nil || name != "worker" {
@@ -494,5 +494,29 @@ func TestApprovedReloadIsThatFile(t *testing.T) {
 	os.WriteFile(path, data, 0600)
 	if _, _, err := e.srv.ApproveChange(asked.Request.ID, "dashboard@x", "x"); err == nil || e.can("worker", "b/x", acl.ActionList) {
 		t.Errorf("approved a file nobody saw: %v", err)
+	}
+}
+
+// An ask-only identity without a serial can ask for a reload over a hand edit,
+// and a person can approve it.
+func TestAskedReloadWithoutSerial(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	path := filepath.Join(e.dir, "acl.json")
+	var raw map[string]map[string]map[string]any
+	data, _ := os.ReadFile(path)
+	json.Unmarshal(data, &raw)
+	delete(raw["agents"]["vector"], "serial")
+	data, _ = json.Marshal(raw)
+	os.WriteFile(path, data, 0600)
+	e.call("admin", "POST", "/v1/reload", map[string]any{"file": "acl"})
+	raw["agents"]["worker"]["permissions"] = []any{}
+	data, _ = json.Marshal(raw)
+	os.WriteFile(path, data, 0600)
+	code, asked, body := e.call("vector", "POST", "/v1/reload", map[string]any{"file": "acl"})
+	if code != 202 {
+		t.Fatalf("ask: %d %s", code, body)
+	}
+	if _, _, err := e.srv.ApproveChange(asked.Request.ID, "dashboard@x", "x"); err != nil || e.can("worker", "app/x", acl.ActionList) {
+		t.Errorf("approve: %v", err)
 	}
 }

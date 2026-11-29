@@ -406,11 +406,9 @@ func (a *ACL) readForReloadLocked() (*ACLConfig, string, error) {
 	if a.path == "" {
 		return nil, "", errors.New("this access list has no file")
 	}
-	// A serial not saved yet is lost by loading the file, which only takes
-	// access away; anything else not saved could give some back.
-	if a.dirty || len(a.unsaved) > 0 || len(a.unsavedTokens) > 0 {
-		return nil, "", ErrNotSavedYet
-	}
+	// Changes Phoenix could not save yet do not block it: only a file that
+	// differs from what Phoenix wrote loads, as a restart would load it, and
+	// the summary lists every token it brings back.
 	data, err := os.ReadFile(a.path)
 	if err != nil {
 		return nil, "", fmt.Errorf("reading ACL file: %w", err)
@@ -448,6 +446,7 @@ func (a *ACL) Reload(sum string) (old, loaded *ACLConfig, err error) {
 	}
 	old = deepCopy(a.config)
 	a.config, a.diskSum = cfg, got
+	a.dirty, a.unsaved, a.unsavedSerials, a.unsavedTokens = false, nil, false, nil // the file is what is in force now
 	return old, deepCopy(cfg), nil
 }
 
@@ -522,7 +521,10 @@ func DescribeReload(old, loaded *ACLConfig) string {
 	if len(parts) == 0 {
 		return "no identity changed (only formatting)"
 	}
-	// One line each: a path may hold "; ", but no line break after cleaning.
+	// One line each: a line break in a name or path is shown as \n.
+	for i := range parts {
+		parts[i] = strings.ReplaceAll(parts[i], "\n", `\n`)
+	}
 	return strings.Join(parts, "\n")
 }
 
@@ -539,17 +541,25 @@ func alwaysIDs(perms []Permission) string {
 	return strings.Join(ids, "\x01")
 }
 
-// TokenChanged lists the identities whose token (or its issue) a reload
-// changed or took away, so their sessions and grants can be ended for good.
+// TokenChanged lists the identities whose token (or its issue) differs
+// between old and loaded, in either direction: changed, taken away, or given
+// (back). Their grants and sessions are ended, so loading a file and then the
+// old one again never revives one.
 func TokenChanged(old, loaded *ACLConfig) []string {
-	var out []string
+	names := map[string]bool{}
 	for n, o := range old.Agents {
-		if o.TokenHash == "" {
-			continue
+		if l := loaded.Agents[n]; (o.TokenHash != "" || l.TokenHash != "") && l.TokenIssue() != o.TokenIssue() {
+			names[n] = true
 		}
-		if l, ok := loaded.Agents[n]; !ok || l.TokenIssue() != o.TokenIssue() {
-			out = append(out, n)
+	}
+	for n, l := range loaded.Agents {
+		if o, had := old.Agents[n]; l.TokenHash != "" && (!had || o.TokenIssue() != l.TokenIssue()) {
+			names[n] = true
 		}
+	}
+	out := make([]string, 0, len(names))
+	for n := range names {
+		out = append(out, n)
 	}
 	sort.Strings(out)
 	return out

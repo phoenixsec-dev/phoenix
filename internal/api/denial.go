@@ -39,6 +39,7 @@ const (
 	CodeScopeExceeded       = "SCOPE_EXCEEDED"
 	CodeActionDenied        = "ACTION_DENIED"
 	CodeNotFound            = "NOT_FOUND"
+	CodeACLEdited           = "ACL_EDITED" // acl.json has a hand edit not loaded yet
 	CodeInvalidRef          = "INVALID_REF"
 	CodeInternalError       = "INTERNAL_ERROR"
 	CodeGrantExpired        = "GRANT_EXPIRED"

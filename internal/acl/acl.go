@@ -210,7 +210,7 @@ func (a *ACL) saveLocked() error {
 	}
 
 	// Never over a hand edit Phoenix has not loaded (phoenix reload acl).
-	if err := a.handEditedLocked(); err != nil {
+	if err := a.editedLocked(); err != nil { // strict: a file it can't read is not overwritten either
 		return err
 	}
 	a.fillSerialsLocked()

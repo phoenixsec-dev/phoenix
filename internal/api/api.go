@@ -1500,6 +1500,9 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		if existed {
 			// It was there when checked: removed meanwhile, not made again here.
+			if cl != nil {
+				cl.denied(err)
+			}
 			jsonError(w, req.Name+" was removed meanwhile; run this again if you still want it", http.StatusConflict)
 			return
 		}

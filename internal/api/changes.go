@@ -177,6 +177,9 @@ func (s *Server) forcedChange(info *authInfo, name string, perms []acl.Permissio
 			name + ", and its token with phoenix agent set-token " + name
 	}
 	serial := serialID(rawSerial)
+	if serial == "" && !acl.SamePermissions(editable, perms) {
+		return nil, nil, true, "first " + name + " needs an identity serial saved, and that could not be done now (a hand edit not loaded yet?); run phoenix reload acl or try again"
+	}
 	// What was checked here must still be so when it is replaced.
 	unchanged := func(a acl.Agent) error {
 		now, al := acl.SplitAlways(a.Permissions)
@@ -549,7 +552,9 @@ func (s *Server) propose(w http.ResponseWriter, r *http.Request, info *authInfo,
 			jsonError(w, err.Error(), changeStatus(err))
 			return
 		}
-		if !s.ensureSerials(w) {
+		// A reload must work over the hand edit, so it saves nothing first;
+		// an identity without a serial is bound by its token issue instead.
+		if p.Kind != change.ReloadACL && p.Kind != change.ReloadPolicy && !s.ensureSerials(w) {
 			return
 		}
 		rq, err := s.changes.store.Ask(p, info.Agent, s.identityID(info.Agent), ip, reason, undoOf)
@@ -698,21 +703,10 @@ func (s *Server) apply(r *http.Request, p change.Proposal, by, ip, how, requestI
 		_ = json.Unmarshal(p.After, &sum)
 		// Grants of a token the file changes are revoked, durably, before the
 		// file goes in: if that can't be done, nothing is loaded.
-		if err = s.endGrantsForReload(sum, cc.actor, ip); err != nil {
-			break
-		}
 		var old, loaded *acl.ACLConfig
-		if old, loaded, err = s.acl.Reload(sum); err == nil {
+		if old, loaded, err = s.reloadACL(sum, cc.actor, ip); err == nil {
 			p.Summary = "loaded the hand-edited access list: " + acl.DescribeReload(old, loaded)
 			ended = acl.TokenChanged(old, loaded)
-			// Again: a grant approved between the first round and the swap.
-			for _, agent := range ended {
-				if s.grants != nil {
-					if gerr := s.grants.EndTokenGrants(agent, cc.actor, ip, grant.Labels{}, func() error { return nil }); gerr != nil {
-						log.Printf("WARNING: grants of %q not ended after the reload: %v", agent, gerr)
-					}
-				}
-			}
 		}
 	case change.ReloadPolicy:
 		var sum string
@@ -828,28 +822,33 @@ func (cc *changeLog) finish(inForceUnsaved bool) (c change.Change, warn string) 
 	return c, warn
 }
 
-// endGrantsForReload revokes the grants of every identity whose token the
-// file on disk changes or takes away, before a reload puts it in force.
-//
-// sum is the file that was checked (and perhaps approved): if the file is not
-// that one any more, nothing is revoked and nothing is loaded.
-func (s *Server) endGrantsForReload(sum, actor, ip string) error {
-	loaded, got, err := s.acl.ReadFileForReload()
+// reloadACL puts the hand-edited ACL file with checksum sum in force. The
+// grants of every identity whose token it changes, in either direction, are
+// revoked durably and the file swapped in under one hold of the grant store's
+// lock, so no grant for them is approved in between; if the revoke can't be
+// saved, nothing is loaded. A file that is not the one checked is refused
+// before anything is revoked.
+func (s *Server) reloadACL(sum, actor, ip string) (old, loaded *acl.ACLConfig, err error) {
+	preview, got, err := s.acl.ReadFileForReload()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if got != sum {
-		return acl.ErrFileMoved
+		return nil, nil, acl.ErrFileMoved
 	}
-	if s.grants == nil {
-		return nil
+	swap := func() error {
+		var rerr error
+		old, loaded, rerr = s.acl.Reload(sum)
+		return rerr
 	}
-	for _, agent := range acl.TokenChanged(s.acl.Snapshot(), loaded) {
-		if err := s.grants.EndTokenGrants(agent, actor, ip, grant.Labels{}, func() error { return nil }); err != nil {
-			return fmt.Errorf("the grants of %s could not be revoked, so the file was not loaded: %w", agent, err)
-		}
+	agents := acl.TokenChanged(s.acl.Snapshot(), preview)
+	if s.grants == nil || len(agents) == 0 {
+		return old, loaded, swap()
 	}
-	return nil
+	if err := s.grants.EndTokensGrants(agents, actor, ip, grant.Labels{}, swap); err != nil {
+		return nil, nil, err
+	}
+	return old, loaded, nil
 }
 
 // stillCurrent refuses a change made against an older state of its target: a
@@ -889,6 +888,11 @@ func (s *Server) identityID(name string) string {
 	a, err := s.acl.GetAgent(name)
 	if err != nil {
 		return ""
+	}
+	if a.Serial == "" && a.TokenIssue() != "" {
+		// No serial yet (v0.24.0 and older): the token issue tells it apart
+		// until then. A new token or a serial later fails closed.
+		return serialID("token-issue:" + a.TokenIssue())
 	}
 	return serialID(a.Serial)
 }

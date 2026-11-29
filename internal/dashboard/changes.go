@@ -152,7 +152,10 @@ func (h *Handler) changeHistory() []changeRow {
 			// The note says why: not applied, interrupted, or made stale by
 			// another change before anybody answered.
 			row.Outcome, row.Badge = "Not applied", "revoked"
-			if rq.DecidedBy != "" {
+			switch {
+			case rq.Note == change.InterruptedNote:
+				row.Outcome, row.Badge = "Approved by "+rq.DecidedBy+"; interrupted, check the current rules", "expired"
+			case rq.DecidedBy != "":
 				row.Outcome = "Approved by " + rq.DecidedBy + ", not applied"
 			}
 		default:
@@ -188,7 +191,11 @@ func (h *Handler) handleChangeAnswer(w http.ResponseWriter, r *http.Request) {
 		if warn != "" {
 			msg += " But: " + warn
 		}
-		h.changeAnswered(w, r, warn == "", msg, "change-approved")
+		done := "change-approved"
+		if warn != "" {
+			done = "change-approved-warning"
+		}
+		h.changeAnswered(w, r, warn == "", msg, done)
 	case "no":
 		if _, err := h.deps.Changes.DenyChange(id, by, ip, r.PostFormValue("note")); err != nil {
 			h.changeAnswered(w, r, false, err.Error(), "")
@@ -208,7 +215,7 @@ func (h *Handler) changeAnswered(w http.ResponseWriter, r *http.Request, ok bool
 		return
 	}
 	code := ""
-	if !ok {
+	if !ok && done == "" {
 		code = "CHANGE_FAILED"
 	}
 	backToRequests(w, r, "", done, code)

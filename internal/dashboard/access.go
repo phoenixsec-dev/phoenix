@@ -196,6 +196,7 @@ func (h *Handler) pendingAccessCount() int {
 // this table are shown, so a crafted link cannot put arbitrary red text on the
 // page.
 var accessErrorText = map[string]string{
+	"ACL_EDITED":              "Refused, and the access is still on: acl.json was edited by hand. Load it with phoenix reload acl, then try again.",
 	"CHANGE_FAILED":           "The change was not applied. The audit log says why; ask the agent to try again if it still wants it.",
 	"REVOKE_NOT_DURABLE":      "REVOKE_NOT_DURABLE: access is off until the next restart, but the change was NOT saved. Fix the disk and do it again, or rotate the secret.",
 	"REQUESTS_DISABLED":       "Access requests are turned off on this server (see Settings); approvals are paused.",

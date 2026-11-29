@@ -85,7 +85,7 @@ func CheckChange(pattern string, r *Rule) error {
 	if r == nil {
 		// Removing: any rule the file holds can go, also one written before
 		// these checks.
-		if strings.TrimSpace(pattern) == "" {
+		if pattern == "" {
 			return errors.New("a rule needs a path pattern")
 		}
 		return nil
@@ -255,7 +255,7 @@ func (e *ErrNotSaved) Unwrap() error { return e.Err }
 // Only the start-up check applies here, so an undo can restore any rule the
 // file could hold; new rules get the stricter CheckChange first (the API).
 func (e *Engine) SetRule(pattern string, before, after *Rule) error {
-	if strings.TrimSpace(pattern) == "" {
+	if pattern == "" {
 		return errors.New("a rule needs a path pattern")
 	}
 	e.mu.Lock()
@@ -383,7 +383,10 @@ func DescribeReload(old, loaded map[string]Rule) string {
 	if len(parts) == 0 {
 		return "no rule changed (only formatting)"
 	}
-	return strings.Join(parts, "\n") // one line each
+	for i := range parts {
+		parts[i] = strings.ReplaceAll(parts[i], "\n", `\n`) // one line each
+	}
+	return strings.Join(parts, "\n")
 }
 
 // RetrySaves saves again, every interval until ctx ends, a change that could
