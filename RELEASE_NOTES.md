@@ -27,6 +27,14 @@ went in. The grant matched no token, so nobody could use it, but it should not
 exist: the check is now made again as the approval is saved, and such an
 approval answers that the agent has to ask again.
 
+### Fixed: a refused access-list change could wait 30 s on disk
+
+When saving `acl.json` half-failed (the new file was in place but the disk did
+not confirm it) Phoenix refused the change and wrote the old list back. If that
+write failed too, the refused change stayed in the file until the next retry,
+30 seconds later, and a restart in that time loaded it. Phoenix now tries again
+at once and then every second until the old list is back.
+
 ### New: the recommended install on the same machine as your agents
 
 Agents run as your login, so whatever your login owns, they can read. On the

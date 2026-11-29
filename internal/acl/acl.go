@@ -131,6 +131,9 @@ type ACL struct {
 	writeFile func(path string, data []byte, perm os.FileMode) error
 	unsaved   []AlwaysRule // taken back but not saved yet (always.go)
 	dirty     bool         // the last save failed; RetrySaves tries again
+	// refusedOnDisk wakes RetrySaves when the file holds a change that was
+	// refused and taking it back could not be saved (saveOrUndo).
+	refusedOnDisk chan struct{}
 
 	unsavedSerials bool            // a serial was given out since the last good save
 	unsavedTokens  map[string]bool // identities whose lost token may still be in the file (machine.go)
@@ -149,7 +152,8 @@ func NewExisting(path string) (*ACL, error) { return open(path, true) }
 
 func open(path string, mustExist bool) (*ACL, error) {
 	// The real file, so that saving does not replace a symlink to it.
-	a := &ACL{path: fsutil.RealPath(path), linked: fsutil.RealPath(path) != path, writeFile: fsutil.WriteFileAtomicStrict}
+	a := &ACL{path: fsutil.RealPath(path), linked: fsutil.RealPath(path) != path, writeFile: fsutil.WriteFileAtomicStrict,
+		refusedOnDisk: make(chan struct{}, 1)}
 	if err := a.load(mustExist); err != nil {
 		return nil, err
 	}
@@ -269,8 +273,15 @@ func (a *ACL) saveLocked() error {
 	return nil
 }
 
+// refusedRetry is how often RetrySaves tries again while the file holds a
+// refused change: a restart then would load it, so it does not wait for the
+// normal interval.
+var refusedRetry = time.Second
+
 // RetrySaves saves again, every interval until ctx ends, what could not be
 // saved: access taken away on a full disk must not come back at a restart.
+// When the file holds a change that was refused, it tries every refusedRetry
+// until that is saved.
 func (a *ACL) RetrySaves(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -280,20 +291,31 @@ func (a *ACL) RetrySaves(ctx context.Context, interval time.Duration) {
 			return
 		case <-t.C:
 			a.retrySave()
+		case <-a.refusedOnDisk:
+			for a.retrySave() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(refusedRetry):
+				}
+			}
 		}
 	}
 }
 
-// retrySave is one try of RetrySaves.
-func (a *ACL) retrySave() {
+// retrySave is one try of RetrySaves. It reports whether something is still
+// not saved.
+func (a *ACL) retrySave() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.dirty {
-		return
+		return false
 	}
 	if err := a.saveLocked(); err != nil {
 		log.Printf("WARNING: access list changes are still not saved, will retry: %v", err)
+		return true
 	}
+	return false
 }
 
 // Authenticate verifies a bearer token and returns the agent name.
@@ -395,7 +417,11 @@ func (a *ACL) saveOrUndo(undo func()) error {
 	undo()
 	if errors.Is(err, fsutil.ErrDirSyncFailed) { // the file has the change
 		if uerr := a.saveLocked(); uerr != nil && !errors.Is(uerr, fsutil.ErrDirSyncFailed) {
-			log.Printf("WARNING: %s still holds a change that was refused, will retry: %v", a.path, uerr)
+			log.Printf("WARNING: %s still holds a change that was refused, will retry every %s: %v", a.path, refusedRetry, uerr)
+			select { // a restart now would load it: RetrySaves tries at once
+			case a.refusedOnDisk <- struct{}{}:
+			default:
+			}
 		}
 	}
 	return err
