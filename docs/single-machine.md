@@ -16,7 +16,8 @@ away from the host; it does not keep the host's user away from Phoenix's data.
 Docker is a fine choice on a separate machine. Phoenix is one Go program with no
 dependencies, so it needs no container here.
 
-Needs Linux with systemd (amd64 or arm64), `curl`, `tar` and `sudo`. macOS has
+Needs Linux with systemd (amd64 or arm64), `curl`, `tar`, `sudo`, `ss` (iproute2)
+and `timeout` (coreutils). macOS has
 no installer for this yet: there, run Phoenix on another machine for a wall.
 
 - [Install](#install)
@@ -121,8 +122,17 @@ something work; open an issue instead.
 Port 9090 is not reserved for Phoenix. While the service is stopped, any program
 on the machine could take it and show a page that looks like the dashboard. The
 installer checks that every listening socket on the port is Phoenix's (with
-`ss`) before it says Phoenix runs. Later, before you sign in after a restart:
-`sudo ss -ltnp 'sport = :9090'` should name only `phoenix-server`.
+`ss`) before it says Phoenix runs. Later, before you sign in after a restart,
+check it yourself; a name proves nothing, since any program can call itself
+`phoenix-server`, so compare process numbers:
+
+```bash
+systemctl show -p MainPID --value phoenix   # Phoenix's process number (0: not running)
+sudo ss -ltnp 'sport = :9090'               # every line must show pid=<that number>
+```
+
+If a line shows another number, or Phoenix's is 0, don't sign in: something else
+has the port.
 
 ## Wall or label
 

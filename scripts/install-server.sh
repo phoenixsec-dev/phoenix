@@ -182,13 +182,18 @@ purge() {
   uid="$(record_get login_uid)"; gid="$(record_get group_gid)"
   if recorded login_created && [[ -n "$uid" ]] && id "$NAME" >/dev/null 2>&1 && [[ "$(id -u "$NAME")" == "$uid" ]]; then login=yes; fi
   if recorded group_created && [[ -n "$gid" ]] && [[ "$(getent group "$NAME" | cut -d: -f3)" == "$gid" ]]; then group=yes; fi
-  [[ "$login" == yes || "$group" != yes ]] || group=no # the login's group stays with the login
+  # A login that stays keeps its group; a group that stays keeps the login too,
+  # because userdel may take a group of the same name with it.
+  if id "$NAME" >/dev/null 2>&1 && [[ "$login" != yes ]]; then group=no; fi
+  if getent group "$NAME" >/dev/null && [[ "$group" != yes ]]; then login=no; fi
   uninstall || rc=$?
   [[ "$rc" != 2 ]] || die "stopping or removing the service failed (above); nothing else was deleted"
   rm -rf --one-file-system -- "$CONFIG_DIR" "$DATA"
   if [[ "$login" == yes ]] && id "$NAME" >/dev/null 2>&1; then userdel "$NAME"; fi
-  if [[ "$group" == yes ]] && getent group "$NAME" >/dev/null; then groupdel "$NAME" || true; fi
-  [[ "$login" == yes ]] || printf 'Left the %s login: this script did not make it.\n' "$NAME"
+  if [[ "$group" == yes ]] && getent group "$NAME" >/dev/null; then
+    groupdel "$NAME" || printf 'install-server: could not delete the group %s; remove it with: groupdel %s\n' "$NAME" "$NAME" >&2
+  fi
+  if id "$NAME" >/dev/null 2>&1; then printf 'Left the %s login: this script did not make it, or its group must stay.\n' "$NAME"; fi
   printf 'Phoenix is gone from this machine, with its data.\n'
 }
 
@@ -322,7 +327,6 @@ health_url() {
   [[ -n "$listen" ]] || listen=127.0.0.1:9090
   case "$listen" in
     0.0.0.0:*) listen="127.0.0.1:${listen#0.0.0.0:}" ;;
-    localhost:*) listen="127.0.0.1:${listen#localhost:}" ;; # one address, the one checked
     "[::]:"*) listen="[::1]:${listen#\[::\]:}" ;;
     :*) listen="127.0.0.1$listen" ;;
   esac
@@ -380,9 +384,12 @@ keep_backup() {
 # on it is one of PID's (by socket inode, not by name). Otherwise another
 # program may be what answered.
 sockets_owned() {
-  local inos ino mine
-  inos="$(ss -Hltne "sport = :$2" | grep -o ' ino:[0-9]*' | cut -d: -f2)"
-  [[ -n "$inos" ]] || return 1
+  local rows inos ino mine
+  rows="$(ss -Hltne "sport = :$2")" || return 1
+  [[ -n "$rows" ]] || return 1
+  inos="$(grep -o ' ino:[0-9][0-9]*' <<<"$rows" | cut -d: -f2)" || return 1
+  # One inode for every row: a row it can't read is a row it can't vouch for.
+  [[ "$(grep -c . <<<"$rows")" == "$(grep -c . <<<"$inos")" ]] || return 1
   mine="$(find "/proc/$1/fd" -maxdepth 1 -lname 'socket:*' -printf '%l\n')"
   for ino in $inos; do
     [[ $'\n'"$mine"$'\n' == *$'\n'"socket:[$ino]"$'\n'* ]] || return 1

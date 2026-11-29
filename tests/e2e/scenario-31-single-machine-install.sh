@@ -12,7 +12,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 scenario_start 31 single-machine-install
 [[ "$(id -u)" == 0 && "${PHOENIX_E2E_ALLOW_ROOT:-}" == 1 ]] || skip "needs root and PHOENIX_E2E_ALLOW_ROOT=1 on a throwaway machine"
 [[ "$(uname -s)" == Linux ]] || skip "the installer is for Linux"
-for cmd in systemctl runuser script useradd git tar sha256sum curl jq python3 cmp; do require_cmd "$cmd"; done
+for cmd in systemctl runuser script useradd git tar sha256sum curl jq python3 cmp ss timeout flock; do require_cmd "$cmd"; done
 [[ -d /run/systemd/system ]] || skip "systemd is not running"
 
 INSTALLER="$REPO_ROOT/scripts/install-server.sh"
@@ -265,11 +265,18 @@ cp -p "$RUN_DIR/cli.good" /usr/local/bin/phoenix
 ok "a second run waits its turn, and install.sh does not replace the service's server"
 
 # --- Another program on the same port, other address: never taken for Phoenix ---
-python3 -c 'import http.server, socket
-class S(http.server.HTTPServer): address_family = socket.AF_INET6
-S(("::1", 9090), http.server.SimpleHTTPRequestHandler).serve_forever()' >/dev/null 2>&1 &
-CHILDREN+=("$!"); sleep 1
-if kill -0 "${CHILDREN[0]}" 2>/dev/null; then
+# A bare listening socket: it serves nothing. It says whether it could bind.
+python3 -c 'import errno, socket, sys, time
+try:
+    s = socket.socket(socket.AF_INET6); s.bind(("::1", 9090)); s.listen()
+except OSError as e:
+    print("no-ipv6" if e.errno in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL) else "error: %s" % e, flush=True); sys.exit(1)
+print("bound", flush=True); time.sleep(600)' >"$RUN_DIR/ipv6.out" 2>&1 &
+CHILDREN+=("$!")
+for _ in $(seq 1 50); do [[ -s "$RUN_DIR/ipv6.out" ]] && break; sleep 0.1; done
+v6="$(cat "$RUN_DIR/ipv6.out")"
+[[ "$v6" == bound || "$v6" == no-ipv6 ]] || die "the second-listener fixture: $v6"
+if [[ "$v6" == bound ]]; then
   if out="$(installer "$NEW" 2>&1)"; then die "an upgrade succeeded while another program listened on [::1]:9090"; fi
   assert_contains "$out" "another program, not Phoenix, listens on port 9090"
   kill "${CHILDREN[0]}"; wait "${CHILDREN[0]}" 2>/dev/null || true; CHILDREN=()

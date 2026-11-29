@@ -294,12 +294,13 @@ func TestInitConfigPathRefused(t *testing.T) {
 	}
 	// ".." after a link leads elsewhere than it reads; built by hand, because
 	// filepath.Join would clean it away before the check sees it.
-	for _, c := range []struct{ dir, cfg string }{
-		{dir, link + "/../data/audit.log"},
-		{link + "/../data", filepath.Join(root, "etc-config.json")},
+	for _, c := range []struct{ dir, cfg, flag string }{
+		{dir, link + "/../data/audit.log", "--config"},
+		{link + "/../data", filepath.Join(root, "etc-config.json"), "--init"},
 	} {
-		if err := refuseExisting(c.dir, c.cfg); err == nil || !strings.Contains(err.Error(), "..") {
-			t.Errorf("--init %s --config %s = %v, want a refusal of ..", c.dir, c.cfg, err)
+		err := refuseExisting(c.dir, c.cfg)
+		if err == nil || !strings.HasPrefix(err.Error(), c.flag) || !strings.Contains(err.Error(), `give the path without ".."`) {
+			t.Errorf("--init %s --config %s = %v, want %s refused for ..", c.dir, c.cfg, err, c.flag)
 		}
 	}
 }
