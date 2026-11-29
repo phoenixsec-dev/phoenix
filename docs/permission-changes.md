@@ -177,8 +177,10 @@ The newest 500 changes are kept for undo.
 
 ## The audit log
 
-Each change is one line (after an `.attempt` line written first, so no change is
-ever unlogged):
+Each change is one line, after an `.attempt` line written first: when the audit
+log can't be written, a live change is refused rather than made unlogged. The
+one exception is `--force`, which still replaces the token on a full disk (so the
+old token ends) and is logged as it always was:
 
 | Field | What |
 |---|---|

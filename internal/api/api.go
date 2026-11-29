@@ -1453,9 +1453,12 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		var cl *changeLog
 		if forced != nil {
 			cl = s.newChangeLog(r, *forced, info.Agent, clientIP(r), change.HowForce, "", "", "")
+			// Unlike a live change, a token replacement goes ahead when the
+			// audit log can't be written (a full disk): it ends the old
+			// token, and refusing would leave a token being replaced working.
+			// The log of the result is written as it always was.
 			if err := cl.attempt(); err != nil {
-				jsonError(w, err.Error(), http.StatusInternalServerError)
-				return
+				log.Printf("WARNING: --force on %q goes ahead without its attempt line: %v", req.Name, err)
 			}
 		}
 		// Try update first; if agent doesn't exist, fall through to add
