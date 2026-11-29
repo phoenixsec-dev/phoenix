@@ -91,8 +91,8 @@
 {{if .UndoOf}}<div class="rq-sub">This undoes {{.UndoOf}}.</div>{{end}}
 {{if .Reason}}<div class="rq-reason"><span class="rq-label">Agent says (not verified)</span>{{.Reason}}</div>{{end}}
 <div class="rq-buttons ch-buttons">
-<form method="POST" action="/dashboard/requests/changes/{{.ID}}/answer"><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="choice" value="no"><button type="submit" class="btn rq-no">No</button></form>
-<form method="POST" action="/dashboard/requests/changes/{{.ID}}/answer"><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="choice" value="yes"><button type="submit" class="btn rq-yes">Approve</button></form>
+<form method="POST" action="/dashboard/requests/changes/{{.ID}}/answer"><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="choice" value="no"><button type="submit" class="btn rq-no" aria-label="No: {{.What}}">No</button></form>
+<form method="POST" action="/dashboard/requests/changes/{{.ID}}/answer"><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="choice" value="yes"><button type="submit" class="btn rq-yes" aria-label="Approve: {{.What}}">Approve</button></form>
 </div>
 <p class="rq-sub">Approve applies it at once and logs it. It can be undone with phoenix changes undo.</p>
 </article>

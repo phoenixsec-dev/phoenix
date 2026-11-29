@@ -482,8 +482,11 @@ func (s *Server) propose(w http.ResponseWriter, r *http.Request, info *authInfo,
 		jsonError(w, err.Error(), changeStatus(err))
 		return
 	}
-	jsonOK(w, changeReply{Status: "applied", Change: &c, Warning: warn,
-		Message: "Done, in force now: " + c.Summary + ". Undo with: phoenix changes undo " + c.ID})
+	msg := "Done, in force now. Undo with: phoenix changes undo " + c.ID
+	if c.Kind == change.ReloadACL || c.Kind == change.ReloadPolicy {
+		msg = "Loaded, in force now. A reload can't be undone: edit the file back and reload again."
+	}
+	jsonOK(w, changeReply{Status: "applied", Change: &c, Warning: warn, Message: msg})
 }
 
 // precheck refuses a change that could not be applied now: the thing changed
@@ -604,7 +607,7 @@ func (s *Server) apply(r *http.Request, p change.Proposal, by, ip, how, requestI
 		_ = json.Unmarshal(p.After, &sum)
 		var old, loaded *acl.ACLConfig
 		if old, loaded, err = s.acl.Reload(sum); err == nil {
-			p.Summary = acl.DescribeReload(old, loaded)
+			p.Summary = "loaded the hand-edited access list: " + acl.DescribeReload(old, loaded)
 		}
 	case change.ReloadPolicy:
 		var sum string
@@ -613,7 +616,7 @@ func (s *Server) apply(r *http.Request, p change.Proposal, by, ip, how, requestI
 		if s.policy == nil {
 			err = policy.ErrNoFile
 		} else if old, loaded, err = s.policy.Reload(sum); err == nil {
-			p.Summary = policy.DescribeReload(old, loaded)
+			p.Summary = "loaded the hand-edited policy file: " + policy.DescribeReload(old, loaded)
 		}
 	default:
 		err = fmt.Errorf("unknown kind of change %q", p.Kind)
@@ -759,6 +762,11 @@ func (s *Server) changedSinceText(c change.Change) string {
 	if len(later) == 0 {
 		return msg + ", by something other than a live change (a hand edit loaded before this version kept a record?). Change it directly instead."
 	}
+	for _, l := range later {
+		if l.UndoOf == c.ID {
+			return fmt.Sprintf("%s was already undone, by %s (%s at %s UTC).", c.ID, l.ID, l.By, l.At.UTC().Format("2006-01-02 15:04"))
+		}
+	}
 	l := later[len(later)-1]
 	return fmt.Sprintf("%s, by %s (%s at %s UTC: %s). Undo that first, or change it directly.", msg, l.ID, l.By, l.At.UTC().Format("2006-01-02 15:04"), l.Summary)
 }
@@ -811,7 +819,7 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		old := s.acl.Snapshot()
-		p.Target, p.After, p.Summary = "acl", mustJSON(sum), acl.DescribeReload(old, loaded)
+		p.Target, p.After, p.Summary = "acl", mustJSON(sum), "load the hand-edited access list: "+acl.DescribeReload(old, loaded)
 		was, had := old.Agents[info.Agent]
 		now, has := loaded.Agents[info.Agent]
 		widensSelf = has && (!had || acl.Widens(was.Permissions, now.Permissions))
@@ -826,7 +834,7 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, err.Error(), reloadStatus(err))
 			return
 		}
-		p.Target, p.After, p.Summary = "policy", mustJSON(sum), policy.DescribeReload(s.policy.Rules(), rules)
+		p.Target, p.After, p.Summary = "policy", mustJSON(sum), "load the hand-edited policy file: "+policy.DescribeReload(s.policy.Rules(), rules)
 	}
 	p.Before = mustJSON(nil)
 	s.propose(w, r, info, p, widensSelf, reason, "")

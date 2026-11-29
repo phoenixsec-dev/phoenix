@@ -94,7 +94,7 @@ func changeText(r changeReply) string {
 	out := ""
 	switch r.Status {
 	case "applied":
-		out += fmt.Sprintf("Applied: %s\nChange:  %s (undo with: phoenix changes undo %s)\n", cleanServerText(r.Change.Summary), r.Change.ID, r.Change.ID)
+		out += fmt.Sprintf("Applied: %s\nChange:  %s\n", cleanServerText(r.Change.Summary), r.Change.ID)
 	case "asked":
 		out += fmt.Sprintf("Asked:   %s\nRequest: %s\n", cleanServerText(r.Request.Summary), r.Request.ID)
 	}
