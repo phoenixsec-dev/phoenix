@@ -638,8 +638,8 @@ func cmdGet(args []string) error {
 // promptSecretValue asks for a secret on the terminal with echo off, so a
 // pasted value never lands in shell history, `ps`, or the scrollback.
 // Surrounding whitespace is trimmed because clipboard copies often carry a
-// stray newline or space. Prints the length and a masked preview to stderr
-// so the user can tell they pasted the right thing. With multiline set it
+// stray newline or space. Prints the length and a fingerprint (maskedPreview)
+// to stderr so the user can tell they pasted the right thing. With multiline set it
 // reads until Ctrl-D, for PEM keys and certs.
 func promptSecretValue(path string, multiline bool) (string, error) {
 	var raw string
@@ -664,15 +664,18 @@ func promptSecretValue(path string, multiline bool) (string, error) {
 	return value, nil
 }
 
-// maskedPreview describes a secret without revealing it: always the length,
-// plus the first and last 4 characters only when the value is long enough
-// (20+) that those 8 characters give little away.
+// maskedPreview describes a secret without showing any of it, so nothing of
+// the value lands in an agent's transcript: always the length, and for values
+// of 20+ characters the first 8 hex digits of its SHA-256, to check a paste
+// against a known copy. Shorter values get no fingerprint: 32 bits of hash
+// would let anyone who sees it guess a short value offline.
 func maskedPreview(v string) string {
 	r := []rune(v)
 	if len(r) < 20 {
 		return fmt.Sprintf("%d chars", len(r))
 	}
-	return fmt.Sprintf("%d chars: %s…%s", len(r), string(r[:4]), string(r[len(r)-4:]))
+	sum := sha256pkg.Sum256([]byte(v))
+	return fmt.Sprintf("%d chars, sha256 %x…", len(r), sum[:4])
 }
 
 func cmdSet(args []string) error {

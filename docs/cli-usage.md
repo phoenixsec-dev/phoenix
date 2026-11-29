@@ -139,15 +139,19 @@ like `ssh-keygen` or `sudo`. Paste and press Enter:
 ```
 $ phoenix set myapp/api-key -d "Stripe API key"
 Value for myapp/api-key (input hidden):
-Received 32 chars: sk-l…WXYZ
+Received 32 chars, sha256 9f86d081…
 ok: myapp/api-key
 ```
 
 - The value never appears on screen, in shell history, or in `ps`.
 - Leading/trailing whitespace is trimmed, since clipboard copies often carry a
   stray newline or space.
-- The preview shows the length, plus the first and last 4 characters for values
-  of 20+ characters, so you can tell you pasted the right thing.
+- Phoenix shows none of the value, so none of it can land in an agent's
+  transcript. It shows the length and, for values of 20+ characters, the first
+  8 hex digits of the value's SHA-256, so you can tell you pasted the right
+  thing: compare with `tr -d '\n' < key.txt | sha256sum` of a known copy.
+  Shorter values get no fingerprint, because a short value could be guessed
+  from it.
 
 For multi-line values (PEM keys, certs), add `--multiline`. Paste the whole
 block, then press Ctrl-D. Input stays hidden, nothing is written to disk, and

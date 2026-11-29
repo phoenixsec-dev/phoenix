@@ -42,6 +42,16 @@ at once and then every second until the old list is back.
 same. Paths are now shown whole, and one with invisible characters is shown
 quoted, as `phoenix_list` already does.
 
+### Changed: `phoenix set` no longer shows any of the value
+
+When you type or paste a value at the prompt, `phoenix set` used to answer
+`Received 32 chars: sk-l…WXYZ`, the first and last 4 characters. When an agent
+runs it, those 8 characters landed in its transcript. It now answers
+`Received 32 chars, sha256 9f86d081…`: the length and the first 8 hex digits of
+the value's SHA-256, which you can compare with `sha256sum` of a known copy.
+Values under 20 characters still show only their length. Scripts that read
+this line need updating.
+
 ### New: the recommended install on the same machine as your agents
 
 Agents run as your login, so whatever your login owns, they can read. On the
