@@ -1,6 +1,22 @@
 # Release Notes
 
-## Unreleased
+## v0.26.0 (2026-11-29)
+
+In short: a Settings page that switches each feature within what the config
+file allows, an agent's first request that brings its own seal key, and a
+per-machine service (`phoenix-local`, Linux) that hands secrets to containers
+and services without a token or a `.env` file. Also fixes, one of which stops a
+mistyped `--config` from starting an empty server.
+
+**Before upgrading:** run the new `phoenix-server --check-config` on your config.
+**A Docker container that ran without a config file now stops:** add the file
+(`{}` keeps the defaults), or run `--init /data` for a new install. Two servers
+whose ACL files share a folder each need their own `dashboard.settings_path`.
+As with v0.25.0, stop the old server before you start the new one on its files.
+Update the server first, then the CLI wherever agents run. **Going back to
+v0.25.0:** every Settings switch is back to what the config allows, machine keys
+are refused, and agents whose seal key came with a request can't make sealed
+requests until an admin gives them a key.
 
 ### New: a Settings page
 
