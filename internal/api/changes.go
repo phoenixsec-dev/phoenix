@@ -1206,6 +1206,9 @@ func (s *Server) RecentChangeRequests(n int) []change.Request {
 	if s.changes.store == nil {
 		return nil
 	}
+	if n <= 0 { // Select reads 0 as "all"
+		return nil
+	}
 	return s.changes.store.Select(func(rq *change.Request) bool { return rq.Status != change.Pending }, n)
 }
 

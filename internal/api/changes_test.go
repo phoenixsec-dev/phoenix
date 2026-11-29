@@ -627,3 +627,22 @@ func TestForceNamesStagedAlwaysPaths(t *testing.T) {
 		t.Errorf("staged path not named: %+v", hist)
 	}
 }
+
+// RecentChangeRequests gives at most n answered requests; 0 or less gives none.
+func TestRecentChangeRequestsLimit(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	if err := e.switches.Set(settings.LiveChanges, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"a/*", "b/*"} {
+		_, rq, _ := e.perms("ops", "worker", "add", p, acl.ActionList)
+		if _, err := e.srv.DenyChange(rq.Request.ID, "dashboard@x", "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for n, want := range map[int]int{-1: 0, 0: 0, 1: 1, 5: 2} {
+		if got := len(e.srv.RecentChangeRequests(n)); got != want {
+			t.Errorf("n=%d: %d requests, want %d", n, got, want)
+		}
+	}
+}
