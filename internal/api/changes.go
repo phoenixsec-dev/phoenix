@@ -120,14 +120,23 @@ func (s *Server) changeAuth(w http.ResponseWriter, r *http.Request) (*authInfo, 
 		jsonError(w, "live changes are not set up on this server", http.StatusServiceUnavailable)
 		return nil, false
 	}
-	// Every change and request is bound to the identity it is about, by its
-	// serial; identities from v0.24.0 and older get theirs saved first.
+	return info, true
+}
+
+// ensureSerials saves a serial for every identity that has none (from v0.24.0
+// and older), before a change or request is bound to one by it. Not needed to
+// load a hand-edited file, which must work over the edit.
+func (s *Server) ensureSerials(w http.ResponseWriter) bool {
 	if err := s.acl.EnsureSerials(); err != nil {
 		log.Printf("error saving identity serials: %v", err)
-		jsonError(w, "the access list could not be saved, so no change can be made now: "+err.Error(), http.StatusInternalServerError)
-		return nil, false
+		code := http.StatusInternalServerError
+		if errors.Is(err, acl.ErrEditedOnDisk) {
+			code = http.StatusConflict
+		}
+		jsonError(w, "first the access list has to give every identity a serial, and that could not be saved: "+err.Error(), code)
+		return false
 	}
-	return info, true
+	return true
 }
 
 // refuseNoRight answers a caller with neither admin nor ask, and audits it.
@@ -145,23 +154,29 @@ func (s *Server) refuseNoRight(w http.ResponseWriter, r *http.Request, info *aut
 // only as a live change would: at once only where route says so, never
 // dropping rules from Always answers, and never leaving nobody who can change
 // permissions. Caller holds s.changes.mu and the settings Hold.
-func (s *Server) forcedChange(info *authInfo, name string, perms []acl.Permission) (*change.Proposal, func(acl.Agent, *acl.ACLConfig) error, string) {
+func (s *Server) forcedChange(info *authInfo, name string, perms []acl.Permission) (p *change.Proposal, cond func(acl.Agent, *acl.ACLConfig) error, existed bool, refused string) {
 	if perms == nil {
 		perms = []acl.Permission{} // recorded as a list, never null
 	}
-	editable, always, err := s.acl.Permissions(name)
+	// A serial for an identity from v0.24.0 and older, to record the change
+	// against. If it can't be saved, the save below fails the same way; an
+	// unsaved serial only means an undo of this change is refused later.
+	if err := s.acl.EnsureSerials(); err != nil {
+		log.Printf("WARNING: identity serials not saved yet: %v", err)
+	}
+	editable, always, rawSerial, err := s.acl.PermissionsAndSerial(name)
 	if err != nil {
 		// A new identity, made by the create below. If one turns up under
 		// the name meanwhile, it is not replaced unchecked.
 		return nil, func(acl.Agent, *acl.ACLConfig) error {
 			return fmt.Errorf("%w: %s was made by someone else meanwhile; run this again", acl.ErrChangedSince, name)
-		}, ""
+		}, false, ""
 	}
 	if len(always) > 0 {
-		return nil, nil, name + " has rules from Always answers, which --force would drop. Change its permissions with phoenix agent permissions " +
+		return nil, nil, true, name + " has rules from Always answers, which --force would drop. Change its permissions with phoenix agent permissions " +
 			name + ", and its token with phoenix agent set-token " + name
 	}
-	serial := s.identityID(name)
+	serial := serialID(rawSerial)
 	// What was checked here must still be so when it is replaced.
 	unchanged := func(a acl.Agent) error {
 		now, al := acl.SplitAlways(a.Permissions)
@@ -171,17 +186,17 @@ func (s *Server) forcedChange(info *authInfo, name string, perms []acl.Permissio
 		return nil
 	}
 	if acl.SamePermissions(editable, perms) {
-		return nil, func(a acl.Agent, _ *acl.ACLConfig) error { return unchanged(a) }, ""
+		return nil, func(a acl.Agent, _ *acl.ACLConfig) error { return unchanged(a) }, true, ""
 	}
 	live, why, _ := s.route(info, change.Permissions, name == info.Agent && acl.Widens(editable, perms))
 	if !live {
-		return nil, nil, "this would change " + name + "'s permissions, and that needs a person now: " + why +
+		return nil, nil, true, "this would change " + name + "'s permissions, and that needs a person now: " + why +
 			". Use phoenix agent permissions " + name + " set ... (it asks for you), and phoenix agent set-token to replace only the token"
 	}
 	if s.acl.LeavesNoManager(name, perms) {
-		return nil, nil, acl.ErrLastManager.Error()
+		return nil, nil, true, acl.ErrLastManager.Error()
 	}
-	cond := func(a acl.Agent, cfg *acl.ACLConfig) error {
+	cond = func(a acl.Agent, cfg *acl.ACLConfig) error {
 		if err := unchanged(a); err != nil {
 			return err
 		}
@@ -191,11 +206,11 @@ func (s *Server) forcedChange(info *authInfo, name string, perms []acl.Permissio
 		return nil
 	}
 	if s.changes.store == nil {
-		return nil, cond, "" // no change record on this server: checked, not recorded
+		return nil, cond, true, "" // no change record on this server: checked, not recorded
 	}
 	return &change.Proposal{Kind: change.Permissions, Target: name, Before: mustJSON(editable), After: mustJSON(perms),
 		Summary: name + ": " + acl.DescribePermissions(editable, perms) + " (with a new token, by --force)",
-		Base:    s.changes.store.Latest(change.Permissions, name), TargetID: serial}, cond, ""
+		Base:    s.changes.store.Latest(change.Permissions, name), TargetID: serial}, cond, true, ""
 }
 
 // --- reading ------------------------------------------------------------------
@@ -412,7 +427,10 @@ func (s *Server) handleChangePermissions(w http.ResponseWriter, r *http.Request)
 		s.refuseNoRight(w, r, info, change.Permissions, name)
 		return
 	}
-	before, _, err := s.acl.Permissions(name)
+	if !s.ensureSerials(w) {
+		return
+	}
+	before, _, rawSerial, err := s.acl.PermissionsAndSerial(name)
 	if errors.Is(err, acl.ErrAgentNotFound) {
 		jsonError(w, "agent not found (new identities are made with phoenix agent create)", http.StatusNotFound)
 		return
@@ -428,7 +446,7 @@ func (s *Server) handleChangePermissions(w http.ResponseWriter, r *http.Request)
 	}
 	p := change.Proposal{Kind: change.Permissions, Target: name, Before: mustJSON(before), After: mustJSON(after),
 		Summary: name + ": " + acl.DescribePermissions(before, after),
-		Base:    s.changes.store.Latest(change.Permissions, name), TargetID: s.identityID(name)}
+		Base:    s.changes.store.Latest(change.Permissions, name), TargetID: serialID(rawSerial)}
 	s.propose(w, r, info, p, name == info.Agent && acl.Widens(before, after), reason, "")
 }
 
@@ -529,6 +547,9 @@ func (s *Server) propose(w http.ResponseWriter, r *http.Request, info *authInfo,
 		if err := s.precheck(p); err != nil {
 			s.auditDenied(r, info, auditAction(p.Kind), p.Target, ip, changeReason(err))
 			jsonError(w, err.Error(), changeStatus(err))
+			return
+		}
+		if !s.ensureSerials(w) {
 			return
 		}
 		rq, err := s.changes.store.Ask(p, info.Agent, s.identityID(info.Agent), ip, reason, undoOf)
@@ -677,13 +698,21 @@ func (s *Server) apply(r *http.Request, p change.Proposal, by, ip, how, requestI
 		_ = json.Unmarshal(p.After, &sum)
 		// Grants of a token the file changes are revoked, durably, before the
 		// file goes in: if that can't be done, nothing is loaded.
-		if err = s.endGrantsForReload(cc.actor, ip); err != nil {
+		if err = s.endGrantsForReload(sum, cc.actor, ip); err != nil {
 			break
 		}
 		var old, loaded *acl.ACLConfig
 		if old, loaded, err = s.acl.Reload(sum); err == nil {
 			p.Summary = "loaded the hand-edited access list: " + acl.DescribeReload(old, loaded)
 			ended = acl.TokenChanged(old, loaded)
+			// Again: a grant approved between the first round and the swap.
+			for _, agent := range ended {
+				if s.grants != nil {
+					if gerr := s.grants.EndTokenGrants(agent, cc.actor, ip, grant.Labels{}, func() error { return nil }); gerr != nil {
+						log.Printf("WARNING: grants of %q not ended after the reload: %v", agent, gerr)
+					}
+				}
+			}
 		}
 	case change.ReloadPolicy:
 		var sum string
@@ -801,13 +830,19 @@ func (cc *changeLog) finish(inForceUnsaved bool) (c change.Change, warn string) 
 
 // endGrantsForReload revokes the grants of every identity whose token the
 // file on disk changes or takes away, before a reload puts it in force.
-func (s *Server) endGrantsForReload(actor, ip string) error {
-	if s.grants == nil {
-		return nil
-	}
-	loaded, _, err := s.acl.ReadFileForReload()
+//
+// sum is the file that was checked (and perhaps approved): if the file is not
+// that one any more, nothing is revoked and nothing is loaded.
+func (s *Server) endGrantsForReload(sum, actor, ip string) error {
+	loaded, got, err := s.acl.ReadFileForReload()
 	if err != nil {
 		return err
+	}
+	if got != sum {
+		return acl.ErrFileMoved
+	}
+	if s.grants == nil {
+		return nil
 	}
 	for _, agent := range acl.TokenChanged(s.acl.Snapshot(), loaded) {
 		if err := s.grants.EndTokenGrants(agent, actor, ip, grant.Labels{}, func() error { return nil }); err != nil {
@@ -824,7 +859,10 @@ func (s *Server) stillCurrent(p change.Proposal) error {
 	if p.Kind != change.Permissions && p.Kind != change.Policy {
 		return nil // a reload is pinned to the file's checksum instead
 	}
-	if latest := s.changes.store.Latest(p.Kind, p.Target); latest != p.Base {
+	// A newer change is in the history; "" means the base dropped out of it
+	// (only the newest 500 are kept). A waiting request for a thing that
+	// changed was closed when that change was recorded, so that is no newer.
+	if latest := s.changes.store.Latest(p.Kind, p.Target); latest != p.Base && latest != "" {
 		return fmt.Errorf("%w: %s changed since, by %s", acl.ErrChangedSince, p.Target, latest)
 	}
 	if p.Kind == change.Permissions && (p.TargetID == "" || p.TargetID != s.identityID(p.Target)) {
@@ -1132,26 +1170,31 @@ func (s *Server) RecentChangeRequests(n int) []change.Request {
 // The request is claimed (saved as approved) before its change is applied, so
 // it can't expire, be answered twice, or come back as pending after a crash
 // while the change goes in.
-func (s *Server) ApproveChange(id, by, ip string) (change.Change, error) {
+func (s *Server) ApproveChange(id, by, ip string) (change.Change, string, error) {
+	c, warn, err := s.approveChange(id, by, ip)
+	return c, warn, err
+}
+
+func (s *Server) approveChange(id, by, ip string) (change.Change, string, error) {
 	if s.changes.store == nil {
-		return change.Change{}, errors.New("live changes are not set up on this server")
+		return change.Change{}, "", errors.New("live changes are not set up on this server")
 	}
 	s.changes.mu.Lock()
 	defer s.changes.mu.Unlock()
 	rq, ok := s.changes.store.Get(id)
 	if !ok {
-		return change.Change{}, change.ErrNotFound
+		return change.Change{}, "", change.ErrNotFound
 	}
 	if rq.Status != change.Pending {
-		return change.Change{}, change.ErrNotPending
+		return change.Change{}, "", change.ErrNotPending
 	}
-	refuse := func(err error) (change.Change, error) {
+	refuse := func(err error) (change.Change, string, error) {
 		if _, derr := s.changes.store.Decide(id, change.Decision{Status: change.Failed, By: by, IP: ip, Note: err.Error()}); derr != nil {
 			log.Printf("WARNING: change request %s: %v", id, derr)
 		}
 		s.logAudit(s.audit.Log(audit.Entry{Agent: by, Action: auditAction(rq.Kind), Path: rq.Target, Status: "denied", IP: ip, Reason: "not_applied",
 			Metadata: map[string]string{"request_id": id, "asked_by": rq.Agent, "summary": rq.Summary, "error": err.Error()}}))
-		return change.Change{}, err
+		return change.Change{}, "", err
 	}
 	// The agent that asked must still be that identity, and still have a
 	// right to ask.
@@ -1162,14 +1205,14 @@ func (s *Server) ApproveChange(id, by, ip string) (change.Change, error) {
 		return refuse(fmt.Errorf("%s no longer has the right to ask for this, so it was not applied", rq.Agent))
 	}
 	if _, err := s.changes.store.Claim(id, by, ip); err != nil {
-		return change.Change{}, fmt.Errorf("not applied: the answer could not be saved: %w", err)
+		return change.Change{}, "", fmt.Errorf("not applied: the answer could not be saved: %w", err)
 	}
-	c, _, err := s.apply(nil, rq.Proposal, rq.Agent, ip, change.HowApproved, rq.ID, by, rq.UndoOf)
+	c, warn, err := s.apply(nil, rq.Proposal, rq.Agent, ip, change.HowApproved, rq.ID, by, rq.UndoOf)
 	if err != nil {
 		s.changes.store.Fail(id, err.Error())
-		return change.Change{}, err
+		return change.Change{}, "", err
 	}
-	return c, nil
+	return c, warn, nil
 }
 
 // ErrDenyNotSaved means a No is in force but not saved yet: a restart before

@@ -115,11 +115,11 @@ func TestChangeRouting(t *testing.T) {
 		t.Fatalf("neither: %d %s", code, body)
 	}
 	// A person approves; the change is in force and recorded.
-	c, err := e.srv.ApproveChange(r.Request.ID, "dashboard@192.0.2.9", "192.0.2.9")
+	c, _, err := e.srv.ApproveChange(r.Request.ID, "dashboard@192.0.2.9", "192.0.2.9")
 	if err != nil || !e.can("worker", "logs/x", acl.ActionList) || c.ApprovedBy != "dashboard@192.0.2.9" {
 		t.Fatalf("approve: %v", err)
 	}
-	if _, err := e.srv.ApproveChange(r.Request.ID, "dashboard@192.0.2.9", "192.0.2.9"); err == nil {
+	if _, _, err := e.srv.ApproveChange(r.Request.ID, "dashboard@192.0.2.9", "192.0.2.9"); err == nil {
 		t.Error("approved twice")
 	}
 }
@@ -182,7 +182,7 @@ func TestUndoAndStaleApproval(t *testing.T) {
 	if code, _, body := e.call("ops", "POST", "/v1/changes/"+first.Change.ID+"/undo", nil); code != 409 || !strings.Contains(body, second.Change.ID) {
 		t.Errorf("undo under a later change: %d %s", code, body)
 	}
-	if _, err := e.srv.ApproveChange(asked.Request.ID, "dashboard@x", "x"); err == nil || e.can("worker", "c/x", acl.ActionList) {
+	if _, _, err := e.srv.ApproveChange(asked.Request.ID, "dashboard@x", "x"); err == nil || e.can("worker", "c/x", acl.ActionList) {
 		t.Errorf("stale approval: %v", err)
 	}
 	if rq, _ := e.srv.changes.store.Get(asked.Request.ID); rq.Status != change.Failed {
@@ -276,7 +276,7 @@ func TestOlderStateNeverApplies(t *testing.T) {
 	if code, _, body := e.call("ops", "POST", "/v1/changes/"+first.Change.ID+"/undo", nil); code != 409 {
 		t.Errorf("undo across a round trip: %d %s", code, body)
 	}
-	if _, err := e.srv.ApproveChange(asked.Request.ID, "dashboard@x", "x"); err == nil || e.can("worker", "c/x", acl.ActionList) {
+	if _, _, err := e.srv.ApproveChange(asked.Request.ID, "dashboard@x", "x"); err == nil || e.can("worker", "c/x", acl.ActionList) {
 		t.Errorf("approval across a round trip: %v", err)
 	}
 
@@ -288,7 +288,7 @@ func TestOlderStateNeverApplies(t *testing.T) {
 	if err := e.srv.acl.AddAgent("worker", "worker-token", cur); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.srv.ApproveChange(asked.Request.ID, "dashboard@x", "x"); err == nil || e.can("worker", "d/x", acl.ActionList) {
+	if _, _, err := e.srv.ApproveChange(asked.Request.ID, "dashboard@x", "x"); err == nil || e.can("worker", "d/x", acl.ActionList) {
 		t.Errorf("approval for an identity made again: %v", err)
 	}
 }
@@ -419,7 +419,7 @@ func TestSerialLessIdentityIsBound(t *testing.T) {
 	cur, _, _ := e.srv.acl.Permissions("worker")
 	e.srv.acl.RemoveAgent("worker")
 	e.srv.acl.AddAgent("worker", "worker-token", cur)
-	if _, err := e.srv.ApproveChange(asked.Request.ID, "dashboard@x", "x"); err == nil || e.can("worker", "d/x", acl.ActionList) {
+	if _, _, err := e.srv.ApproveChange(asked.Request.ID, "dashboard@x", "x"); err == nil || e.can("worker", "d/x", acl.ActionList) {
 		t.Errorf("approved for an identity made again: %v", err)
 	}
 
@@ -427,5 +427,72 @@ func TestSerialLessIdentityIsBound(t *testing.T) {
 	e.perms("ops", "worker", "add", "f/*", acl.ActionList)
 	if rq, _ := e.srv.changes.store.Get(asked.Request.ID); rq.Status != change.Failed {
 		t.Errorf("stale request is %s", rq.Status)
+	}
+}
+
+// A hand edit loads also where an identity has no serial yet (from v0.24.0
+// and older), and the token routes refuse over it before ending anything.
+func TestReloadWithLegacyIdentity(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	path := filepath.Join(e.dir, "acl.json")
+	edit := func(f func(map[string]map[string]map[string]any)) {
+		var raw map[string]map[string]map[string]any
+		data, _ := os.ReadFile(path)
+		json.Unmarshal(data, &raw)
+		f(raw)
+		data, _ = json.Marshal(raw)
+		os.WriteFile(path, data, 0600)
+	}
+	edit(func(r map[string]map[string]map[string]any) { delete(r["agents"]["vector"], "serial") })
+	e.call("admin", "POST", "/v1/reload", map[string]any{"file": "acl"})
+	edit(func(r map[string]map[string]map[string]any) { r["agents"]["worker"]["permissions"] = []any{} })
+	if code, _, _ := e.call("ops", "POST", "/v1/agent-tokens/remove", map[string]any{"name": "worker"}); code < 400 {
+		t.Errorf("token removal over a hand edit: %d", code)
+	}
+	if name, err := e.srv.acl.Authenticate("worker-token"); err != nil || name != "worker" {
+		t.Error("a refused token removal ended the token")
+	}
+	if code, _, body := e.call("admin", "POST", "/v1/reload", map[string]any{"file": "acl"}); code != 200 {
+		t.Fatalf("reload with a serial-less identity: %d %s", code, body)
+	}
+	if e.can("worker", "app/x", acl.ActionList) {
+		t.Error("the edit is not in force")
+	}
+}
+
+// A rule written before the stricter checks can still be removed.
+func TestRemoveLegacyRule(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	os.WriteFile(filepath.Join(e.dir, "policy.json"), []byte(`{"attestation": {"old rule/*": {"require_sealed": true}}}`), 0600)
+	e.call("ops", "POST", "/v1/reload", map[string]any{"file": "policy"})
+	if code, _, body := e.call("ops", "POST", "/v1/policy/rules", map[string]any{"op": "remove", "path": "old rule/*"}); code != 200 {
+		t.Errorf("remove: %d %s", code, body)
+	}
+	if code, _, _ := e.call("ops", "POST", "/v1/policy/rules", map[string]any{"op": "set", "path": "old rule/*", "rule": map[string]any{"require_sealed": true}}); code != 400 {
+		t.Errorf("a new rule with a space: %d", code)
+	}
+}
+
+// Approving a reload loads exactly the file that was asked about: one edited
+// again since is refused, and nothing is revoked or loaded for it.
+func TestApprovedReloadIsThatFile(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	path := filepath.Join(e.dir, "acl.json")
+	cfg := e.srv.acl.Snapshot()
+	w := cfg.Agents["worker"]
+	w.Permissions = append(w.Permissions, acl.Permission{Path: "a/*", Actions: []acl.Action{acl.ActionList}})
+	cfg.Agents["worker"] = w
+	data, _ := json.Marshal(cfg)
+	os.WriteFile(path, data, 0600)
+	_, asked, body := e.call("vector", "POST", "/v1/reload", map[string]any{"file": "acl"})
+	if asked.Request == nil {
+		t.Fatalf("not asked: %s", body)
+	}
+	w.Permissions = append(w.Permissions, acl.Permission{Path: "b/*", Actions: []acl.Action{acl.ActionList}})
+	cfg.Agents["worker"] = w
+	data, _ = json.Marshal(cfg)
+	os.WriteFile(path, data, 0600)
+	if _, _, err := e.srv.ApproveChange(asked.Request.ID, "dashboard@x", "x"); err == nil || e.can("worker", "b/x", acl.ActionList) {
+		t.Errorf("approved a file nobody saw: %v", err)
 	}
 }

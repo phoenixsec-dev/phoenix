@@ -130,7 +130,10 @@ func mcpToolPolicyRule(args json.RawMessage, logger *log.Logger) (string, bool) 
 		AllowUnseal   bool     `json:"allow_unseal"`
 		Reason        string   `json:"reason"`
 	}
-	if err := json.Unmarshal(args, &p); err != nil {
+	// Strictly: a misspelled limit ("source_ips") must not read as no limit.
+	dec := json.NewDecoder(bytes.NewReader(args))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
 		return fmt.Sprintf("Invalid arguments: %v", err), true
 	}
 	switch p.Op {

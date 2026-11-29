@@ -81,6 +81,16 @@ func (a *ACL) editedLocked() error {
 	return nil
 }
 
+// handEditedLocked is editedLocked for a writer about to save: only a hand
+// edit stops it. A file that can't be read is left to the save itself, which
+// fails (or not) as it always did. Caller holds the mutex.
+func (a *ACL) handEditedLocked() error {
+	if err := a.editedLocked(); errors.Is(err, ErrEditedOnDisk) {
+		return err
+	}
+	return nil
+}
+
 // EditedOnDisk reports ErrEditedOnDisk when the ACL file was changed since
 // Phoenix read or wrote it, nil when not.
 func (a *ACL) EditedOnDisk() error {
@@ -100,6 +110,19 @@ func splitAlways(perms []Permission) (editable, always []Permission) {
 		}
 	}
 	return editable, always
+}
+
+// PermissionsAndSerial is Permissions with the identity's serial, read in one
+// go, so a change is bound to the identity whose rules it saw.
+func (a *ACL) PermissionsAndSerial(name string) (editable, always []Permission, serial string, err error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	agent, ok := a.config.Agents[name]
+	if !ok {
+		return nil, nil, "", ErrAgentNotFound
+	}
+	editable, always = splitAlways(clonePerms(agent.Permissions))
+	return editable, always, agent.Serial, nil
 }
 
 // Permissions returns an identity's rules: those a change may touch, and
@@ -245,7 +268,7 @@ func SplitAlways(perms []Permission) (editable, always []Permission) { return sp
 func (a *ACL) EnsureSerials() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	missing := false
+	missing := a.unsavedSerials // given out before, but that save failed
 	for _, agent := range a.config.Agents {
 		missing = missing || agent.Serial == ""
 	}
@@ -499,7 +522,8 @@ func DescribeReload(old, loaded *ACLConfig) string {
 	if len(parts) == 0 {
 		return "no identity changed (only formatting)"
 	}
-	return strings.Join(parts, "; ")
+	// One line each: a path may hold "; ", but no line break after cleaning.
+	return strings.Join(parts, "\n")
 }
 
 // alwaysIDs lists which answers "always" rules came from, to notice them
@@ -508,7 +532,7 @@ func alwaysIDs(perms []Permission) string {
 	var ids []string
 	for _, p := range perms {
 		if p.Always != nil {
-			ids = append(ids, p.Path+"\x00"+p.Always.RequestID+fmt.Sprint(p.Always.Staged))
+			ids = append(ids, fmt.Sprintf("%s\x00%+v", p.Path, *p.Always)) // the whole origin
 		}
 	}
 	sort.Strings(ids)

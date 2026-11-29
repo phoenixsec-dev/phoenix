@@ -1443,7 +1443,7 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "access denied: admin required", http.StatusForbidden)
 			return
 		}
-		forced, cond, msg := s.forcedChange(info, req.Name, req.Permissions)
+		forced, cond, existed, msg := s.forcedChange(info, req.Name, req.Permissions)
 		if msg != "" {
 			s.auditDenied(r, info, "update-agent", req.Name, clientIP(r), "permissions_refused")
 			jsonError(w, msg, http.StatusForbidden)
@@ -1468,10 +1468,10 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 			s.auditAgentChange(r, info.Agent, "update-agent", req.Name, labels, "")
 			reply := map[string]any{"status": "ok", "agent": req.Name, "action": "updated", "identity": s.identityOf(req.Name)}
 			if cl != nil {
-				if c, warn := cl.finish(false); warn != "" {
+				c, warn := cl.finish(false)
+				reply["change_id"] = c.ID
+				if warn != "" {
 					reply["warning"] = warn
-				} else {
-					reply["change_id"] = c.ID
 				}
 			}
 			jsonOK(w, reply)
@@ -1496,6 +1496,11 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		if !errors.Is(err, acl.ErrAgentNotFound) {
 			log.Printf("error updating agent %q: %v", req.Name, err)
 			jsonError(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		if existed {
+			// It was there when checked: removed meanwhile, not made again here.
+			jsonError(w, req.Name+" was removed meanwhile; run this again if you still want it", http.StatusConflict)
 			return
 		}
 		// Agent doesn't exist — fall through to AddAgent below

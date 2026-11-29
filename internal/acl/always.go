@@ -194,6 +194,9 @@ func (a *ACL) RemoveAlways(agent, path, requestID string) (bool, error) {
 	}) {
 		return false, nil
 	}
+	if err := a.handEditedLocked(); err != nil { // loading the edit decides instead
+		return false, err
+	}
 	removed := rulesOf(agent, ag.Permissions, match)
 	ag.Permissions = kept
 	a.config.Agents[agent] = ag

@@ -24,7 +24,7 @@ import (
 type ChangeApprover interface {
 	PendingChanges() []change.Request
 	RecentChangeRequests(n int) []change.Request
-	ApproveChange(id, by, ip string) (change.Change, error)
+	ApproveChange(id, by, ip string) (change.Change, string, error)
 	DenyChange(id, by, ip, note string) (change.Request, error)
 }
 
@@ -87,7 +87,7 @@ func (h *Handler) changeCards(csrf string) []changeCard {
 			// is all a person sees before saying yes.
 			c.Reload, c.Summary = true, ""
 			_, list, _ := strings.Cut(rq.Summary, ": ")
-			for _, line := range strings.Split(list, "; ") {
+			for _, line := range strings.Split(list, "\n") {
 				c.After = append(c.After, cleanDisplayText(line, 1<<20)) // never cut short
 			}
 		}
@@ -149,7 +149,12 @@ func (h *Handler) changeHistory() []changeRow {
 		case change.Denied:
 			row.Outcome, row.Badge = "No, by "+rq.DecidedBy, "denied"
 		case change.Failed:
-			row.Outcome, row.Badge = "Approved by "+rq.DecidedBy+", but could not be applied", "revoked"
+			// The note says why: not applied, interrupted, or made stale by
+			// another change before anybody answered.
+			row.Outcome, row.Badge = "Not applied", "revoked"
+			if rq.DecidedBy != "" {
+				row.Outcome = "Approved by " + rq.DecidedBy + ", not applied"
+			}
 		default:
 			row.Outcome, row.Badge = "Expired: nobody answered in time", "expired"
 		}
@@ -173,13 +178,17 @@ func (h *Handler) handleChangeAnswer(w http.ResponseWriter, r *http.Request) {
 	by := "dashboard@" + ip
 	switch r.PostFormValue("choice") {
 	case "yes":
-		c, err := h.deps.Changes.ApproveChange(id, by, ip)
+		c, warn, err := h.deps.Changes.ApproveChange(id, by, ip)
 		if err != nil {
 			log.Printf("dashboard: approving change %s: %v", id, err)
 			h.changeAnswered(w, r, false, "Not applied: "+err.Error(), "")
 			return
 		}
-		h.changeAnswered(w, r, true, "Approved and in force: "+c.Summary+" ("+c.ID+").", "change-approved")
+		msg := "Approved and in force: " + c.Summary + " (" + c.ID + ")."
+		if warn != "" {
+			msg += " But: " + warn
+		}
+		h.changeAnswered(w, r, warn == "", msg, "change-approved")
 	case "no":
 		if _, err := h.deps.Changes.DenyChange(id, by, ip, r.PostFormValue("note")); err != nil {
 			h.changeAnswered(w, r, false, err.Error(), "")

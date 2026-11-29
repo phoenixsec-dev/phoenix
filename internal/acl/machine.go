@@ -30,7 +30,7 @@ func (a *ACL) AddTokenlessAgent(name string, permissions []Permission, labels La
 	if _, exists := a.config.Agents[name]; exists {
 		return ErrAgentExists
 	}
-	if err := a.editedLocked(); err != nil {
+	if err := a.handEditedLocked(); err != nil {
 		return err
 	}
 	a.config.Agents[name] = Agent{
@@ -55,6 +55,9 @@ func (a *ACL) RemoveToken(name string) (bool, error) {
 	}
 	if agent.TokenHash == "" && !a.unsavedTokens[name] {
 		return false, nil
+	}
+	if err := a.handEditedLocked(); err != nil { // before the token ends
+		return false, err
 	}
 	agent.TokenHash, agent.CredentialID = "", ""
 	a.config.Agents[name] = agent
@@ -86,6 +89,9 @@ func (a *ACL) setToken(name, token string, own bool) error {
 	agent, ok := a.config.Agents[name]
 	if !ok {
 		return ErrAgentNotFound
+	}
+	if err := a.handEditedLocked(); err != nil { // before the old token ends
+		return err
 	}
 	hash := crypto.HashToken(token)
 	for other, o := range a.config.Agents {

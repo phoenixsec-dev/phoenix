@@ -82,11 +82,16 @@ func SameRule(x, y *Rule) bool {
 // always fine. It is stricter than Load: a source address that is neither an
 // IP nor a CIDR is refused rather than quietly matching nothing.
 func CheckChange(pattern string, r *Rule) error {
+	if r == nil {
+		// Removing: any rule the file holds can go, also one written before
+		// these checks.
+		if strings.TrimSpace(pattern) == "" {
+			return errors.New("a rule needs a path pattern")
+		}
+		return nil
+	}
 	if err := checkPattern(pattern); err != nil {
 		return err
-	}
-	if r == nil {
-		return nil
 	}
 	if len(r.AllowedIPs) == 0 && !r.RequireSealed && !r.AllowUnseal {
 		return errors.New("this rule limits nothing: give source_ip, require_sealed or allow_unseal, or remove the rule instead")
@@ -378,7 +383,7 @@ func DescribeReload(old, loaded map[string]Rule) string {
 	if len(parts) == 0 {
 		return "no rule changed (only formatting)"
 	}
-	return strings.Join(parts, "; ")
+	return strings.Join(parts, "\n") // one line each
 }
 
 // RetrySaves saves again, every interval until ctx ends, a change that could

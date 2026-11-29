@@ -210,7 +210,7 @@ func (a *ACL) saveLocked() error {
 	}
 
 	// Never over a hand edit Phoenix has not loaded (phoenix reload acl).
-	if err := a.editedLocked(); err != nil {
+	if err := a.handEditedLocked(); err != nil {
 		return err
 	}
 	a.fillSerialsLocked()
@@ -329,7 +329,7 @@ func (a *ACL) AddAgentLabeled(name, token string, permissions []Permission, labe
 		return ErrAgentExists
 	}
 	// Before anything changes here, so a refusal leaves nothing behind.
-	if err := a.editedLocked(); err != nil {
+	if err := a.handEditedLocked(); err != nil {
 		return err
 	}
 
@@ -416,7 +416,7 @@ func (a *ACL) updateAgent(name, token string, permissions []Permission, labels L
 	}
 	// Before the token changes: refused over a hand edit, the old token must
 	// go on working.
-	if err := a.editedLocked(); err != nil {
+	if err := a.handEditedLocked(); err != nil {
 		return err
 	}
 	if cond != nil {
@@ -472,7 +472,7 @@ func (a *ACL) RemoveAgent(name string) error {
 	if _, ok := a.config.Agents[name]; !ok {
 		return ErrAgentNotFound
 	}
-	if err := a.editedLocked(); err != nil {
+	if err := a.handEditedLocked(); err != nil {
 		return err
 	}
 

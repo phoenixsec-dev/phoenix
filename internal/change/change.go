@@ -284,7 +284,13 @@ func (s *Store) saveLocked() error {
 		return err
 	}
 	s.dirty = true
-	if err := s.writeFile(s.path, append(data, '\n'), 0600); err != nil && !errors.Is(err, fsutil.ErrDirSyncFailed) {
+	err = s.writeFile(s.path, append(data, '\n'), 0600)
+	switch {
+	case errors.Is(err, fsutil.ErrDirSyncFailed):
+		// In the file; the disk did not confirm it. Saved again later.
+		log.Printf("WARNING: the change record was saved but the disk did not confirm it, will retry: %v", err)
+		return nil
+	case err != nil:
 		return fmt.Errorf("saving the change record: %w", err)
 	}
 	s.dirty = false
