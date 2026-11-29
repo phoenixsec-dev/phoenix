@@ -143,7 +143,7 @@ export PHOENIX_SERVER=http://127.0.0.1:9090      # this server, whatever else is
 read -rs PHOENIX_TOKEN && export PHOENIX_TOKEN   # paste the admin token, then Enter
 
 phoenix set myapp/api-key -d "API key"   # paste at the hidden prompt
-phoenix exec --env API_KEY=phoenix://myapp/api-key -- env | grep API_KEY
+phoenix exec --env API_KEY=phoenix://myapp/api-key -- sh -c 'echo "API_KEY has ${#API_KEY} characters"'
 ```
 
 Answer agents' requests at `http://127.0.0.1:9090/dashboard/`, signed in with the
