@@ -454,6 +454,14 @@ func TestKeyBehindALinkIsDurableToo(t *testing.T) {
 	if s.ask(t) != "" {
 		t.Error("a file link sent the key")
 	}
+	// A relative key folder below a working folder reached through a link.
+	os.Remove(aliasKey)
+	t.Chdir(alias)
+	t.Setenv("PWD", alias)
+	t.Setenv("PHOENIX_KEY_DIR", "more")
+	if s.ask(t) != "" {
+		t.Error("a relative path below a link sent the key")
+	}
 }
 
 // The per-role key file is the role's, in the format keypair generate writes.

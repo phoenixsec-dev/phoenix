@@ -114,10 +114,25 @@ func checkKeyDir(dir string) error {
 // another run made one first, that one is used: a key file is never replaced
 // here. It returns only once the key would survive a power cut, because its
 // public half is sent next.
+//
+// It works on the folder's real path, with every link resolved: each folder
+// made here is then a real folder above the key, and syncing that path up to /
+// saves them all. Links on the way are the operator's to keep. The key file
+// itself must not be a link.
 func ensureKeptKey(path, agent string) (*[32]byte, error) {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
+	}
+	dir, err := filepath.Abs(filepath.Dir(path))
+	if err == nil {
+		dir, err = filepath.EvalSymlinks(dir)
+	}
+	if err != nil {
+		return nil, err
+	}
+	path = filepath.Join(dir, filepath.Base(path))
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%s is a link; a kept key must be a file of its own", path)
 	}
 	priv, err := loadKeptKey(path, agent)
 	if errors.Is(err, crypto.ErrSealKeyFileNotFound) {
@@ -128,7 +143,7 @@ func ensureKeptKey(path, agent string) (*[32]byte, error) {
 	}
 	// Every time, not only when made here: another run may have made the file or
 	// a folder and not got this far.
-	if err := syncKeyPath(path); err != nil {
+	if err := syncAllDirs(dir); err != nil {
 		return nil, fmt.Errorf("making sure the key is saved: %w. Set PHOENIX_KEY_DIR to a folder whose parent folders this account can read", err)
 	}
 	return priv, nil
@@ -160,23 +175,6 @@ var (
 	syncDir      = fsutil.SyncDir
 	trustedOwner = fsutil.TrustedOwner
 )
-
-// syncKeyPath syncs the folders on the way to the key file: those of the path as
-// written, and, where a link leads elsewhere, those of the real path too. A
-// folder that only a link points at holds the key as much as the link does.
-func syncKeyPath(path string) error {
-	if err := syncAllDirs(filepath.Dir(path)); err != nil {
-		return err
-	}
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	if real = filepath.Dir(real); real == filepath.Dir(path) {
-		return nil
-	}
-	return syncAllDirs(real)
-}
 
 // syncAllDirs syncs dir and every folder above it, up to /. Then the key file's
 // folder, and each folder's place in the one above, are on disk, whoever made
