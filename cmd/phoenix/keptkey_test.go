@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/phoenixsec/phoenix/internal/crypto"
@@ -479,19 +480,28 @@ func TestKeptKeyLinkAtOpenTime(t *testing.T) {
 	if _, err := makeKeptKey(path, "courier"); err != nil {
 		t.Fatal(err)
 	}
-	moved := filepath.Join(dir, "moved")
-	os.Rename(path, moved)
-	if err := os.Symlink(moved, path); err != nil {
+	if err := os.Rename(path, filepath.Join(dir, "moved")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadKeptKey(path, "courier"); err == nil || !strings.Contains(err.Error(), "is a link") {
+	if err := os.Symlink("moved", path); err != nil { // a valid key behind it
+		t.Fatal(err)
+	}
+	// The kernel refused it on open, not a check made before.
+	if _, err := loadKeptKey(path, "courier"); !errors.Is(err, syscall.ELOOP) {
 		t.Fatalf("got %v", err)
 	}
-	os.Remove(path)
-	os.Symlink(filepath.Join(dir, "gone"), path)
-	os.Chmod(dir, 0o770)
-	if _, err := loadKeptKey(path, "courier"); err == nil || errors.Is(err, crypto.ErrSealKeyFileNotFound) {
-		t.Fatalf("a dangling link counted as no key: %v", err)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("gone", path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadKeptKey(path, "courier")
+	if err == nil || errors.Is(err, crypto.ErrSealKeyFileNotFound) || !strings.Contains(err.Error(), "others can write") {
+		t.Fatalf("a dangling link in a refused folder: %v", err)
 	}
 }
 
@@ -505,7 +515,7 @@ func TestRegisteredKeyFileIsNoLink(t *testing.T) {
 	if err := os.Rename(path, moved); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(moved, path); err != nil {
+	if err := os.Symlink("moved", path); err != nil {
 		t.Fatal(err)
 	}
 	if k, err := loadSealKeyForRequest(); k != nil || err == nil || !strings.Contains(err.Error(), "link") {

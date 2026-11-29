@@ -84,7 +84,7 @@ func loadKeptKey(path, agent string) (*[32]byte, error) {
 		return nil
 	})
 	if errors.Is(err, syscall.ELOOP) {
-		return nil, fmt.Errorf("%s is a link; a kept key must be a file of its own", path)
+		return nil, fmt.Errorf("%s is a link; a kept key must be a file of its own: %w", path, err)
 	}
 	if err != nil {
 		return nil, err
