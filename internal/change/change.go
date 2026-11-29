@@ -16,14 +16,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/fsutil"
+	"github.com/phoenixsec/phoenix/internal/policy"
 )
 
 // Kind is what a change changes.
@@ -48,6 +52,14 @@ type Proposal struct {
 	Before  json.RawMessage `json:"before"`
 	After   json.RawMessage `json:"after"`
 	Summary string          `json:"summary"` // in words, for people
+	// Base is the newest applied change to the same thing when this one was
+	// worked out ("" = none). It must still be the newest when it is applied,
+	// so a change made against an older state never applies, even if the
+	// rules happen to look the same again.
+	Base string `json:"base,omitempty"`
+	// TargetID tells apart the identity a permissions change is about from a
+	// later one made under the same name (a hash of its serial, not the serial).
+	TargetID string `json:"target_id,omitempty"`
 }
 
 // Change is a proposal that was applied.
@@ -68,6 +80,7 @@ type Change struct {
 const (
 	HowLive     = "live"
 	HowApproved = "approved"
+	HowForce    = "force" // with a new token, by POST /v1/agents?force=true
 )
 
 // Status is a request's state: pending, then approved, denied, expired or
@@ -87,6 +100,7 @@ type Request struct {
 	ID string `json:"id"`
 	Proposal
 	Agent     string    `json:"agent"`
+	AgentID   string    `json:"agent_id,omitempty"` // as TargetID, for the agent that asked
 	IP        string    `json:"ip,omitempty"`
 	Reason    string    `json:"reason,omitempty"`
 	UndoOf    string    `json:"undo_of,omitempty"`
@@ -152,7 +166,16 @@ func Open(path string) (*Store, error) {
 	var f file
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&f); err != nil {
+	err = dec.Decode(&f)
+	if err == nil {
+		if _, more := dec.Token(); more != io.EOF {
+			err = errors.New("something after the record")
+		}
+	}
+	if err == nil && f.Version == fileVersion {
+		err = check(&f)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("%s is damaged (%v); move it away to start with an empty change record", path, err)
 	}
 	if f.Version != fileVersion {
@@ -160,6 +183,53 @@ func Open(path string) (*Store, error) {
 	}
 	s.requests, s.changes = f.Requests, f.Changes
 	return s, nil
+}
+
+// check refuses a record Phoenix did not write: missing entries, unknown
+// kinds or states, or changes whose rules don't read as their kind's.
+func check(f *file) error {
+	for _, r := range f.Requests {
+		if r == nil || !strings.HasPrefix(r.ID, "chr_") || !slices.Contains([]Status{Pending, Approved, Denied, Expired, Failed}, r.Status) {
+			return errors.New("a request is not one Phoenix wrote")
+		}
+		if err := r.Proposal.Check(); err != nil {
+			return fmt.Errorf("request %s: %w", r.ID, err)
+		}
+	}
+	for _, c := range f.Changes {
+		if c == nil || !strings.HasPrefix(c.ID, "chg_") {
+			return errors.New("a change is not one Phoenix wrote")
+		}
+		if err := c.Proposal.Check(); err != nil {
+			return fmt.Errorf("change %s: %w", c.ID, err)
+		}
+	}
+	return nil
+}
+
+// Check reports whether Before and After read as rules of the proposal's
+// kind: a rule list, a rule (or null), or a file checksum.
+func (p Proposal) Check() error {
+	for _, raw := range []json.RawMessage{p.Before, p.After} {
+		var err error
+		switch p.Kind {
+		case Permissions:
+			var v []acl.Permission
+			err = json.Unmarshal(raw, &v)
+		case Policy:
+			var v *policy.Rule
+			err = json.Unmarshal(raw, &v)
+		case ReloadACL, ReloadPolicy:
+			var v *string
+			err = json.Unmarshal(raw, &v)
+		default:
+			return fmt.Errorf("unknown kind %q", p.Kind)
+		}
+		if err != nil {
+			return fmt.Errorf("its rules don't read: %w", err)
+		}
+	}
+	return nil
 }
 
 // newID returns prefix and 32 random hex digits.
@@ -187,7 +257,7 @@ func (s *Store) saveLocked() error {
 }
 
 // Ask records a change an agent asked for. Nothing is recorded on an error.
-func (s *Store) Ask(p Proposal, agent, ip, reason, undoOf string) (Request, error) {
+func (s *Store) Ask(p Proposal, agent, agentID, ip, reason, undoOf string) (Request, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.expireLocked()
@@ -204,7 +274,7 @@ func (s *Store) Ask(p Proposal, agent, ip, reason, undoOf string) (Request, erro
 		return Request{}, ErrTooMany
 	}
 	now := s.now().UTC()
-	r := &Request{ID: newID("chr_"), Proposal: p, Agent: agent, IP: ip, Reason: reason, UndoOf: undoOf,
+	r := &Request{ID: newID("chr_"), Proposal: p, Agent: agent, AgentID: agentID, IP: ip, Reason: reason, UndoOf: undoOf,
 		CreatedAt: now, ExpiresAt: now.Add(RequestTTL), Status: Pending}
 	s.requests = append(s.requests, r)
 	if err := s.saveLocked(); err != nil {
@@ -272,13 +342,76 @@ func (s *Store) Decide(id string, d Decision) (Request, error) {
 	return *r, err
 }
 
-// Record adds an applied change and returns it with its id and time. On a save
-// error the change is still remembered (and saved later): it was applied.
+// Claim marks a pending request approved by a person before its change is
+// applied, and saves that first. Then it can't expire, be answered again, or
+// come back as pending after a restart while the change goes in. If the
+// change then can't be applied, Fail closes it.
+func (s *Store) Claim(id, by, ip string) (Request, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expireLocked()
+	i := slices.IndexFunc(s.requests, func(r *Request) bool { return r.ID == id })
+	if i < 0 {
+		return Request{}, ErrNotFound
+	}
+	r := s.requests[i]
+	if r.Status != Pending {
+		return *r, ErrNotPending
+	}
+	was := *r
+	r.Status, r.DecidedBy, r.DeciderIP, r.DecidedAt = Approved, by, ip, s.now().UTC()
+	if err := s.saveLocked(); err != nil {
+		*r = was
+		return was, err
+	}
+	return *r, nil
+}
+
+// Fail closes a claimed request whose change could not be applied.
+func (s *Store) Fail(id, note string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.requests {
+		if r.ID == id {
+			r.Status, r.Note = Failed, note
+		}
+	}
+	if err := s.saveLocked(); err != nil {
+		log.Printf("WARNING: %v; will retry", err)
+	}
+}
+
+// Latest is the id of the newest applied change to kind's target, counting a
+// reload of the file it lives in, or "".
+func (s *Store) Latest(k Kind, target string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	reload := ReloadACL
+	if k == Policy {
+		reload = ReloadPolicy
+	}
+	for i := len(s.changes) - 1; i >= 0; i-- {
+		c := s.changes[i]
+		if (c.Kind == k && c.Target == target) || c.Kind == reload {
+			return c.ID
+		}
+	}
+	return ""
+}
+
+// Record adds an applied change and returns it with its id and time; the
+// request it came from (if any) gets its id in the same save. On a save error
+// the change is still remembered (and saved later): it was applied.
 func (s *Store) Record(c Change) (Change, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c.ID, c.At = newID("chg_"), s.now().UTC()
 	s.changes = append(s.changes, &c)
+	for _, r := range s.requests {
+		if c.RequestID != "" && r.ID == c.RequestID {
+			r.ChangeID = c.ID
+		}
+	}
 	if n := len(s.changes) - MaxHistory; n > 0 {
 		s.changes = slices.Delete(s.changes, 0, n)
 	}

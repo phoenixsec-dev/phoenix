@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -127,25 +129,39 @@ func (s *Server) refuseNoRight(w http.ResponseWriter, r *http.Request, info *aut
 	jsonError(w, fmt.Sprintf("access denied: changing this needs admin (at once) or ask (a person approves) on %q in your ACL", path), http.StatusForbidden)
 }
 
-// forceUpdateRefusal says why POST /v1/agents?force=true may not replace
-// name's permissions now, or "". That route swaps the whole identity, so without
-// this it would skip what a live change has to go through: "every change asks"
-// on the Settings page, and an agent giving itself more.
-func (s *Server) forceUpdateRefusal(info *authInfo, name string, perms []acl.Permission) string {
+// forcedChange checks the permissions part of POST /v1/agents?force=true,
+// which replaces an existing identity's token and rules in one go. It returns
+// the permission change to log and record (nil when the rules stay the same or
+// the identity is new), or why it is refused. The rules change only as a live
+// change would: at once only where route says so, never dropping rules from
+// Always answers, and never leaving nobody who can change permissions.
+// Caller holds s.changes.mu and the settings Hold.
+func (s *Server) forcedChange(info *authInfo, name string, perms []acl.Permission) (*change.Proposal, string) {
 	editable, always, err := s.acl.Permissions(name)
 	if err != nil {
-		return "" // a new identity
+		return nil, "" // a new identity
 	}
-	cur := append(editable, always...)
-	if acl.SamePermissions(cur, perms) {
-		return ""
+	if len(always) > 0 {
+		return nil, name + " has rules from Always answers, which --force would drop. Change its permissions with phoenix agent permissions " +
+			name + ", and its token with phoenix agent set-token " + name
 	}
-	live, why, _ := s.route(info, change.Permissions, name == info.Agent && acl.Widens(cur, perms))
-	if live {
-		return ""
+	if acl.SamePermissions(editable, perms) {
+		return nil, ""
 	}
-	return "this would change " + name + "'s permissions, and that needs a person now: " + why +
-		". Use phoenix agent permissions " + name + " set ... (it asks for you), and phoenix agent set-token to replace only the token"
+	live, why, _ := s.route(info, change.Permissions, name == info.Agent && acl.Widens(editable, perms))
+	if !live {
+		return nil, "this would change " + name + "'s permissions, and that needs a person now: " + why +
+			". Use phoenix agent permissions " + name + " set ... (it asks for you), and phoenix agent set-token to replace only the token"
+	}
+	if s.acl.LeavesNoManager(name, perms) {
+		return nil, acl.ErrLastManager.Error()
+	}
+	if s.changes.store == nil {
+		return nil, "" // no change record on this server: checked, not recorded
+	}
+	return &change.Proposal{Kind: change.Permissions, Target: name, Before: mustJSON(editable), After: mustJSON(perms),
+		Summary: name + ": " + acl.DescribePermissions(editable, perms) + " (with a new token, by --force)",
+		Base:    s.changes.store.Latest(change.Permissions, name), TargetID: s.identityID(name)}, ""
 }
 
 // --- reading ------------------------------------------------------------------
@@ -200,9 +216,11 @@ func (s *Server) handleGetPolicyRules(w http.ResponseWriter, r *http.Request) {
 
 // permissionsBody is POST /v1/agents/{name}/permissions.
 type permissionsBody struct {
-	Op          string           `json:"op"` // add, remove or set
-	Permissions []acl.Permission `json:"permissions"`
-	Reason      string           `json:"reason"`
+	Op string `json:"op"` // add, remove or set
+	// Raw, so a set with the list left out (or null) is told apart from a
+	// set with [], which clears on purpose.
+	Permissions json.RawMessage `json:"permissions"`
+	Reason      string          `json:"reason"`
 }
 
 // strictDecode reads a JSON body, refusing unknown fields so a typo is never
@@ -313,18 +331,33 @@ func (s *Server) handleChangePermissions(w http.ResponseWriter, r *http.Request)
 	if !strictDecode(w, r, &body) {
 		return
 	}
+	// Who may change permissions at all is settled before anything about the
+	// target is looked at, so a refusal says nothing about its rules.
+	if _, _, ok := s.route(info, change.Permissions, false); !ok {
+		s.refuseNoRight(w, r, info, change.Permissions, name)
+		return
+	}
+	var given []acl.Permission
+	if raw := strings.TrimSpace(string(body.Permissions)); raw == "" || raw == "null" {
+		jsonError(w, `give the rules in "permissions" (for set, [] clears them on purpose)`, http.StatusBadRequest)
+		return
+	}
+	if err := json.Unmarshal(body.Permissions, &given); err != nil {
+		jsonError(w, "permissions: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 	if body.Op == "remove" {
-		for _, p := range body.Permissions {
+		for _, p := range given {
 			if strings.TrimSpace(p.Path) == "" || p.Always != nil {
 				jsonError(w, "remove takes rules with a path and, if only some actions go, those actions", http.StatusBadRequest)
 				return
 			}
 		}
-	} else if err := acl.ValidatePermissions(body.Permissions); err != nil {
+	} else if err := acl.ValidatePermissions(given); err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if len(body.Permissions) == 0 && body.Op != "set" {
+	if len(given) == 0 && body.Op != "set" {
 		jsonError(w, "no rules given", http.StatusBadRequest)
 		return
 	}
@@ -338,24 +371,21 @@ func (s *Server) handleChangePermissions(w http.ResponseWriter, r *http.Request)
 	defer s.changes.mu.Unlock()
 	before, _, err := s.acl.Permissions(name)
 	if errors.Is(err, acl.ErrAgentNotFound) {
-		if _, _, ok := s.route(info, change.Permissions, false); !ok {
-			s.refuseNoRight(w, r, info, change.Permissions, name)
-			return
-		}
 		jsonError(w, "agent not found (new identities are made with phoenix agent create)", http.StatusNotFound)
 		return
 	}
-	after, err := applyOp(before, body.Op, body.Permissions)
+	after, err := applyOp(before, body.Op, given)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if _, _, ok := s.route(info, change.Permissions, false); ok && acl.SamePermissions(before, after) {
+	if acl.SamePermissions(before, after) {
 		jsonOK(w, changeReply{Status: "unchanged", Message: "nothing to change: " + name + " has exactly that already"})
 		return
 	}
 	p := change.Proposal{Kind: change.Permissions, Target: name, Before: mustJSON(before), After: mustJSON(after),
-		Summary: name + ": " + acl.DescribePermissions(before, after)}
+		Summary: name + ": " + acl.DescribePermissions(before, after),
+		Base:    s.changes.store.Latest(change.Permissions, name), TargetID: s.identityID(name)}
 	s.propose(w, r, info, p, name == info.Agent && acl.Widens(before, after), reason, "")
 }
 
@@ -418,7 +448,7 @@ func (s *Server) handleChangePolicyRule(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	p := change.Proposal{Kind: change.Policy, Target: body.Path, Before: mustJSON(before), After: mustJSON(body.Rule),
-		Summary: policy.Describe(body.Path, before, body.Rule)}
+		Summary: policy.Describe(body.Path, before, body.Rule), Base: s.changes.store.Latest(change.Policy, body.Path)}
 	s.propose(w, r, info, p, false, reason, "")
 }
 
@@ -434,6 +464,9 @@ type changeReply struct {
 // propose applies p now or files it for a person, as route says. Caller holds
 // s.changes.mu.
 func (s *Server) propose(w http.ResponseWriter, r *http.Request, info *authInfo, p change.Proposal, widensSelf bool, reason, undoOf string) {
+	// The switches can't move between deciding live or ask and applying.
+	release := s.switches.Hold()
+	defer release()
 	live, why, ok := s.route(info, p.Kind, widensSelf)
 	if !ok {
 		s.refuseNoRight(w, r, info, p.Kind, p.Target)
@@ -451,7 +484,7 @@ func (s *Server) propose(w http.ResponseWriter, r *http.Request, info *authInfo,
 			jsonError(w, err.Error(), changeStatus(err))
 			return
 		}
-		rq, err := s.changes.store.Ask(p, info.Agent, ip, reason, undoOf)
+		rq, err := s.changes.store.Ask(p, info.Agent, s.identityID(info.Agent), ip, reason, undoOf)
 		if err != nil {
 			code := http.StatusInternalServerError
 			if errors.Is(err, change.ErrTooMany) {
@@ -566,31 +599,21 @@ var errAuditDown = errors.New("the audit log can't be written, so nothing was ch
 // person approved it. warn is set when it applied but something after did not
 // work out. Caller holds s.changes.mu.
 func (s *Server) apply(r *http.Request, p change.Proposal, by, ip, how, requestID, approvedBy, undoOf string) (c change.Change, warn string, err error) {
-	action := auditAction(p.Kind)
-	actor := by
-	if approvedBy != "" {
-		actor = approvedBy // the person whose tap applied it
+	cc := s.newChangeLog(r, p, by, ip, how, requestID, approvedBy, undoOf)
+	if err := s.stillCurrent(p); err != nil {
+		return cc.denied(err)
 	}
-	md := callerAuditMetadata(r)
-	if md == nil {
-		md = map[string]string{}
+	if err := p.Check(); err != nil {
+		return cc.denied(err)
 	}
-	md["summary"], md["how"] = p.Summary, how
-	for k, v := range map[string]string{"request_id": requestID, "approved_by": approvedBy, "asked_by": by, "undo_of": undoOf} {
-		if v != "" && (k != "asked_by" || approvedBy != "") {
-			md[k] = v
-		}
+	if err := cc.attempt(); err != nil {
+		return c, "", err
 	}
-	// No change goes unlogged: the attempt is written first.
-	if err := s.writeAudit(r, audit.Entry{Agent: actor, Action: action + ".attempt", Path: p.Target, Status: "allowed", IP: ip, Metadata: md}); err != nil {
-		log.Printf("ERROR: audit log write failed, %s of %s refused: %v", action, p.Target, err)
-		return c, "", errAuditDown
-	}
-	inForceUnsaved := false
+	var ended []string // identities whose token a reload changed
 	switch p.Kind {
 	case change.Permissions:
 		var before, after []acl.Permission
-		_ = json.Unmarshal(p.Before, &before)
+		_ = json.Unmarshal(p.Before, &before) // Check read them
 		_ = json.Unmarshal(p.After, &after)
 		err = s.acl.SetPermissions(p.Target, before, after)
 	case change.Policy:
@@ -608,6 +631,7 @@ func (s *Server) apply(r *http.Request, p change.Proposal, by, ip, how, requestI
 		var old, loaded *acl.ACLConfig
 		if old, loaded, err = s.acl.Reload(sum); err == nil {
 			p.Summary = "loaded the hand-edited access list: " + acl.DescribeReload(old, loaded)
+			ended = acl.TokenChanged(old, loaded)
 		}
 	case change.ReloadPolicy:
 		var sum string
@@ -618,67 +642,179 @@ func (s *Server) apply(r *http.Request, p change.Proposal, by, ip, how, requestI
 		} else if old, loaded, err = s.policy.Reload(sum); err == nil {
 			p.Summary = "loaded the hand-edited policy file: " + policy.DescribeReload(old, loaded)
 		}
-	default:
-		err = fmt.Errorf("unknown kind of change %q", p.Kind)
 	}
 	var ns *acl.ErrNotSaved
 	var ps *policy.ErrNotSaved
+	inForceUnsaved, warn := false, ""
 	if (errors.As(err, &ns) && ns.InForce) || (errors.As(err, &ps) && ps.InForce) {
 		inForceUnsaved, warn = true, err.Error()
 		err = nil
 	}
 	if err != nil {
-		md["error"] = err.Error()
-		s.logAudit(s.writeAudit(r, audit.Entry{Agent: actor, Action: action, Path: p.Target, Status: "denied", IP: ip, Reason: changeReason(err), Metadata: md}))
-		return c, "", err
+		return cc.denied(err)
 	}
-	md["summary"] = p.Summary
-	c, rerr := s.changes.store.Record(change.Change{Proposal: p, By: by, IP: ip, How: how, RequestID: requestID, ApprovedBy: approvedBy, UndoOf: undoOf})
+	// A token a reload changed or removed is ended for good, as a token
+	// replacement ends it: putting the old file back must not revive it.
+	for _, agent := range ended {
+		if s.sessions != nil {
+			sessions, _ := s.sessions.ChangeCredential(agent, func() error { return nil })
+			s.auditEndedSessions(r, cc.actor, ip, "acl_reloaded", sessions)
+		}
+		if s.grants != nil {
+			if gerr := s.grants.EndTokenGrants(agent, cc.actor, ip, grant.Labels{}, func() error { return nil }); gerr != nil {
+				log.Printf("WARNING: grants of %q not ended after the reload changed its token: %v", agent, gerr)
+				warn = strings.TrimSpace(warn + " The grants of " + agent + " could not be ended yet; they no longer match its token.")
+			}
+		}
+	}
+	cc.p.Summary = p.Summary // a reload's, now that it is known
+	c, w := cc.finish(inForceUnsaved)
+	return c, strings.TrimSpace(warn + " " + w), nil
+}
+
+// changeLog writes the audit lines of one change and records it. Every
+// change, also one made through POST /v1/agents?force=true, goes through it.
+type changeLog struct {
+	s                                          *Server
+	r                                          *http.Request
+	p                                          change.Proposal
+	by, ip, how, requestID, approvedBy, undoOf string
+	actor                                      string // who the lines name
+	md                                         map[string]string
+}
+
+// newChangeLog starts the log of change p. by made it or asked for it;
+// approvedBy is the person who approved it, if one did.
+func (s *Server) newChangeLog(r *http.Request, p change.Proposal, by, ip, how, requestID, approvedBy, undoOf string) *changeLog {
+	cc := &changeLog{s: s, r: r, p: p, by: by, ip: ip, how: how, requestID: requestID, approvedBy: approvedBy, undoOf: undoOf, actor: by}
+	if approvedBy != "" {
+		cc.actor = approvedBy // the person whose tap applied it
+	}
+	cc.md = callerAuditMetadata(r)
+	if cc.md == nil {
+		cc.md = map[string]string{}
+	}
+	cc.md["summary"], cc.md["how"] = p.Summary, how
+	for k, v := range map[string]string{"request_id": requestID, "approved_by": approvedBy, "asked_by": by, "undo_of": undoOf} {
+		if v != "" && (k != "asked_by" || approvedBy != "") {
+			cc.md[k] = v
+		}
+	}
+	if p.Kind == change.Permissions || p.Kind == change.Policy {
+		// On the first line too, so it is logged even if the last one isn't.
+		cc.md["before"], cc.md["after"] = string(p.Before), string(p.After)
+	}
+	return cc
+}
+
+// attempt writes the line before the change. No change goes unlogged: if it
+// can't be written, the change must not be made.
+func (cc *changeLog) attempt() error {
+	action := auditAction(cc.p.Kind)
+	if err := cc.s.writeAudit(cc.r, audit.Entry{Agent: cc.actor, Action: action + ".attempt", Path: cc.p.Target, Status: "allowed", IP: cc.ip, Metadata: cc.md}); err != nil {
+		log.Printf("ERROR: audit log write failed, %s of %s refused: %v", action, cc.p.Target, err)
+		return errAuditDown
+	}
+	return nil
+}
+
+// denied writes the line of a change that was refused or failed.
+func (cc *changeLog) denied(err error) (change.Change, string, error) {
+	cc.md["error"] = err.Error()
+	cc.s.logAudit(cc.s.writeAudit(cc.r, audit.Entry{Agent: cc.actor, Action: auditAction(cc.p.Kind), Path: cc.p.Target, Status: "denied", IP: cc.ip, Reason: changeReason(err), Metadata: cc.md}))
+	return change.Change{}, "", err
+}
+
+// finish records an applied change for undo, writes its line and pings the
+// owner. warn says what did not work out after it applied.
+func (cc *changeLog) finish(inForceUnsaved bool) (c change.Change, warn string) {
+	p, s := cc.p, cc.s
+	cc.md["summary"] = p.Summary
+	c, rerr := s.changes.store.Record(change.Change{Proposal: p, By: cc.by, IP: cc.ip, How: cc.how, RequestID: cc.requestID, ApprovedBy: cc.approvedBy, UndoOf: cc.undoOf})
 	if rerr != nil {
 		log.Printf("WARNING: change %s applied, but the change record could not be saved yet: %v", c.ID, rerr)
-		warn = strings.TrimSpace(warn + " Applied, but the change record could not be saved yet; Phoenix keeps trying. Until then a restart forgets how to undo it.")
+		warn = "Applied, but the change record could not be saved yet; Phoenix keeps trying. Until then a restart forgets how to undo it."
 	}
-	md["change_id"] = c.ID
-	if p.Kind == change.Permissions || p.Kind == change.Policy {
-		md["before"], md["after"] = string(p.Before), string(p.After)
-	} else {
-		md["file_sum"] = strings.Trim(string(p.After), `"`)
+	cc.md["change_id"] = c.ID
+	if p.Kind == change.ReloadACL || p.Kind == change.ReloadPolicy {
+		cc.md["file_sum"] = strings.Trim(string(p.After), `"`)
 	}
 	if inForceUnsaved {
-		md["saved"] = "no"
+		cc.md["saved"] = "unconfirmed"
 	}
-	if err := s.writeAudit(r, audit.Entry{Agent: actor, Action: action, Path: p.Target, Status: "allowed", IP: ip, Metadata: md}); err != nil {
+	action := auditAction(p.Kind)
+	if err := s.writeAudit(cc.r, audit.Entry{Agent: cc.actor, Action: action, Path: p.Target, Status: "allowed", IP: cc.ip, Metadata: cc.md}); err != nil {
 		log.Printf("WARNING: audit log write failed for %s %s (%s): %v", action, c.ID, p.Summary, err)
+		warn = strings.TrimSpace(warn + " The audit line saying it is done could not be written; the attempt line before it has the change.")
 	}
 	s.notifyChangeApplied(c)
-	return c, warn, nil
+	return c, warn
+}
+
+// stillCurrent refuses a change made against an older state of its target: a
+// newer change was applied to the same thing since (also when the rules look
+// the same again), or the identity was removed and made again under the name.
+func (s *Server) stillCurrent(p change.Proposal) error {
+	if p.Kind != change.Permissions && p.Kind != change.Policy {
+		return nil // a reload is pinned to the file's checksum instead
+	}
+	if latest := s.changes.store.Latest(p.Kind, p.Target); latest != p.Base {
+		return fmt.Errorf("%w: %s changed since, by %s", acl.ErrChangedSince, p.Target, latest)
+	}
+	if p.Kind == change.Permissions && p.TargetID != "" && p.TargetID != s.identityID(p.Target) {
+		return fmt.Errorf("%w: %s was removed and made again since", acl.ErrChangedSince, p.Target)
+	}
+	return nil
+}
+
+// identityID tells an identity apart from a later one under the same name: a
+// hash of its serial, so the serial itself is never stored or shown. "" when
+// there is no such identity (or no serial yet).
+func (s *Server) identityID(name string) string {
+	a, err := s.acl.GetAgent(name)
+	if err != nil || a.Serial == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("phoenix-change-identity:" + a.Serial))
+	return hex.EncodeToString(sum[:12])
 }
 
 // --- the record: list, status, undo ---------------------------------------------
 
-// handleListChanges: GET /v1/changes[?n=50]. Admins (admin or ask on agents or
-// policy) see everything; anyone else only their own requests.
+// handleListChanges: GET /v1/changes[?n=50], newest first, at most n of each.
+// Each change and request shows only to those with admin or ask on its own
+// area (agents or policy), and to the identity that asked for it.
 func (s *Server) handleListChanges(w http.ResponseWriter, r *http.Request) {
 	info, ok := s.changeAuth(w, r)
 	if !ok {
 		return
 	}
-	all := s.authorize(info, acl.PathAgents, acl.ActionAsk) == nil || s.authorize(info, acl.PathPolicy, acl.ActionAsk) == nil
 	n := 50
 	fmt.Sscanf(r.URL.Query().Get("n"), "%d", &n)
 	n = min(max(n, 1), change.MaxHistory)
-	if !all {
-		jsonOK(w, map[string]any{"changes": []change.Change{}, "requests": orEmpty(s.changes.store.Requests(info.Agent, false))})
-		return
+	may := map[string]bool{}
+	for _, path := range []string{acl.PathAgents, acl.PathPolicy} {
+		may[path] = s.authorize(info, path, acl.ActionAsk) == nil
 	}
-	jsonOK(w, map[string]any{"changes": orEmpty(s.changes.store.History(n)), "requests": orEmpty(s.changes.store.Requests("", false))})
+	changes := []change.Change{}
+	for _, c := range s.changes.store.History(change.MaxHistory) {
+		if len(changes) < n && may[rightPath(c.Kind)] {
+			changes = append(changes, c)
+		}
+	}
+	requests := []change.Request{}
+	for _, rq := range s.changes.store.Requests("", false) {
+		if len(requests) < n && (may[rightPath(rq.Kind)] || s.ownRequest(info, rq)) {
+			requests = append(requests, rq)
+		}
+	}
+	jsonOK(w, map[string]any{"changes": changes, "requests": requests})
 }
 
-func orEmpty[T any](list []T) []T {
-	if list == nil {
-		return []T{}
-	}
-	return list
+// ownRequest reports whether info is the identity that asked for rq, not a
+// later one made under the same name.
+func (s *Server) ownRequest(info *authInfo, rq change.Request) bool {
+	return rq.Agent == info.Agent && (rq.AgentID == "" || rq.AgentID == s.identityID(info.Agent))
 }
 
 // handleChangeRequestStatus: GET /v1/changes/requests/{id}. The agent that
@@ -689,7 +825,7 @@ func (s *Server) handleChangeRequestStatus(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	rq, found := s.changes.store.Get(r.PathValue("id"))
-	if !found || (rq.Agent != info.Agent && s.authorize(info, rightPath(rq.Kind), acl.ActionAsk) != nil) {
+	if !found || (!s.ownRequest(info, rq) && s.authorize(info, rightPath(rq.Kind), acl.ActionAsk) != nil) {
 		jsonError(w, "no such change request", http.StatusNotFound)
 		return
 	}
@@ -730,7 +866,19 @@ func (s *Server) handleUndoChange(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "a reload can't be undone: edit the file back and run phoenix reload again", http.StatusBadRequest)
 		return
 	}
-	undo := change.Proposal{Kind: c.Kind, Target: c.Target, Before: c.After, After: c.Before}
+	// Only the newest change to a thing can be undone: one made against an
+	// older state must not undo what came after, even if the rules look the
+	// same again. Base pins that until it applies.
+	undo := change.Proposal{Kind: c.Kind, Target: c.Target, Before: c.After, After: c.Before, Base: c.ID, TargetID: c.TargetID}
+	if latest := s.changes.store.Latest(c.Kind, c.Target); latest != c.ID {
+		s.auditDenied(r, info, auditAction(c.Kind), c.Target, clientIP(r), "changed_since")
+		jsonError(w, s.changedSinceText(c), http.StatusConflict)
+		return
+	}
+	if c.TargetID != "" && c.TargetID != s.identityID(c.Target) {
+		jsonError(w, c.ID+" can't be undone: "+c.Target+" was removed and made again since", http.StatusConflict)
+		return
+	}
 	widensSelf := false
 	switch c.Kind {
 	case change.Permissions:
@@ -891,6 +1039,10 @@ func (s *Server) RecentChangeRequests(n int) []change.Request {
 // ApproveChange applies a waiting change request as a person approved it on
 // the dashboard (by is "dashboard@<ip>"). A request that can no longer be
 // applied is closed as failed and the error says why.
+//
+// The request is claimed (saved as approved) before its change is applied, so
+// it can't expire, be answered twice, or come back as pending after a crash
+// while the change goes in.
 func (s *Server) ApproveChange(id, by, ip string) (change.Change, error) {
 	if s.changes.store == nil {
 		return change.Change{}, errors.New("live changes are not set up on this server")
@@ -904,25 +1056,36 @@ func (s *Server) ApproveChange(id, by, ip string) (change.Change, error) {
 	if rq.Status != change.Pending {
 		return change.Change{}, change.ErrNotPending
 	}
-	fail := func(err error) (change.Change, error) {
+	refuse := func(err error) (change.Change, error) {
 		if _, derr := s.changes.store.Decide(id, change.Decision{Status: change.Failed, By: by, IP: ip, Note: err.Error()}); derr != nil {
 			log.Printf("WARNING: change request %s: %v", id, derr)
 		}
+		s.logAudit(s.audit.Log(audit.Entry{Agent: by, Action: auditAction(rq.Kind), Path: rq.Target, Status: "denied", IP: ip, Reason: "not_applied",
+			Metadata: map[string]string{"request_id": id, "asked_by": rq.Agent, "summary": rq.Summary, "error": err.Error()}}))
 		return change.Change{}, err
 	}
-	// The agent must still be there and still hold a right to ask.
+	// The agent that asked must still be that identity, and still have a
+	// right to ask.
+	if rq.AgentID != "" && rq.AgentID != s.identityID(rq.Agent) {
+		return refuse(fmt.Errorf("%s was removed and made again since it asked, so it was not applied", rq.Agent))
+	}
 	if s.acl.Authorize(rq.Agent, rightPath(rq.Kind), acl.ActionAsk) != nil {
-		return fail(fmt.Errorf("%s no longer has the right to ask for this, so it was not applied", rq.Agent))
+		return refuse(fmt.Errorf("%s no longer has the right to ask for this, so it was not applied", rq.Agent))
 	}
-	c, warn, err := s.apply(nil, rq.Proposal, rq.Agent, ip, change.HowApproved, rq.ID, by, rq.UndoOf)
+	if _, err := s.changes.store.Claim(id, by, ip); err != nil {
+		return change.Change{}, fmt.Errorf("not applied: the answer could not be saved: %w", err)
+	}
+	c, _, err := s.apply(nil, rq.Proposal, rq.Agent, ip, change.HowApproved, rq.ID, by, rq.UndoOf)
 	if err != nil {
-		return fail(err)
-	}
-	if _, err := s.changes.store.Decide(id, change.Decision{Status: change.Approved, By: by, IP: ip, ChangeID: c.ID, Note: warn}); err != nil {
-		log.Printf("WARNING: change request %s approved and applied, but not saved as answered yet: %v", id, err)
+		s.changes.store.Fail(id, err.Error())
+		return change.Change{}, err
 	}
 	return c, nil
 }
+
+// ErrDenyNotSaved means a No is in force but not saved yet: a restart before
+// Phoenix manages to save it brings the request back.
+var ErrDenyNotSaved = errors.New("answered No, but that could not be saved yet; Phoenix keeps trying (a restart before then brings the request back)")
 
 // DenyChange closes a waiting change request with No.
 func (s *Server) DenyChange(id, by, ip, note string) (change.Request, error) {
@@ -933,24 +1096,43 @@ func (s *Server) DenyChange(id, by, ip, note string) (change.Request, error) {
 	s.changes.mu.Lock()
 	defer s.changes.mu.Unlock()
 	rq, err := s.changes.store.Decide(id, change.Decision{Status: change.Denied, By: by, IP: ip, Note: note})
-	if err != nil && !errors.Is(err, change.ErrNotPending) && rq.ID != "" {
+	if errors.Is(err, change.ErrNotFound) || errors.Is(err, change.ErrNotPending) {
+		return rq, err
+	}
+	s.logAudit(s.audit.Log(audit.Entry{Agent: by, Action: auditAction(rq.Kind) + ".denied", Path: rq.Target, Status: "allowed", IP: ip,
+		Metadata: map[string]string{"request_id": id, "asked_by": rq.Agent, "summary": rq.Summary}}))
+	if err != nil {
 		log.Printf("WARNING: change request %s answered No, but not saved yet: %v", id, err)
-		err = nil
+		return rq, ErrDenyNotSaved
 	}
-	if err == nil {
-		s.logAudit(s.audit.Log(audit.Entry{Agent: by, Action: auditAction(rq.Kind) + ".denied", Path: rq.Target, Status: "allowed", IP: ip,
-			Metadata: map[string]string{"request_id": id, "asked_by": rq.Agent, "summary": rq.Summary}}))
-	}
-	return rq, err
+	return rq, nil
 }
 
 // --- pings -------------------------------------------------------------------------
 
 // changeAlerts reports whether permission change alerts go out, and the
-// settings to send them with.
+// settings to send them with (Settings page switches included).
 func (s *Server) changeAlerts() (config.AccessRequestsSettings, bool) {
 	cfg := s.accessSettings()
 	return cfg, cfg.NotifyURL != "" && s.switches.On(settings.PermissionAlerts)
+}
+
+// alertText is what an alert says a change does. Secret paths and addresses
+// are in it only where request alerts may name secrets
+// (notify_include_paths, and not switched off on the Settings page).
+func alertText(cfg config.AccessRequestsSettings, p change.Proposal) string {
+	if cfg.NotifyIncludePaths {
+		return notifyText(p.Summary, 300)
+	}
+	switch p.Kind {
+	case change.Permissions:
+		return p.Target + "'s permissions"
+	case change.Policy:
+		return "a rule for secrets"
+	case change.ReloadACL:
+		return "the access list file, edited by hand"
+	}
+	return "the policy file, edited by hand"
 }
 
 // notifyChangeApplied pings the owner about an applied change, in the
@@ -960,22 +1142,26 @@ func (s *Server) notifyChangeApplied(c change.Change) {
 	if !on {
 		return
 	}
-	body := fmt.Sprintf("%s\nBy: %s (%s)\n", notifyText(c.Summary, 300), c.By, c.How)
+	body := fmt.Sprintf("Changed: %s\nBy: %s (%s)\n", alertText(cfg, c.Proposal), c.By, c.How)
 	if c.ApprovedBy != "" {
 		body += "Approved by: " + c.ApprovedBy + "\n"
 	}
-	body += "Undo: phoenix changes undo " + c.ID + "\n"
+	if c.Kind == change.ReloadACL || c.Kind == change.ReloadPolicy {
+		body += "A reload can't be undone: edit the file back and reload again.\n"
+	} else {
+		body += "Undo: phoenix changes undo " + c.ID + "\n"
+	}
 	s.sendChangePing(cfg, "Phoenix: permissions changed", "/dashboard/audit", body)
 }
 
-// notifyChangeAsked pings the owner about a change waiting for them, when
-// permission alerts or request alerts are on.
+// notifyChangeAsked pings the owner about a change waiting for them, as a
+// request alert: only while request alerts are on.
 func (s *Server) notifyChangeAsked(rq change.Request) {
-	cfg, on := s.changeAlerts()
-	if !on && (cfg.NotifyURL == "" || s.switches.Off(settings.RequestAlerts)) {
+	cfg := s.accessSettings()
+	if cfg.NotifyURL == "" || s.switches.Off(settings.RequestAlerts) {
 		return
 	}
-	body := fmt.Sprintf("%s asks: %s\n", rq.Agent, notifyText(rq.Summary, 300))
+	body := fmt.Sprintf("%s asks to change %s\n", rq.Agent, alertText(cfg, rq.Proposal))
 	s.sendChangePing(cfg, "Phoenix: permission change request", "/dashboard/requests", body)
 }
 

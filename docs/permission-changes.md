@@ -56,6 +56,13 @@ An agent that may create identities can still create a new one with more than
 itself (that is what `agents: admin` means). Give `ask` instead of `admin` to an
 agent you don't trust with that.
 
+`phoenix agent create --force`, which replaces an existing agent's token and
+rules together, changes the rules only as a live change would: it is refused
+where the change would need a person, where it would leave nobody able to change
+permissions, and for an agent with rules from Always answers (which it would
+drop). When it does change rules, that is logged and recorded like any other
+change (`how: force`) and can be undone.
+
 ## Commands
 
 ```bash
@@ -73,7 +80,8 @@ phoenix policy rules
 phoenix policy set "app/*" --source-ip 192.0.2.10,10.0.0.0/24 --require-sealed
 phoenix policy remove "app/*"
 
-# What changed and what waits; whether a person answered; undo one change
+# What changed and what waits (each area only to those with a right there,
+# plus your own requests); whether a person answered; undo one change
 phoenix changes
 phoenix changes status chr_...
 phoenix changes undo chg_...
@@ -111,14 +119,24 @@ request closes as failed and nothing changes. The agent asks again.
   no identity with a token and `admin` on `agents` is refused.
 - **Saved like the other data files.** Written to a temporary file and renamed
   over the old one, so a crash leaves the old file or the new one, never half.
-  A change answered with an error may take access away, but never gives any:
-  when the save fails, a change that only takes away stays in force (and is saved
-  as soon as the disk allows; Phoenix retries every 30 seconds); anything that
-  gives is taken back.
+  Both files are locked for the server's lifetime, like its other data files, so
+  two servers can't share a policy file any more. A change answered with an
+  error may take access away, but never gives any: when the save fails, a
+  permission change that only takes away stays in force (and is saved as soon
+  as the disk allows; Phoenix retries every 30 seconds); anything else is taken
+  back, and so is every rule change (a new rule can replace a stricter one on a
+  wider pattern). When the file was replaced but the disk could not confirm it,
+  the answer says the change is in force and Phoenix keeps trying to confirm.
 - **Hand edits are never overwritten.** Phoenix remembers what the file held
-  when it last read or wrote it. If someone edited it since, a live change is
-  refused: "the ACL file was changed on disk since Phoenix read it (a hand
-  edit?)", naming `phoenix reload acl`. The same for the policy file.
+  when it last read or wrote it. If someone edited it since, every write is
+  refused (a live change, a new agent, an Always answer, a retried save):
+  "the ACL file was changed on disk since Phoenix read it (a hand edit?)",
+  naming `phoenix reload acl`. The same for the policy file.
+- **Never against an older state.** Each change remembers the newest change to
+  the same thing when it was made. A request approved later, or an undo, applies
+  only if that is still the newest, even when the rules happen to look the same
+  again, and only to the same identity (not one deleted and made again under its
+  name). Otherwise it is refused and the request closes as failed.
 - **The policy file must exist.** Rules are saved to the file named in
   `policy.path`. A server without one refuses rule changes and says to set it
   (one restart; `--init` sets it up for new installs).
@@ -132,13 +150,18 @@ for a person, and a reload that gives the agent itself more is self-widening.
 What a person approves is exactly the file that was checked: if it changes again
 before the yes, the approval is refused.
 
-A token changed in the file ends that agent's sessions and grants, as at a start.
-A reload can't be undone; edit the file back and reload again.
+A token changed (or taken away) in the file ends that agent's sessions and
+grants for good, as replacing a token does: putting the old file back does not
+bring them back. The approval card lists everything the file changes: new
+identities with all their rules, removed ones, and for the others their rules,
+token, seal key, serial and labels (never a hash). A reload can't be undone;
+edit the file back and reload again.
 
 ## Undo
 
 `phoenix changes undo chg_...` puts back what was there before that change, if
-nothing changed the same agent (or the same rule) since. Otherwise it refuses and
+nothing changed the same agent (or the same rule) since, a reload of its file
+included. Otherwise it refuses and
 names the later change, or says it was already undone. Undoing is a change: the
 same rights apply, it may wait for a person, and it is logged with `undo_of`.
 The newest 500 changes are kept for undo.
@@ -166,7 +189,11 @@ line; the dashboard's Audit page shows them under the path.
 
 "Permission change alerts" on the Settings page sends a message to
 `access_requests.notify_url` for every applied change: what changed, who, and
-the undo command. Off by default; turn it on there.
+the undo command. Off by default; turn it on there. A change waiting for a
+person is a request alert: it goes out while request alerts are on. Both name
+secret paths and addresses only where request alerts may name secrets
+(`notify_include_paths`, and not switched off on the Settings page); otherwise
+they say "courier's permissions" or "a rule for secrets".
 
 ## Files
 

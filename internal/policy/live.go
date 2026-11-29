@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/fsutil"
 )
 
@@ -101,21 +102,13 @@ func CheckChange(pattern string, r *Rule) error {
 	return nil
 }
 
-// checkPattern refuses a path pattern the rules can't match the way they look.
+// checkPattern refuses a path pattern the rules can't match the way they look,
+// with the check access request patterns use (one wildcard, at the end).
 func checkPattern(p string) error {
-	switch {
-	case strings.TrimSpace(p) != p || p == "":
-		return errors.New("a rule needs a path pattern such as app/* or infra/**")
-	case len(p) > 512:
+	if len(p) > 512 {
 		return errors.New("path pattern is too long")
-	case strings.ContainsAny(p, " \t\r\n"):
-		return fmt.Errorf("path pattern %q has spaces", p)
 	}
-	base := strings.TrimSuffix(strings.TrimSuffix(p, "/**"), "/*")
-	if p != "*" && p != "**" && strings.Contains(base, "*") {
-		return fmt.Errorf("path pattern %q: * only works as the whole pattern or at the end (app/*, app/**)", p)
-	}
-	return nil
+	return config.ValidatePathGlob(p)
 }
 
 // Describe says in words what changes on pattern, such as

@@ -23,6 +23,7 @@ import (
 
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/audit"
+	"github.com/phoenixsec/phoenix/internal/change"
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/fsutil"
@@ -1430,12 +1431,31 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if force {
-		// Replacing an identity also replaces its permissions, so the rules
-		// for live changes apply to that part (changes.go).
-		if msg := s.forceUpdateRefusal(info, req.Name, req.Permissions); msg != "" {
-			s.auditDenied(r, info, "update-agent", req.Name, clientIP(r), "needs_person")
+		// Permissions change only through the guarded route (changes.go): it
+		// logs before and after, can be undone, and keeps the guardrails. So
+		// --force may replace the token, not the rules. Under the change lock,
+		// so no change slips in between the check and the replacement.
+		s.changes.mu.Lock()
+		defer s.changes.mu.Unlock()
+		release := s.switches.Hold()
+		defer release()
+		if err := s.authorize(info, "agents", acl.ActionAdmin); err != nil {
+			jsonError(w, "access denied: admin required", http.StatusForbidden)
+			return
+		}
+		forced, msg := s.forcedChange(info, req.Name, req.Permissions)
+		if msg != "" {
+			s.auditDenied(r, info, "update-agent", req.Name, clientIP(r), "permissions_refused")
 			jsonError(w, msg, http.StatusForbidden)
 			return
+		}
+		var cl *changeLog
+		if forced != nil {
+			cl = s.newChangeLog(r, *forced, info.Agent, clientIP(r), change.HowForce, "", "", "")
+			if err := cl.attempt(); err != nil {
+				jsonError(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 		}
 		// Try update first; if agent doesn't exist, fall through to add
 		err := s.changeAgentCredential(r, info.Agent, req.Name, "token_replaced", func() error {
@@ -1444,8 +1464,14 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 			}
 			return s.acl.UpdateAgentLabeled(req.Name, req.Token, req.Permissions, labels)
 		})
+		if cl != nil && err != nil && !errors.Is(err, acl.ErrAgentNotFound) {
+			cl.denied(err)
+		}
 		if err == nil {
 			s.auditAgentChange(r, info.Agent, "update-agent", req.Name, labels, "")
+			if cl != nil {
+				cl.finish(false)
+			}
 			jsonOK(w, map[string]any{"status": "ok", "agent": req.Name, "action": "updated", "identity": s.identityOf(req.Name)})
 			return
 		}

@@ -204,3 +204,18 @@ func mustMarshal(t *testing.T, v any) []byte {
 	}
 	return b
 }
+
+// A manager whose stored hash no token can match does not count.
+func TestMalformedHashIsNoManager(t *testing.T) {
+	a, path := newFileACL(t)
+	cfg := a.Snapshot()
+	adm := cfg.Agents["admin"]
+	adm.TokenHash = "sha256:not-a-hash"
+	cfg.Agents["admin"] = adm
+	if err := os.WriteFile(path, mustMarshal(t, cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.ReadFileForReload(); !errors.Is(err, ErrLastManager) {
+		t.Errorf("reload with only a malformed manager: %v", err)
+	}
+}

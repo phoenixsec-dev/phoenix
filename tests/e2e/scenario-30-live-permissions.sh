@@ -80,9 +80,17 @@ assert_contains "$(jq -c '.attestation["app/*"]' "$RUN_DIR/policy.json")" '"requ
 audit="$(phoenix_admin audit -n 200)"
 assert_contains "$audit" "approved_by=\"dashboard@" "the approval is logged with its approver"
 assert_contains "$audit" "acl.reload" "the reload is logged"
-for t in "$OPS_TOKEN" "$VEC_TOKEN" "$COURIER_TOKEN"; do
-  if grep -qF -- "$t" "$RUN_DIR/audit.log" "$RUN_DIR/changes.json"; then die "a token is in the log or the change record"; fi
-done
+# Tokens and their stored hashes go to the checker on stdin, never as arguments.
+printf '%s\n' "$OPS_TOKEN" "$VEC_TOKEN" "$COURIER_TOKEN" | python3 -c '
+import base64, hashlib, sys
+words = []
+for t in sys.stdin.read().split():
+    words += [t, "sha256:" + base64.b64encode(hashlib.sha256(t.encode()).digest()).decode()]
+for f in sys.argv[1:]:
+    data = open(f).read()
+    if any(w in data for w in words):
+        sys.exit(1)
+' "$RUN_DIR/audit.log" "$RUN_DIR/changes.json" || die "a token or its hash is in the log or the change record"
 
 # 7. A restart keeps all of it: permissions, the rule, waiting requests, undo.
 pending="$(awk '/^Request:/ {print $2}' <<<"$(ops agent permissions ops add 'logs/**:list')")"

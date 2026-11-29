@@ -20,7 +20,7 @@ func TestStoreKeepsRequestsAndChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rq, err := s.Ask(proposal("courier"), "vector", "192.0.2.1", "why", "")
+	rq, err := s.Ask(proposal("courier"), "vector", "", "192.0.2.1", "why", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,11 +54,11 @@ func TestStoreLimitsAndExpiry(t *testing.T) {
 	now := time.Now()
 	s.now = func() time.Time { return now }
 	for i := 0; i < MaxPendingPerAgent; i++ {
-		if _, err := s.Ask(proposal("x"), "vector", "", "", ""); err != nil {
+		if _, err := s.Ask(proposal("x"), "vector", "", "", "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.Ask(proposal("x"), "vector", "", "", ""); !errors.Is(err, ErrTooMany) {
+	if _, err := s.Ask(proposal("x"), "vector", "", "", "", ""); !errors.Is(err, ErrTooMany) {
 		t.Errorf("over the limit: %v", err)
 	}
 	now = now.Add(RequestTTL)
@@ -77,16 +77,33 @@ func TestStoreLimitsAndExpiry(t *testing.T) {
 func TestStoreFailedSave(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "changes.json")
 	s, _ := Open(path)
-	if _, err := s.Ask(proposal("x"), "vector", "", "", ""); err != nil {
+	if _, err := s.Ask(proposal("x"), "vector", "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(path)
 	s.writeFile = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
-	if _, err := s.Ask(proposal("y"), "vector", "", "", ""); err == nil {
+	if _, err := s.Ask(proposal("y"), "vector", "", "", "", ""); err == nil {
 		t.Error("ask without a save")
 	}
 	after, _ := os.ReadFile(path)
 	if string(before) != string(after) || len(s.Requests("", true)) != 1 {
 		t.Error("a failed ask changed something")
+	}
+}
+
+// A record Phoenix did not write is refused at start, not acted on.
+func TestOpenRefusesWhatPhoenixDidNotWrite(t *testing.T) {
+	for name, content := range map[string]string{
+		"null request":   `{"version": 1, "requests": [null], "changes": []}`,
+		"trailing":       `{"version": 1, "requests": [], "changes": []} {}`,
+		"wrong payload":  `{"version": 1, "requests": [], "changes": [{"id": "chg_1", "kind": "policy", "target": "a", "before": null, "after": [1], "summary": ""}]}`,
+		"unknown kind":   `{"version": 1, "requests": [], "changes": [{"id": "chg_1", "kind": "other", "target": "a", "before": null, "after": null, "summary": ""}]}`,
+		"unknown status": `{"version": 1, "requests": [{"id": "chr_1", "kind": "policy", "target": "a", "before": null, "after": null, "summary": "", "agent": "x", "created_at": "2026-01-01T00:00:00Z", "expires_at": "2026-01-01T00:00:00Z", "status": "maybe"}], "changes": []}`,
+	} {
+		path := filepath.Join(t.TempDir(), "changes.json")
+		os.WriteFile(path, []byte(content), 0600)
+		if _, err := Open(path); err == nil {
+			t.Errorf("%s: opened", name)
+		}
 	}
 }

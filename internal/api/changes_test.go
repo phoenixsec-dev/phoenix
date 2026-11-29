@@ -2,11 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/audit"
@@ -236,4 +239,150 @@ func TestPolicyChange(t *testing.T) {
 	if code, _, _ := e.call("worker", "POST", "/v1/reload", map[string]any{"file": "acl"}); code != 403 {
 		t.Errorf("reload without a right: %d", code)
 	}
+}
+
+// Each area's history and requests show only to those with a right there, or
+// to the identity that asked; a refusal says nothing about the target's rules.
+func TestChangesShowOnlyToTheirArea(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	if err := e.srv.acl.AddAgent("polly", "polly-token", []acl.Permission{{Path: "policy", Actions: []acl.Action{acl.ActionAsk}}}); err != nil {
+		t.Fatal(err)
+	}
+	e.perms("ops", "worker", "add", "app/*", acl.ActionReadValue)
+	_, asked, _ := e.perms("vector", "worker", "add", "logs/*", acl.ActionList)
+	_, _, body := e.call("polly", "GET", "/v1/changes", nil)
+	if strings.Contains(body, "worker") {
+		t.Errorf("a policy-only identity sees permission changes: %s", body)
+	}
+	_, _, body = e.call("vector", "GET", "/v1/changes", nil)
+	if !strings.Contains(body, asked.Request.ID) {
+		t.Errorf("the asker can't see its own request: %s", body)
+	}
+	a, _, _ := e.perms("polly", "worker", "remove", "app/*")
+	b, _, _ := e.perms("polly", "worker", "remove", "nothing/*")
+	if a != 403 || b != 403 {
+		t.Errorf("refusals differ by the target's rules: %d %d", a, b)
+	}
+}
+
+// A change made against an older state never applies, even when the rules
+// look the same again; nor one about an identity made again under the name.
+func TestOlderStateNeverApplies(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	_, first, _ := e.perms("ops", "worker", "add", "a/*", acl.ActionList)
+	_, asked, _ := e.perms("vector", "worker", "add", "c/*", acl.ActionList)
+	e.perms("ops", "worker", "add", "b/*", acl.ActionList)
+	e.perms("ops", "worker", "remove", "b/*") // back to how it was
+	if code, _, body := e.call("ops", "POST", "/v1/changes/"+first.Change.ID+"/undo", nil); code != 409 {
+		t.Errorf("undo across a round trip: %d %s", code, body)
+	}
+	if _, err := e.srv.ApproveChange(asked.Request.ID, "dashboard@x", "x"); err == nil || e.can("worker", "c/x", acl.ActionList) {
+		t.Errorf("approval across a round trip: %v", err)
+	}
+
+	_, asked, _ = e.perms("vector", "worker", "add", "d/*", acl.ActionList)
+	cur, _, _ := e.srv.acl.Permissions("worker")
+	if err := e.srv.acl.RemoveAgent("worker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.srv.acl.AddAgent("worker", "worker-token", cur); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.srv.ApproveChange(asked.Request.ID, "dashboard@x", "x"); err == nil || e.can("worker", "d/x", acl.ActionList) {
+		t.Errorf("approval for an identity made again: %v", err)
+	}
+}
+
+// set needs the list: left out or null is refused, [] clears on purpose.
+func TestSetNeedsAList(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	for _, body := range []map[string]any{{"op": "set"}, {"op": "set", "permissions": nil}} {
+		if code, _, _ := e.call("ops", "POST", "/v1/agents/worker/permissions", body); code != 400 || !e.can("worker", "app/x", acl.ActionList) {
+			t.Errorf("%v: %d", body, code)
+		}
+	}
+	if code, _, _ := e.call("ops", "POST", "/v1/agents/worker/permissions", map[string]any{"op": "set", "permissions": []acl.Permission{}}); code != 200 || e.can("worker", "app/x", acl.ActionList) {
+		t.Errorf("set []: %d", code)
+	}
+}
+
+// Alerts name secret paths only where request alerts may.
+func TestChangeAlertsHideNames(t *testing.T) {
+	bodies := make(chan string, 4)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies <- string(b)
+	}))
+	defer ts.Close()
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	e.srv.SetAccessRequests(config.AccessRequestsSettings{NotifyURL: ts.URL})
+	if err := e.switches.Set(settings.PermissionAlerts, true); err != nil {
+		t.Fatal(err)
+	}
+	e.perms("vector", "worker", "add", "secret-place/*", acl.ActionList)
+	e.perms("ops", "worker", "add", "secret-place/*", acl.ActionList)
+	for i := 0; i < 2; i++ {
+		select {
+		case b := <-bodies:
+			if strings.Contains(b, "secret-place") || !strings.Contains(b, "worker's permissions") {
+				t.Errorf("alert: %q", b)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no alert")
+		}
+	}
+}
+
+// --force changes permissions only as a live change would, and is recorded
+// so it can be undone; it never drops the last manager.
+func TestForcedChangeIsRecorded(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	code, _, body := e.call("ops", "POST", "/v1/agents?force=true", map[string]any{"name": "worker", "token": "worker-token-2",
+		"permissions": []acl.Permission{{Path: "app/*", Actions: []acl.Action{acl.ActionList, acl.ActionReadValue}}}})
+	if code != 200 || !e.can("worker", "app/x", acl.ActionReadValue) {
+		t.Fatalf("force: %d %s", code, body)
+	}
+	hist := e.srv.changes.store.History(1)
+	if len(hist) != 1 || hist[0].How != change.HowForce || hist[0].Target != "worker" {
+		t.Fatalf("not recorded: %+v", hist)
+	}
+	if code, _, body := e.call("ops", "POST", "/v1/changes/"+hist[0].ID+"/undo", nil); code != 200 || e.can("worker", "app/x", acl.ActionReadValue) {
+		t.Errorf("undo of a forced change: %d %s", code, body)
+	}
+	// admin and ops are the managers; ops can't take admin's and its own.
+	e.perms("admin", "admin", "set", "app/*", acl.ActionList)
+	if code, _, body := e.call("ops", "POST", "/v1/agents?force=true", map[string]any{"name": "ops", "token": "ops-token",
+		"permissions": []acl.Permission{{Path: "policy", Actions: []acl.Action{acl.ActionAdmin}}}}); code != 403 || !strings.Contains(body, "change permissions") || !e.can("ops", "agents", acl.ActionAdmin) {
+		t.Errorf("last manager by force: %d %s", code, body)
+	}
+}
+
+// A reload that changes a token ends that token's sessions for good: putting
+// the old file back does not revive them.
+func TestReloadEndsChangedTokenSessions(t *testing.T) {
+	e := newCredEnv(t)
+	cs, err := change.Open(filepath.Join(e.dir, "changes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.SetChanges(cs, config.PermissionChangesConfig{})
+	sess := e.mint("old-token")
+	path := filepath.Join(e.dir, "acl.json")
+	orig, _ := os.ReadFile(path)
+	var cfg map[string]map[string]map[string]any
+	json.Unmarshal(orig, &cfg)
+	cfg["agents"]["worker"]["token_hash"] = "sha256:" + strings.Repeat("A", 43) + "="
+	edited, _ := json.Marshal(cfg)
+	reload := func() {
+		t.Helper()
+		if code, body := e.do("POST", "/v1/reload", "admin-token", `{"file":"acl"}`); code != 200 {
+			t.Fatalf("reload: %d %s", code, failBody(body))
+		}
+	}
+	os.WriteFile(path, edited, 0600)
+	reload()
+	os.WriteFile(path, orig, 0600)
+	reload()
+	e.wantDead("after the old file came back", sess)
+	e.wantAlive("a new session", e.mint("old-token"))
 }

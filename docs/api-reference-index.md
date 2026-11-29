@@ -79,9 +79,10 @@ Query params:
 - `token` (required)
 - `permissions` (array of `{path, actions[]}`; validated server-side)
 
-With `?force=true`, a change to the permissions that would need a person (see
-[Permission changes](permission-changes.md)) is refused with 403; use the
-permissions route below.
+With `?force=true`, the permissions part changes only as a live change would
+(see [Permission changes](permission-changes.md)): 403 where it would need a
+person, leave nobody able to change permissions, or drop rules from Always
+answers. A rule change it makes is logged and recorded for undo.
 
 Deleting an agent, or updating it with a different token, ends its role sessions
 (see [Session identity](session-identity.md#ended-with-the-agents-token)).
@@ -98,7 +99,7 @@ at once; `ask` there files the change for a person (202). Details:
 | POST | `/v1/agents/{name}/permissions` | `{"op": "add"\|"remove"\|"set", "permissions": [{path, actions}], "reason": "..."}`. For remove, no actions removes the rule on that path. 200 `applied` (with `change`) or `unchanged`; 202 `asked` (with `request`) |
 | GET | `/v1/policy/rules` | `rules` and the `file` they are saved to (admin or ask on `policy`) |
 | POST | `/v1/policy/rules` | `{"op": "set", "path": "app/*", "rule": {"source_ip": [...], "require_sealed": true, "allow_unseal": false}}` or `{"op": "remove", "path": ...}`. Same answers |
-| GET | `/v1/changes?n=50` | `changes` (applied, newest first) and `requests`. Without a right on agents or policy: only your own requests |
+| GET | `/v1/changes?n=50` | `changes` (applied, newest first) and `requests`, at most n of each. Each shows only with admin or ask on its own area (agents or policy); your own requests always |
 | GET | `/v1/changes/requests/{id}` | One request (`chr_...`): `pending`, `approved` (with `change_id`), `denied`, `expired` or `failed` |
 | POST | `/v1/changes/{id}/undo` | Undo `chg_...`. 409 names what changed the same thing since |
 | POST | `/v1/reload` | `{"file": "acl"\|"policy"}`: load a hand-edited file after the start-up check |

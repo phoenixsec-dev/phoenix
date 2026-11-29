@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 
 	"github.com/phoenixsec/phoenix/internal/acl"
@@ -24,7 +25,7 @@ var mcpChangeTools = []mcpTool{
 			"properties": {
 				"agent": {"type": "string", "description": "Identity name"},
 				"op": {"type": "string", "enum": ["show", "add", "remove", "set"], "description": "show (default), add rules or actions, remove rules or actions, or set the whole list"},
-				"rules": {"type": "array", "items": {"type": "object", "properties": {"path": {"type": "string"}, "actions": {"type": "array", "items": {"type": "string", "enum": ["list", "read_value", "write", "delete", "admin", "ask"]}}}, "required": ["path"]}, "description": "Rules like {\"path\": \"app/**\", \"actions\": [\"list\", \"read_value\"]}. For remove, leave out actions to remove the whole rule on that path."},
+				"rules": {"type": "array", "items": {"type": "object", "properties": {"path": {"type": "string"}, "actions": {"type": "array", "items": {"type": "string", "enum": ["list", "read_value", "write", "delete", "admin", "ask"]}}}, "required": ["path"]}, "description": "Required for add, remove and set. Rules like {\"path\": \"app/**\", \"actions\": [\"list\", \"read_value\"]}. For remove, leave out actions to remove the whole rule on that path. For set, [] clears every rule."},
 				"reason": {"type": "string", "description": "Why, shown to the person who approves (max 300 characters)"}
 			},
 			"required": ["agent"]
@@ -102,6 +103,11 @@ func mcpToolPermissions(args json.RawMessage, logger *log.Logger) (string, bool)
 		}
 		return strings.Join(lines, "\n"), false
 	}
+	if p.Rules == nil {
+		// Never null: the server would refuse it, and a set without a list
+		// must never read as "clear everything". [] is a deliberate clear.
+		return "rules is required for " + p.Op + " (for set, [] clears every rule on purpose)", true
+	}
 	reply, err := sendChange("/v1/agents/"+escapeSegment(p.Agent)+"/permissions", map[string]any{"op": p.Op, "permissions": p.Rules, "reason": p.Reason})
 	if err != nil {
 		return mcpErr(err)
@@ -131,8 +137,26 @@ func mcpToolPolicyRule(args json.RawMessage, logger *log.Logger) (string, bool) 
 		if err := ownJSON("GET", "/v1/policy/rules", nil, &v); err != nil {
 			return mcpErr(err)
 		}
-		b, _ := json.MarshalIndent(v, "", "  ")
-		return cleanServerText(string(b)), false
+		// One line per rule, each field cleaned on its own, so a long list
+		// is never cut short.
+		lines := []string{"file: " + cleanPath(v.File)}
+		keys := make([]string, 0, len(v.Rules))
+		for k := range v.Rules {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			r := v.Rules[k]
+			ips := "any"
+			if len(r.AllowedIPs) > 0 {
+				ips = cleanList(r.AllowedIPs, ",")
+			}
+			lines = append(lines, fmt.Sprintf("rule %s: source_ip=%s require_sealed=%v allow_unseal=%v", cleanPath(k), ips, r.RequireSealed, r.AllowUnseal))
+		}
+		if len(keys) == 0 {
+			lines = append(lines, "no rules")
+		}
+		return strings.Join(lines, "\n"), false
 	case "set":
 		rule := policy.Rule{AllowedIPs: p.SourceIP, RequireSealed: p.RequireSealed, AllowUnseal: p.AllowUnseal}
 		reply, err := sendChange("/v1/policy/rules", map[string]any{"op": "set", "path": p.Path, "rule": rule, "reason": p.Reason})

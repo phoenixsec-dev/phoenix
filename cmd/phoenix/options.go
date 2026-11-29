@@ -54,7 +54,7 @@ var cmdSpecs = map[string]cmdSpec{
 	"agent set-token": {usage: "phoenix agent set-token <name> [--token-stdin]   (asks for the token; nothing else about the identity changes)",
 		opts: map[string]bool{"--token-stdin": false}},
 	"agent remove-token": {usage: "phoenix agent remove-token <name>   (the identity, its access and its sockets stay)"},
-	"agent permissions": {usage: `phoenix agent permissions <name> [add|remove|set "<path:actions;path:actions>"] [--reason "why"]   (no token needed; at once, or waits for a person)`,
+	"agent permissions": {usage: `phoenix agent permissions <name> [add|remove|set "<path:actions;path:actions>"] [--reason "why"]   (the agent's own token is not needed; at once, or waits for a person)`,
 		opts: map[string]bool{"--reason": true, "-r": true}},
 	"policy rules": {usage: "phoenix policy rules   (the rules for secrets in force on the server)"},
 	"policy set": {usage: `phoenix policy set <path> [--source-ip ip,cidr] [--require-sealed] [--allow-unseal] [--reason "why"]   (sets the whole rule on that path)`,

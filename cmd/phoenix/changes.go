@@ -52,7 +52,14 @@ func ownCall(method, path string, body any) (int, []byte, error) {
 		return 0, nil, fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	const maxReply = 4 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxReply+1))
+	if err != nil {
+		return resp.StatusCode, nil, fmt.Errorf("reading the answer: %w", err)
+	}
+	if len(raw) > maxReply {
+		return resp.StatusCode, nil, errors.New("the server's answer is too long to read; ask for fewer with -n")
+	}
 	if (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed) && !strings.Contains(string(raw), `"error"`) {
 		return resp.StatusCode, nil, errors.New(serverTooOldForChanges)
 	}

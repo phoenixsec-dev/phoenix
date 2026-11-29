@@ -44,6 +44,7 @@ type changeCard struct {
 	Reason    string
 	UndoOf    string
 	ExpiresAt time.Time
+	Reload    bool // a hand-edited file: After lists everything it changes
 }
 
 // changeRow is one answered change request.
@@ -77,10 +78,18 @@ func (h *Handler) changeCards(csrf string) []changeCard {
 		case change.Policy:
 			c.What = "Change the rule for secrets on " + rq.Target
 			c.Before, c.After = ruleLines(rq.Before), ruleLines(rq.After)
-		case change.ReloadACL:
+		case change.ReloadACL, change.ReloadPolicy:
 			c.What = "Load the access list file as edited by hand"
-		case change.ReloadPolicy:
-			c.What = "Load the policy file as edited by hand"
+			if rq.Kind == change.ReloadPolicy {
+				c.What = "Load the policy file as edited by hand"
+			}
+			// Everything it changes, one per line and never cut short: this
+			// is all a person sees before saying yes.
+			c.Reload, c.Summary = true, ""
+			_, list, _ := strings.Cut(rq.Summary, ": ")
+			for _, line := range strings.Split(list, "; ") {
+				c.After = append(c.After, cleanDisplayText(line, 2000))
+			}
 		}
 		out = append(out, c)
 	}
@@ -173,7 +182,7 @@ func (h *Handler) handleChangeAnswer(w http.ResponseWriter, r *http.Request) {
 		h.changeAnswered(w, r, true, "Approved and in force: "+c.Summary+" ("+c.ID+").", "change-approved")
 	case "no":
 		if _, err := h.deps.Changes.DenyChange(id, by, ip, r.PostFormValue("note")); err != nil {
-			h.changeAnswered(w, r, false, "Not answered: "+err.Error(), "")
+			h.changeAnswered(w, r, false, err.Error(), "")
 			return
 		}
 		h.changeAnswered(w, r, true, "Answered No. Nothing changed.", "change-denied")

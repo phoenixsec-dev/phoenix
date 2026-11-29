@@ -269,7 +269,9 @@ phoenix agent create deployer --token-stdin < deployer.token \
 # Update an existing agent (re-create with --force). A different token ends
 # the agent's role sessions. If it answers that it could not be saved (full disk),
 # the old token has ended and the new one is not in force: fix that, run it again.
-# (Your own old token goes on working, so that you can.)
+# (Your own old token goes on working, so that you can.) A rule change it makes
+# follows the rules of live changes and can be undone; to change only the rules,
+# use phoenix agent permissions (below), which needs no token.
 (umask 077; set -C; openssl rand -hex 32 > deployer-new.token) &&
 phoenix agent create deployer --token-stdin < deployer-new.token \
   --acl "myapp/**:list,read_value,write" --force
@@ -311,7 +313,7 @@ that your own old token goes on working.
 ## Permissions and rules, live
 
 ```bash
-# No token and no restart needed. At once with admin on "agents"/"policy";
+# The agent's own token is not needed, nor a restart. At once with admin on "agents"/"policy";
 # with ask there it waits for a person on the dashboard's Requests page.
 phoenix agent permissions courier                                  # show
 phoenix agent permissions courier add "infra/key:read_value" --reason "deploys"

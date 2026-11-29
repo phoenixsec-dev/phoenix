@@ -2,12 +2,14 @@ package acl
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -174,11 +176,20 @@ func CanManage(perms []Permission) bool {
 	return Agent{Permissions: perms}.authorize(PathAgents, ActionAdmin) == nil
 }
 
-// managers counts identities with a token that may change permissions live.
+// wellFormedHash reports whether a stored token hash is one crypto.HashToken
+// makes, so that some token can match it.
+func wellFormedHash(h string) bool {
+	b64, ok := strings.CutPrefix(h, "sha256:")
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	return ok && err == nil && len(raw) == sha256.Size
+}
+
+// managers counts identities with a usable token that may change permissions
+// live. A hash no token can match does not count.
 func managers(cfg *ACLConfig) int {
 	n := 0
 	for _, agent := range cfg.Agents {
-		if agent.TokenHash != "" && CanManage(agent.Permissions) {
+		if wellFormedHash(agent.TokenHash) && CanManage(agent.Permissions) {
 			n++
 		}
 	}
@@ -210,6 +221,19 @@ func withAgent(cfg *ACLConfig, name string, agent Agent) *ACLConfig {
 	}
 	out.Agents[name] = agent
 	return out
+}
+
+// LeavesNoManager reports whether giving name perms would leave no identity
+// with a usable token that can change permissions, where there is one now.
+func (a *ACL) LeavesNoManager(name string, perms []Permission) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	agent, ok := a.config.Agents[name]
+	if !ok {
+		return false
+	}
+	agent.Permissions = perms
+	return managers(a.config) > 0 && managers(withAgent(a.config, name, agent)) == 0
 }
 
 // ErrNotSaved wraps a save that failed after a permission change. InForce says
@@ -359,8 +383,9 @@ func (a *ACL) Reload(sum string) (old, loaded *ACLConfig, err error) {
 	return old, deepCopy(cfg), nil
 }
 
-// DescribeReload says in words what a reload changes, without token hashes:
-// identities added and removed, rules and tokens changed.
+// DescribeReload says in words what a reload changes, without token hashes
+// or other ids: identities added (with all their rules) and removed, and for
+// the others every change to rules, token, seal key, serial and labels.
 func DescribeReload(old, loaded *ACLConfig) string {
 	var parts []string
 	names := map[string]bool{}
@@ -380,7 +405,15 @@ func DescribeReload(old, loaded *ACLConfig) string {
 		l, has := loaded.Agents[n]
 		switch {
 		case !had:
-			parts = append(parts, "added "+n)
+			token := "no token"
+			if l.TokenHash != "" {
+				token = "a token"
+			}
+			rules := DescribePermissions(nil, l.Permissions)
+			if rules == "" {
+				rules = "no rules"
+			}
+			parts = append(parts, fmt.Sprintf("new identity %s with %s: %s", n, token, rules))
 		case !has:
 			parts = append(parts, "removed "+n)
 		default:
@@ -388,11 +421,22 @@ func DescribeReload(old, loaded *ACLConfig) string {
 			if d := DescribePermissions(o.Permissions, l.Permissions); d != "" {
 				what = append(what, d)
 			}
-			if o.TokenHash != l.TokenHash {
+			switch {
+			case o.TokenHash != l.TokenHash && l.TokenHash == "":
+				what = append(what, "token taken away")
+			case o.TokenHash != l.TokenHash:
 				what = append(what, "new token")
+			case o.CredentialID != l.CredentialID:
+				what = append(what, "token issue changed (its sessions end)")
 			}
-			if o.SealPublicKey != l.SealPublicKey {
+			if o.sealKey() != l.sealKey() || o.SealPublicKey != l.SealPublicKey || !reflect.DeepEqual(o.AskedSealKey, l.AskedSealKey) {
 				what = append(what, "seal key changed")
+			}
+			if o.Serial != l.Serial {
+				what = append(what, "identity serial changed (machine sockets allowed as it stop working)")
+			}
+			if !reflect.DeepEqual(o.Labels, l.Labels) {
+				what = append(what, "labels changed")
 			}
 			if len(what) > 0 {
 				parts = append(parts, n+": "+strings.Join(what, ", "))
@@ -400,9 +444,25 @@ func DescribeReload(old, loaded *ACLConfig) string {
 		}
 	}
 	if len(parts) == 0 {
-		return "no identity changed (only formatting or labels)"
+		return "no identity changed (only formatting)"
 	}
 	return strings.Join(parts, "; ")
+}
+
+// TokenChanged lists the identities whose token (or its issue) a reload
+// changed or took away, so their sessions and grants can be ended for good.
+func TokenChanged(old, loaded *ACLConfig) []string {
+	var out []string
+	for n, o := range old.Agents {
+		if o.TokenHash == "" {
+			continue
+		}
+		if l, ok := loaded.Agents[n]; !ok || l.TokenIssue() != o.TokenIssue() {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // DescribePermissions says what changes from before to after, such as
