@@ -419,7 +419,10 @@ func TestKeyIsDurableBeforeItIsSent(t *testing.T) {
 // out while the folder that really holds it cannot be synced.
 func TestKeyBehindALinkIsDurableToo(t *testing.T) {
 	s := useKeyServer(t)
-	base := t.TempDir()
+	base, err := realDir(t.TempDir()) // absolute: the links below are made from it
+	if err != nil {
+		t.Fatal(err)
+	}
 	os.Chmod(base, 0o700)
 	closed := filepath.Join(base, "search-only")
 	if err := os.Mkdir(closed, 0o700); err != nil {
@@ -518,7 +521,7 @@ func TestRegisteredKeyFileIsNoLink(t *testing.T) {
 // folder, where the system makes it, and the key is kept and found there.
 func TestRelativeKeyFolderUpFromALink(t *testing.T) {
 	s := useKeyServer(t)
-	base, _ := filepath.EvalSymlinks(t.TempDir())
+	base, _ := realDir(t.TempDir())
 	work := filepath.Join(base, "store", "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
