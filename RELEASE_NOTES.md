@@ -9,7 +9,9 @@ when another identity already had it; that token then logged in as whichever
 of the two the server found first. Both are now refused (409), as `agent
 set-token` already was. An `acl.json` that gives two identities one token no
 longer loads: the server refuses to start and `phoenix reload acl` refuses it,
-naming the identities. Give each its own token with `phoenix agent set-token`.
+naming the identities. To fix such a file, set `"token_hash": ""` on all but
+one of them, start the server or run `phoenix reload acl`, then give the others
+new tokens with `phoenix agent set-token`.
 
 ### Fixed: a misspelled field in `POST /v1/agents` was ignored
 
@@ -51,6 +53,13 @@ runs it, those 8 characters landed in its transcript. It now answers
 the value's SHA-256, which you can compare with `sha256sum` of a known copy.
 Values under 20 characters still show only their length. Scripts that read
 this line need updating.
+
+### Smaller things
+
+- `GET /v1/changes` and the dashboard filter change requests before copying
+  them, and stop at the number asked for.
+- `cmd/phoenix-server`'s tests compile again on systems without named pipes in
+  Go's `syscall` package (Solaris, Windows).
 
 ### `phoenix-server --print-listen`
 

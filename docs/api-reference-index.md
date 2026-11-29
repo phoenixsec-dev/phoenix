@@ -76,9 +76,10 @@ Query params:
 
 `POST /v1/agents` body (use `?force=true` to update an existing agent):
 - `name` (required)
-- `token` (required)
+- `token`, or `"no_token": true` for an identity no token logs in as (one of
+  the two, not both; `no_token` does not go with `?force=true`)
 - `permissions` (array of `{path, actions[]}`; validated server-side)
-- `no_token` instead of `token`, and any of `who`, `authority`, `kind`, `formerly`
+- any of `who`, `authority`, `kind`, `formerly`
 
 Any other field, here or in a rule, is refused with 400, so a misspelled
 `permissions` never makes an identity with no rules.

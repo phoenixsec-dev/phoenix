@@ -59,7 +59,9 @@ approvals given to it.
 
 Each identity's token is its own. Giving an identity a token another one
 already has (`agent create`, `--force`, `set-token`) is refused, and an
-`acl.json` edited by hand to give two identities one token does not load.
+`acl.json` edited by hand to give two identities one token does not load: set
+`"token_hash": ""` on all but one of them, start or `phoenix reload acl`, then
+`phoenix agent set-token` the others.
 
 ## Who, authority and kind
 

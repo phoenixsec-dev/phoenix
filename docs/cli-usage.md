@@ -149,7 +149,9 @@ ok: myapp/api-key
 - Phoenix shows none of the value, so none of it can land in an agent's
   transcript. It shows the length and, for values of 20+ characters, the first
   8 hex digits of the value's SHA-256, so you can tell you pasted the right
-  thing: compare with `tr -d '\n' < key.txt | sha256sum` of a known copy.
+  thing: compare with `sha256sum < key.txt` of a known copy, a file holding
+  exactly the value (no newline, no surrounding spaces: Phoenix trims those
+  from what you paste).
   Shorter values get no fingerprint, because a short value could be guessed
   from it.
 
