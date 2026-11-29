@@ -105,11 +105,15 @@ restart. See [Permission changes](docs/permission-changes.md).
 - **Hand edits load live:** `phoenix reload acl` / `phoenix reload policy`.
 - **Alerts:** "Permission change alerts" on the Settings page pings
   `notify_url` for each applied change. Off by default.
-- `phoenix agent create --force` on an existing agent changes its rules only as
-  a live change would, and records it for undo. It is refused where the change
-  would need a person or leave nobody able to change permissions, and for an
-  agent with rules from Always answers (it would drop them); use
-  `phoenix agent permissions` and `phoenix agent set-token` there.
+- **Behaviour change:** `phoenix agent create --force` on an existing agent
+  changes its rules only as a live change would, and records it for undo. It
+  is refused (403) where the change would need a person, or would leave nobody
+  able to change permissions: the last admin can no longer `--force` its own
+  `*: admin` away. It still drops rules from Always answers, now logged.
+- **Behaviour change:** `phoenix-server --init` writes an empty `policy.json`
+  into the data directory and sets `policy.path` to it, so rules can change
+  live from the first start. A script that writes its own `policy.json` there
+  before the first start now has it loaded at once; give it another name.
 - **The policy file is now locked like the other data files**, because the
   server writes it: two servers can no longer share one policy file. Give each
   its own copy.

@@ -81,8 +81,8 @@ Query params:
 
 With `?force=true`, the permissions part changes only as a live change would
 (see [Permission changes](permission-changes.md)): 403 where it would need a
-person, leave nobody able to change permissions, or drop rules from Always
-answers. A rule change it makes is logged and recorded for undo.
+person or leave nobody able to change permissions. It drops rules from Always
+answers, as before. A rule change it makes is logged and recorded for undo.
 
 Deleting an agent, or updating it with a different token, ends its role sessions
 (see [Session identity](session-identity.md#ended-with-the-agents-token)).

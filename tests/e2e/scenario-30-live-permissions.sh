@@ -13,12 +13,12 @@ assert_contains "$(cat "$RUN_DIR/server.log")" "an agent widening its own: ask" 
 
 printf %s synthetic-live-value | phoenix_admin set app/db --value-stdin -d "Synthetic db" >/dev/null
 printf %s synthetic-infra-value | phoenix_admin set infra/key --value-stdin -d "Synthetic infra" >/dev/null
-OPS_TOKEN="$(new_token)"; VEC_TOKEN="$(new_token)"; COURIER_TOKEN="$(new_token)"
+OPS_TOKEN="$(new_token)"; ASKER_TOKEN="$(new_token)"; COURIER_TOKEN="$(new_token)"
 printf %s "$OPS_TOKEN" | phoenix_admin agent create ops --token-stdin --acl 'agents:admin;policy:admin' >/dev/null
-printf %s "$VEC_TOKEN" | phoenix_admin agent create vector --token-stdin --acl 'agents:ask;policy:ask' >/dev/null
+printf %s "$ASKER_TOKEN" | phoenix_admin agent create asker --token-stdin --acl 'agents:ask;policy:ask' >/dev/null
 printf %s "$COURIER_TOKEN" | phoenix_admin agent create courier --token-stdin --acl 'app/*:list' >/dev/null
 ops()     { PHOENIX_TOKEN="$OPS_TOKEN" "$PHOENIX" "$@"; }
-vector()  { PHOENIX_TOKEN="$VEC_TOKEN" "$PHOENIX" "$@"; }
+asker()  { PHOENIX_TOKEN="$ASKER_TOKEN" "$PHOENIX" "$@"; }
 courier() { PHOENIX_TOKEN="$COURIER_TOKEN" "$PHOENIX" "$@"; }
 reads() { courier get "$1" >/dev/null 2>&1; }
 
@@ -36,7 +36,7 @@ if reads app/db; then die "undo did not take read_value away"; fi
 assert_contains "$(ops changes undo "$live_id" 2>&1 || true)" "already undone" "second undo"
 
 # 3. An agent with ask: the change waits, a person approves it on the dashboard.
-out="$(vector agent permissions courier add 'infra/key:read_value' --reason "e2e: ask")"
+out="$(asker agent permissions courier add 'infra/key:read_value' --reason "e2e: ask")"
 assert_contains "$out" "Asked:" "ask files a request"
 req="$(awk '/^Request:/ {print $2}' <<<"$out")"; [[ "$req" == chr_* ]] || die "no request id: $out"
 if reads infra/key; then die "an asked change applied without a person"; fi
@@ -51,7 +51,7 @@ code="$(curl -sS --no-location -b "$jar" -o /dev/null -w '%{http_code}' --data "
 if reads infra/key; then die "a request was approved without the form token"; fi
 assert_eq "$(curl -sS --no-location -b "$jar" -o /dev/null -w '%{http_code}' --data "_csrf=$csrf&choice=yes" "$PHOENIX_SERVER/dashboard/requests/changes/$req/answer")" 303 "approve on the page"
 reads infra/key || die "the approved change is not in force"
-assert_contains "$(vector changes status "$req")" "Status:  approved" "the asker sees the answer"
+assert_contains "$(asker changes status "$req")" "Status:  approved" "the asker sees the answer"
 
 # 4. Giving yourself more waits for a person (self_widen is "ask"); taking is live.
 out="$(ops agent permissions ops add 'app/*:read_value')"
@@ -81,7 +81,7 @@ audit="$(phoenix_admin audit -n 200)"
 assert_contains "$audit" "approved_by=\"dashboard@" "the approval is logged with its approver"
 assert_contains "$audit" "acl.reload" "the reload is logged"
 # Tokens and their stored hashes go to the checker on stdin, never as arguments.
-printf '%s\n' "$OPS_TOKEN" "$VEC_TOKEN" "$COURIER_TOKEN" | python3 -c '
+printf '%s\n' "$OPS_TOKEN" "$ASKER_TOKEN" "$COURIER_TOKEN" | python3 -c '
 import base64, hashlib, sys
 words = []
 for t in sys.stdin.read().split():

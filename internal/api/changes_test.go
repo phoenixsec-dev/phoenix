@@ -22,7 +22,7 @@ import (
 )
 
 // changeEnv is a server with files on disk and four identities:
-// ops (admin on agents and policy), vector (ask on both), worker (neither) and
+// ops (admin on agents and policy), asker (ask on both), worker (neither) and
 // admin (admin on everything).
 type changeEnv struct {
 	t        *testing.T
@@ -39,7 +39,7 @@ func newChangeEnv(t *testing.T, cfg config.PermissionChangesConfig) *changeEnv {
 		t.Fatal(err)
 	}
 	for name, perms := range map[string]string{
-		"admin": "*:admin", "ops": "agents:admin;policy:admin", "vector": "agents:ask;policy:ask", "worker": "app/*:list",
+		"admin": "*:admin", "ops": "agents:admin;policy:admin", "asker": "agents:ask;policy:ask", "worker": "app/*:list",
 	} {
 		var ps []acl.Permission
 		for _, rule := range strings.Split(perms, ";") {
@@ -108,7 +108,7 @@ func TestChangeRouting(t *testing.T) {
 	if code, r, body := e.perms("ops", "worker", "add", "app/*", acl.ActionReadValue); code != 200 || r.Status != "applied" || !e.can("worker", "app/x", acl.ActionReadValue) {
 		t.Fatalf("admin: %d %s", code, body)
 	}
-	code, r, body := e.perms("vector", "worker", "add", "logs/**", acl.ActionList)
+	code, r, body := e.perms("asker", "worker", "add", "logs/**", acl.ActionList)
 	if code != 202 || r.Status != "asked" || e.can("worker", "logs/x", acl.ActionList) || !strings.Contains(r.Message, "ask, not admin") {
 		t.Fatalf("ask: %d %s", code, body)
 	}
@@ -178,7 +178,7 @@ func TestEveryChangeAsks(t *testing.T) {
 func TestUndoAndStaleApproval(t *testing.T) {
 	e := newChangeEnv(t, config.PermissionChangesConfig{})
 	_, first, _ := e.perms("ops", "worker", "add", "a/*", acl.ActionList)
-	_, asked, _ := e.perms("vector", "worker", "add", "c/*", acl.ActionList)
+	_, asked, _ := e.perms("asker", "worker", "add", "c/*", acl.ActionList)
 	_, second, _ := e.perms("ops", "worker", "add", "b/*", acl.ActionList)
 	if code, _, body := e.call("ops", "POST", "/v1/changes/"+first.Change.ID+"/undo", nil); code != 409 || !strings.Contains(body, second.Change.ID) {
 		t.Errorf("undo under a later change: %d %s", code, body)
@@ -250,12 +250,12 @@ func TestChangesShowOnlyToTheirArea(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.perms("ops", "worker", "add", "app/*", acl.ActionReadValue)
-	_, asked, _ := e.perms("vector", "worker", "add", "logs/*", acl.ActionList)
+	_, asked, _ := e.perms("asker", "worker", "add", "logs/*", acl.ActionList)
 	_, _, body := e.call("polly", "GET", "/v1/changes", nil)
 	if strings.Contains(body, "worker") {
 		t.Errorf("a policy-only identity sees permission changes: %s", body)
 	}
-	_, _, body = e.call("vector", "GET", "/v1/changes", nil)
+	_, _, body = e.call("asker", "GET", "/v1/changes", nil)
 	if !strings.Contains(body, asked.Request.ID) {
 		t.Errorf("the asker can't see its own request: %s", body)
 	}
@@ -271,7 +271,7 @@ func TestChangesShowOnlyToTheirArea(t *testing.T) {
 func TestOlderStateNeverApplies(t *testing.T) {
 	e := newChangeEnv(t, config.PermissionChangesConfig{})
 	_, first, _ := e.perms("ops", "worker", "add", "a/*", acl.ActionList)
-	_, asked, _ := e.perms("vector", "worker", "add", "c/*", acl.ActionList)
+	_, asked, _ := e.perms("asker", "worker", "add", "c/*", acl.ActionList)
 	e.perms("ops", "worker", "add", "b/*", acl.ActionList)
 	e.perms("ops", "worker", "remove", "b/*") // back to how it was
 	if code, _, body := e.call("ops", "POST", "/v1/changes/"+first.Change.ID+"/undo", nil); code != 409 {
@@ -281,7 +281,7 @@ func TestOlderStateNeverApplies(t *testing.T) {
 		t.Errorf("approval across a round trip: %v", err)
 	}
 
-	_, asked, _ = e.perms("vector", "worker", "add", "d/*", acl.ActionList)
+	_, asked, _ = e.perms("asker", "worker", "add", "d/*", acl.ActionList)
 	cur, _, _ := e.srv.acl.Permissions("worker")
 	if err := e.srv.acl.RemoveAgent("worker"); err != nil {
 		t.Fatal(err)
@@ -320,7 +320,7 @@ func TestChangeAlertsHideNames(t *testing.T) {
 	if err := e.switches.Set(settings.PermissionAlerts, true); err != nil {
 		t.Fatal(err)
 	}
-	e.perms("vector", "worker", "add", "secret-place/*", acl.ActionList)
+	e.perms("asker", "worker", "add", "secret-place/*", acl.ActionList)
 	e.perms("ops", "worker", "add", "secret-place/*", acl.ActionList)
 	for i := 0; i < 2; i++ {
 		select {
@@ -413,7 +413,7 @@ func TestSerialLessIdentityIsBound(t *testing.T) {
 	if code, _, body := e.call("admin", "POST", "/v1/reload", map[string]any{"file": "acl"}); code != 200 {
 		t.Fatalf("reload: %d %s", code, body)
 	}
-	_, asked, _ := e.perms("vector", "worker", "add", "d/*", acl.ActionList)
+	_, asked, _ := e.perms("asker", "worker", "add", "d/*", acl.ActionList)
 	if asked.Request == nil || asked.Request.TargetID == "" {
 		t.Fatalf("request not bound: %+v", asked)
 	}
@@ -424,7 +424,7 @@ func TestSerialLessIdentityIsBound(t *testing.T) {
 		t.Errorf("approved for an identity made again: %v", err)
 	}
 
-	_, asked, _ = e.perms("vector", "worker", "add", "e/*", acl.ActionList)
+	_, asked, _ = e.perms("asker", "worker", "add", "e/*", acl.ActionList)
 	e.perms("ops", "worker", "add", "f/*", acl.ActionList)
 	if rq, _ := e.srv.changes.store.Get(asked.Request.ID); rq.Status != change.Failed {
 		t.Errorf("stale request is %s", rq.Status)
@@ -444,7 +444,7 @@ func TestReloadWithLegacyIdentity(t *testing.T) {
 		data, _ = json.Marshal(raw)
 		os.WriteFile(path, data, 0600)
 	}
-	edit(func(r map[string]map[string]map[string]any) { delete(r["agents"]["vector"], "serial") })
+	edit(func(r map[string]map[string]map[string]any) { delete(r["agents"]["asker"], "serial") })
 	e.call("admin", "POST", "/v1/reload", map[string]any{"file": "acl"})
 	edit(func(r map[string]map[string]map[string]any) { r["agents"]["worker"]["permissions"] = []any{} })
 	if code, _, _ := e.call("ops", "POST", "/v1/agent-tokens/remove", map[string]any{"name": "worker"}); code != 409 {
@@ -485,7 +485,7 @@ func TestApprovedReloadIsThatFile(t *testing.T) {
 	cfg.Agents["worker"] = w
 	data, _ := json.Marshal(cfg)
 	os.WriteFile(path, data, 0600)
-	_, asked, body := e.call("vector", "POST", "/v1/reload", map[string]any{"file": "acl"})
+	_, asked, body := e.call("asker", "POST", "/v1/reload", map[string]any{"file": "acl"})
 	if asked.Request == nil {
 		t.Fatalf("not asked: %s", body)
 	}
@@ -506,14 +506,14 @@ func TestAskedReloadWithoutSerial(t *testing.T) {
 	var raw map[string]map[string]map[string]any
 	data, _ := os.ReadFile(path)
 	json.Unmarshal(data, &raw)
-	delete(raw["agents"]["vector"], "serial")
+	delete(raw["agents"]["asker"], "serial")
 	data, _ = json.Marshal(raw)
 	os.WriteFile(path, data, 0600)
 	e.call("admin", "POST", "/v1/reload", map[string]any{"file": "acl"})
 	raw["agents"]["worker"]["permissions"] = []any{}
 	data, _ = json.Marshal(raw)
 	os.WriteFile(path, data, 0600)
-	code, asked, body := e.call("vector", "POST", "/v1/reload", map[string]any{"file": "acl"})
+	code, asked, body := e.call("asker", "POST", "/v1/reload", map[string]any{"file": "acl"})
 	if code != 202 {
 		t.Fatalf("ask: %d %s", code, body)
 	}
@@ -562,5 +562,31 @@ func TestReloadRefusesTokenSetMeanwhile(t *testing.T) {
 	}
 	if _, err := e.srv.acl.Authenticate("worker-new-token"); err != nil {
 		t.Error("the token set meanwhile was undone")
+	}
+}
+
+// --force drops rules from Always answers as it always did, now as a recorded
+// change; an undo brings back the other rules, not the Always ones.
+func TestForceDropsAlwaysRulesRecorded(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	origin := acl.AlwaysOrigin{RequestID: "req_" + strings.Repeat("a", 32), By: "dashboard@x", At: time.Now()}
+	ok := func(acl.Agent) error { return nil }
+	if err := e.srv.acl.StageAlways("worker", origin, []string{"app/a"}, "", ok); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.srv.acl.FinishAlways("worker", origin.RequestID, true, "", ok); err != nil {
+		t.Fatal(err)
+	}
+	if !e.can("worker", "app/a", acl.ActionReadValue) {
+		t.Fatal("no Always rule to drop")
+	}
+	code, _, body := e.call("ops", "POST", "/v1/agents?force=true", map[string]any{"name": "worker", "token": "worker-token-2",
+		"permissions": []acl.Permission{{Path: "app/*", Actions: []acl.Action{acl.ActionList}}}})
+	if code != 200 || e.can("worker", "app/a", acl.ActionReadValue) {
+		t.Fatalf("force: %d %s", code, body)
+	}
+	hist := e.srv.changes.store.History(1)
+	if len(hist) != 1 || hist[0].How != change.HowForce || !strings.Contains(hist[0].Summary, "Always") {
+		t.Fatalf("not recorded: %+v", hist)
 	}
 }

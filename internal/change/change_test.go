@@ -20,11 +20,11 @@ func TestStoreKeepsRequestsAndChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rq, err := s.Ask(proposal("courier"), "vector", "", "192.0.2.1", "why", "")
+	rq, err := s.Ask(proposal("courier"), "asker", "", "192.0.2.1", "why", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := s.Record(Change{Proposal: proposal("courier"), By: "vector", How: HowApproved, RequestID: rq.ID})
+	c, err := s.Record(Change{Proposal: proposal("courier"), By: "asker", How: HowApproved, RequestID: rq.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,11 +54,11 @@ func TestStoreLimitsAndExpiry(t *testing.T) {
 	now := time.Now()
 	s.now = func() time.Time { return now }
 	for i := 0; i < MaxPendingPerAgent; i++ {
-		if _, err := s.Ask(proposal("x"), "vector", "", "", "", ""); err != nil {
+		if _, err := s.Ask(proposal("x"), "asker", "", "", "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.Ask(proposal("x"), "vector", "", "", "", ""); !errors.Is(err, ErrTooMany) {
+	if _, err := s.Ask(proposal("x"), "asker", "", "", "", ""); !errors.Is(err, ErrTooMany) {
 		t.Errorf("over the limit: %v", err)
 	}
 	now = now.Add(RequestTTL)
@@ -77,12 +77,12 @@ func TestStoreLimitsAndExpiry(t *testing.T) {
 func TestStoreFailedSave(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "changes.json")
 	s, _ := Open(path)
-	if _, err := s.Ask(proposal("x"), "vector", "", "", "", ""); err != nil {
+	if _, err := s.Ask(proposal("x"), "asker", "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(path)
 	s.writeFile = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
-	if _, err := s.Ask(proposal("y"), "vector", "", "", "", ""); err == nil {
+	if _, err := s.Ask(proposal("y"), "asker", "", "", "", ""); err == nil {
 		t.Error("ask without a save")
 	}
 	after, _ := os.ReadFile(path)
@@ -112,8 +112,8 @@ func TestOpenRefusesWhatPhoenixDidNotWrite(t *testing.T) {
 // none can apply later, however long ago that was.
 func TestRecordFailsStaleRequests(t *testing.T) {
 	s, _ := Open(filepath.Join(t.TempDir(), "changes.json"))
-	rq, _ := s.Ask(proposal("courier"), "vector", "", "", "", "")
-	other, _ := s.Ask(proposal("other"), "vector", "", "", "", "")
+	rq, _ := s.Ask(proposal("courier"), "asker", "", "", "", "")
+	other, _ := s.Ask(proposal("other"), "asker", "", "", "", "")
 	s.Record(Change{Proposal: proposal("courier"), By: "ops", How: HowLive})
 	if got, _ := s.Get(rq.ID); got.Status != Failed {
 		t.Errorf("stale request is %s", got.Status)
@@ -128,7 +128,7 @@ func TestRecordFailsStaleRequests(t *testing.T) {
 func TestInterruptedClaimClosesAtOpen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "changes.json")
 	s, _ := Open(path)
-	rq, _ := s.Ask(proposal("courier"), "vector", "", "", "", "")
+	rq, _ := s.Ask(proposal("courier"), "asker", "", "", "", "")
 	if _, err := s.Claim(rq.ID, "dashboard@x", "x"); err != nil {
 		t.Fatal(err)
 	}

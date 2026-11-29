@@ -555,6 +555,10 @@ func DescribeReload(old, loaded *ACLConfig) string {
 	return strings.Join(parts, "\n")
 }
 
+// SameAlways reports whether two lists of rules from Always answers are the
+// same, origins included.
+func SameAlways(x, y []Permission) bool { return alwaysIDs(x) == alwaysIDs(y) && SamePermissions(x, y) }
+
 // alwaysIDs lists which answers "always" rules came from, to notice them
 // changing even when their paths and actions do not.
 func alwaysIDs(perms []Permission) string {

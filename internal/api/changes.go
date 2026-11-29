@@ -172,23 +172,24 @@ func (s *Server) forcedChange(info *authInfo, name string, perms []acl.Permissio
 			return fmt.Errorf("%w: %s was made by someone else meanwhile; run this again", acl.ErrChangedSince, name)
 		}, false, ""
 	}
-	if len(always) > 0 {
-		return nil, nil, true, name + " has rules from Always answers, which --force would drop. Change its permissions with phoenix agent permissions " +
-			name + ", and its token with phoenix agent set-token " + name
-	}
+	// --force replaces the whole list, so rules from Always answers go, as
+	// they always did (that only takes access away). That is a change to the
+	// rules too, recorded and logged; an undo brings back the editable rules,
+	// not the Always ones.
+	changed := !acl.SamePermissions(editable, perms) || len(always) > 0
 	serial := serialID(rawSerial)
-	if serial == "" && !acl.SamePermissions(editable, perms) {
+	if serial == "" && changed {
 		return nil, nil, true, "first " + name + " needs an identity serial saved, and that could not be done now (a hand edit not loaded yet?); run phoenix reload acl or try again"
 	}
 	// What was checked here must still be so when it is replaced.
 	unchanged := func(a acl.Agent) error {
 		now, al := acl.SplitAlways(a.Permissions)
-		if len(al) > 0 || !acl.SamePermissions(now, editable) || serialID(a.Serial) != serial {
+		if !acl.SameAlways(al, always) || !acl.SamePermissions(now, editable) || serialID(a.Serial) != serial {
 			return fmt.Errorf("%w: %s changed meanwhile; run this again", acl.ErrChangedSince, name)
 		}
 		return nil
 	}
-	if acl.SamePermissions(editable, perms) {
+	if !changed {
 		return nil, func(a acl.Agent, _ *acl.ACLConfig) error { return unchanged(a) }, true, ""
 	}
 	live, why, _ := s.route(info, change.Permissions, name == info.Agent && acl.Widens(editable, perms))
@@ -211,8 +212,15 @@ func (s *Server) forcedChange(info *authInfo, name string, perms []acl.Permissio
 	if s.changes.store == nil {
 		return nil, cond, true, "" // no change record on this server: checked, not recorded
 	}
+	var what []string
+	if d := acl.DescribePermissions(editable, perms); d != "" {
+		what = append(what, d)
+	}
+	if len(always) > 0 {
+		what = append(what, "dropped its rules from Always answers ("+acl.DescribePermissions(always, nil)+")")
+	}
 	return &change.Proposal{Kind: change.Permissions, Target: name, Before: mustJSON(editable), After: mustJSON(perms),
-		Summary: name + ": " + acl.DescribePermissions(editable, perms) + " (with a new token, by --force)",
+		Summary: name + ": " + strings.Join(what, "; ") + " (with a new token, by --force)",
 		Base:    s.changes.store.Latest(change.Permissions, name), TargetID: serial}, cond, true, ""
 }
 

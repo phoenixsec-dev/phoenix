@@ -58,10 +58,12 @@ agent you don't trust with that.
 
 `phoenix agent create --force`, which replaces an existing agent's token and
 rules together, changes the rules only as a live change would: it is refused
-where the change would need a person, where it would leave nobody able to change
-permissions, and for an agent with rules from Always answers (which it would
-drop). When it does change rules, that is logged and recorded like any other
-change (`how: force`) and can be undone.
+where the change would need a person, or where it would leave nobody able to
+change permissions (an admin can no longer `--force` its own `*: admin` away when
+it is the last one). It drops the agent's rules from Always answers, as it always
+did. When it changes rules (Always rules included), that is logged and recorded
+like any other change (`how: force`); an undo brings back the other rules, not
+the Always ones.
 
 ## Commands
 
