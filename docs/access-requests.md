@@ -179,10 +179,12 @@ It is never a file `phoenix keypair generate` wrote (`<name>.seal.key`): point
 file: copy it, or give each its own identity. The kept file itself must not be a
 link; the folder may be. The file and folder must belong to
 the account (or root). Before a new key goes out, the folder it is in and every
-folder above it up to `/` are synced to disk, on the real path with links resolved, so a power cut cannot lose a key the
-server has. Where one of them cannot be opened (such as a `/home` that others may
-only pass through), set `PHOENIX_KEY_DIR` to a folder whose parent folders the
-account can read.
+folder above it up to `/` are synced to disk, on the real path with links
+resolved, so a power cut cannot lose a key the server has. Where one of them
+cannot be opened (such as a `/home` that others may only pass through), set
+`PHOENIX_KEY_DIR` to a folder whose parent folders the account can read.
+Phoenix makes durable what it creates; links (and folders) the operator made on
+the way to the key folder are the operator's to keep on disk.
 
 Before a read the CLI asks the server which key is registered. If it cannot find
 out, the command fails; it does not fall back to reading plain.
