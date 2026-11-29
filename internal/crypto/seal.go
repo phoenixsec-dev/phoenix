@@ -236,7 +236,12 @@ func ParseKeptKey(data []byte) (agent string, key *[32]byte, err error) {
 // ReadSealKeyFile reads a seal private key file that only its owner can read.
 // ok, when set, is one more check made on the very file that is read.
 func ReadSealKeyFile(path string, ok func(os.FileInfo) error) ([]byte, error) {
-	f, err := os.Open(path)
+	return ReadSealKeyFileWith(os.Open, path, ok)
+}
+
+// ReadSealKeyFileWith is ReadSealKeyFile that opens the file with open.
+func ReadSealKeyFileWith(open func(string) (*os.File, error), path string, ok func(os.FileInfo) error) ([]byte, error) {
+	f, err := open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrSealKeyFileNotFound
 	}

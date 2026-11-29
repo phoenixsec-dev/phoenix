@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/phoenixsec/phoenix/internal/crypto"
@@ -71,20 +72,20 @@ func loadKeptKey(path, agent string) (*[32]byte, error) {
 	if err := checkKeyDir(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {
 		return nil, crypto.ErrSealKeyFileNotFound
 	} else if err != nil {
-		if _, serr := os.Stat(path); errors.Is(serr, os.ErrNotExist) {
+		if _, serr := os.Lstat(path); errors.Is(serr, os.ErrNotExist) {
 			return nil, crypto.ErrSealKeyFileNotFound // a bad folder without our file harms nobody
 		}
 		return nil, err
 	}
-	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%s is a link; a kept key must be a file of its own", path)
-	}
-	data, err := crypto.ReadSealKeyFile(path, func(fi os.FileInfo) error {
+	data, err := crypto.ReadSealKeyFileWith(fsutil.OpenNoFollow, path, func(fi os.FileInfo) error {
 		if !trustedOwner(fi) {
 			return fmt.Errorf("%s belongs to another account", path)
 		}
 		return nil
 	})
+	if errors.Is(err, syscall.ELOOP) {
+		return nil, fmt.Errorf("%s is a link; a kept key must be a file of its own", path)
+	}
 	if err != nil {
 		return nil, err
 	}

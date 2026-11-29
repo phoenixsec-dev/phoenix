@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -333,7 +334,7 @@ func TestKeptKeyMustBeOurs(t *testing.T) {
 // the key back and says what to do.
 func TestKeyIsDurableBeforeItIsSent(t *testing.T) {
 	s := useKeyServer(t)
-	root, err := filepath.EvalSymlinks(t.TempDir()) // the real path is what is synced
+	root, err := realDir(t.TempDir()) // the real, absolute path is what is synced
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,6 +465,30 @@ func TestKeyBehindALinkIsDurableToo(t *testing.T) {
 	t.Setenv("PHOENIX_KEY_DIR", "more")
 	if s.ask(t) != "" {
 		t.Error("a relative path below a link sent the key")
+	}
+}
+
+// A link put at the name just before it is opened is refused when it is opened,
+// and a dangling link in a refused folder is not taken for no key at all.
+func TestKeptKeyLinkAtOpenTime(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "keys")
+	path := filepath.Join(dir, "courier"+keptKeyEnd)
+	if _, err := makeKeptKey(path, "courier"); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(dir, "moved")
+	os.Rename(path, moved)
+	if err := os.Symlink(moved, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadKeptKey(path, "courier"); err == nil || !strings.Contains(err.Error(), "is a link") {
+		t.Fatalf("got %v", err)
+	}
+	os.Remove(path)
+	os.Symlink(filepath.Join(dir, "gone"), path)
+	os.Chmod(dir, 0o770)
+	if _, err := loadKeptKey(path, "courier"); err == nil || errors.Is(err, crypto.ErrSealKeyFileNotFound) {
+		t.Fatalf("a dangling link counted as no key: %v", err)
 	}
 }
 
