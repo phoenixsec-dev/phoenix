@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -112,22 +113,46 @@ func TestReadTimeout(t *testing.T) {
 	}
 }
 
-func TestReadTokenRedacted(t *testing.T) {
-	secretToken := "ops_SUPERSECRETTOKEN123"
-	fakeOP := writeFakeOP(t, `echo "error with ops_SUPERSECRETTOKEN123 in output" >&2; exit 1`)
-	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", secretToken)
-
-	c := New("", WithOPPath(fakeOP))
-	_, err := c.Read("op://Vault/Item/Field")
-	if err == nil {
-		t.Fatal("Read() should fail")
+// Errors are logged and printed, and what op prints can hold a value or the
+// token. No error repeats any of it, whatever kind it is.
+func TestErrorsHoldNoOPOutput(t *testing.T) {
+	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "fake-token")
+	for name, script := range map[string]string{
+		"plain failure":  `echo "fake-value fake-token"; echo "fake-value fake-token" >&2; exit 7`,
+		"not found":      `echo "fake-value"; echo "fake-token not found" >&2; exit 1`,
+		"permission":     `echo "fake-value"; echo "unauthorized fake-token" >&2; exit 1`,
+		"not JSON":       `echo "~fake-value"`,
+		"JSON, wrong":    `echo '{"fake-value": ["fake-token"], "fields": "fake-value"}'`,
+		"cannot be read": `exec /nonexistent/fake-value`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New("", WithOPPath(writeFakeOP(t, script)))
+			var errs []error
+			_, err := c.GetItem("Vault", "Item")
+			errs = append(errs, err)
+			_, err = c.ListItems("Vault")
+			errs = append(errs, err)
+			_, err = c.ListVaults()
+			errs = append(errs, err)
+			if strings.Contains(script, "exit") { // else Read succeeds
+				_, err = c.Read("op://Vault/Item/Field")
+				errs = append(errs, err)
+			}
+			for i, err := range errs {
+				if err == nil {
+					t.Fatalf("call %d: no error", i)
+				}
+				for _, leak := range []string{"fake-value", "fake-token", "'~'"} {
+					if strings.Contains(err.Error(), leak) {
+						t.Errorf("call %d: the error repeats op's output", i)
+					}
+				}
+			}
+		})
 	}
-	errMsg := err.Error()
-	if contains(errMsg, secretToken) {
-		t.Fatal("error message contains the token")
-	}
-	if !contains(errMsg, "[REDACTED]") {
-		t.Fatalf("error message should contain [REDACTED], got: %s", errMsg)
+	c := New("", WithOPPath(writeFakeOP(t, `exit 7`)))
+	if _, err := c.Read("op://Vault/Item/Field"); err == nil || !strings.Contains(err.Error(), "exit 7") {
+		t.Errorf("err = %v, want the exit code", err)
 	}
 }
 
@@ -203,17 +228,4 @@ func TestCustomTokenEnv(t *testing.T) {
 	if err := c.Available(); err != nil {
 		t.Fatalf("Available() with custom token env should succeed: %v", err)
 	}
-}
-
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && searchString(s, substr)
-}
-
-func searchString(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
 }

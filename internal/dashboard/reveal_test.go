@@ -9,12 +9,16 @@ import (
 	"testing"
 
 	"github.com/phoenixsec/phoenix/internal/config"
+	"github.com/phoenixsec/phoenix/internal/settings"
 )
 
 // fakeNotifier records the pings the dashboard asked for.
 type fakeNotifier struct {
-	unset bool
-	pings []string
+	unset   bool
+	pings   []string
+	changes []settings.Change
+	fail    error  // what an alert about a change returns
+	before  func() // runs while that alert is being sent
 }
 
 func (f *fakeNotifier) NotifyConfigured() bool { return !f.unset }
@@ -24,6 +28,14 @@ func (f *fakeNotifier) NotifySecretUsed(path, verb, login, device, ip string) {
 	if login == "" {
 		f.pings = append(f.pings, "no login")
 	}
+}
+
+func (f *fakeNotifier) NotifySetting(c settings.Change) error {
+	if f.before != nil {
+		f.before()
+	}
+	f.changes = append(f.changes, c)
+	return f.fail
 }
 
 // openPage is the page of the test secret.

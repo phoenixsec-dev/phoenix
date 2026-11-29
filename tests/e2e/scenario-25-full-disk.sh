@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # The data directory on a small filesystem that is really full (tmpfs), once
 # with no bytes left and once with no files left:
-#   - the server starts; reads, the dashboard login and role sessions work
+#   - the server starts; reads, the dashboard login, role sessions and a
+#     machine's socket work
 #   - what cannot be saved answers an error and gives nobody anything; what was
 #     taken away is gone at once, says it is not saved, and is saved by itself
 #     once there is room
-#   - the wrong master key and a missing store or access list are refused
+#   - the wrong master key and a missing store, access list or machines file are refused
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 scenario_start 25 full-disk
+require_local
+TMPDIR=/tmp # socket paths have little room
 for cmd in curl python3 jq unshare mount dd sha256sum; do require_cmd "$cmd"; done
 
 # Mounting needs root: a private user namespace, or sudo without a password
@@ -49,7 +52,7 @@ refused_start() {
   assert_eq "$rc" 1 "$HOW: start with $1"
   assert_contains "$(cat "$RUN_DIR/refused.log")" "$2" "$HOW: start with $1"
 }
-data_sums() { (cd "$D" && sha256sum store.json acl.json grants.json role-sessions.json master.key); }
+data_sums() { (cd "$D" && sha256sum store.json acl.json machines.json grants.json role-sessions.json master.key); }
 
 for HOW in bytes files; do
   opts=size=1m; [[ "$HOW" == bytes ]] || opts=size=8m,nr_inodes=40
@@ -57,9 +60,11 @@ for HOW in bytes files; do
   "$PHOENIX_SERVER_BIN" --init "$D" >"$RUN_DIR/init.out" </dev/null
   ADMIN_TOKEN="$(token_from_init "$RUN_DIR/init.out")"; PASSWORD="$(password_from_init "$RUN_DIR/init.out")"
   PHOENIX_SERVER="http://127.0.0.1:$(free_port)"; export PHOENIX_SERVER
-  python3 - "$D/config.json" "$RUN_DIR/config.json" "${PHOENIX_SERVER#http://}" <<'PY'
+  https_port="$(free_port)"; HTTPS_URL="https://127.0.0.1:$https_port"; HTTPS_CA="$D/ca.crt"
+  python3 - "$D/config.json" "$RUN_DIR/config.json" "${PHOENIX_SERVER#http://}" "$https_port" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
+d['https_listener'].update(enabled=True, listen='127.0.0.1:' + sys.argv[4])
 d['server']['listen'] = sys.argv[3]
 d['session'] = {'enabled': True, 'ttl': '1h', 'roles': {r: {'namespaces': ['app/*'], 'actions': ['list', 'read_value'], 'bootstrap_trust': ['bearer']} for r in ('reader', 'ops')}}
 d['access_requests']['approvers'] = ['approver']
@@ -80,6 +85,21 @@ PY
   use_grant() { PHOENIX_TOKEN="$ASKER" PHOENIX_SEAL_KEY="$RUN_DIR/asker.$HOW.key" "$PHOENIX" exec --env GOT=phoenix://vault/two -- sh -c 'printf %s "$GOT"'; }
   live="$(mint)"; ended="$(mint ops)"
   [[ -n "$live" && -n "$ended" ]] || die "$HOW: no role sessions"
+  # A machine with its service, which keeps its own files outside the full disk.
+  start_keeper
+  enrol_machine box
+  phoenix_admin agent create app --no-token --acl 'app/*:read_value' >/dev/null
+  phoenix_admin machine allow box --socket app --as app >/dev/null
+  phoenix_admin agent create setme -t synthetic-full-setme --acl 'app/*:list' >/dev/null
+  wait_socket app
+  # socket_reads WHEN: the machine's socket hands over its identity's secret and no other.
+  socket_reads() {
+    assert_secret "$(sock_phoenix app exec --env GOT=phoenix://app/one -- sh -c 'printf %s "$GOT"')" synthetic-one "$HOW, $1: over the socket"
+    if sock_phoenix app exec --env GOT=phoenix://vault/two -- true >"$RUN_DIR/out" 2>&1; then die "$HOW, $1: the socket reads another secret"; fi
+    assert_contains "$(cat "$RUN_DIR/out")" ACL_DENIED "$HOW, $1: another secret"
+    assert_contains "$(sock_phoenix app whoami)" "identity:  app" "$HOW, $1: whoami over the socket"
+  }
+  socket_reads "before"
   stop_server
 
   # --- Start on the full disk: a role changed, no lock files, no audit log ---
@@ -98,6 +118,7 @@ PY
   want 200 "$live" GET /v1/secrets/app/one
   want 401 "$ended" GET /v1/secrets/app/one
   assert_secret "$(use_grant)" synthetic-two "$HOW: grant"
+  socket_reads "on the full disk"
   dashboard_login "$PHOENIX_SERVER" "$PASSWORD" "$RUN_DIR/jar" || die "$HOW: dashboard login"
   minted="$(mint)"; [[ -n "$minted" ]] || die "$HOW: no session could be minted"
   want 200 "$minted" GET /v1/secrets/app/one
@@ -115,6 +136,15 @@ PY
   assert_contains "$(cat "$RUN_DIR/body")" "your old token still works" "$HOW: own token"
   assert_eq "$(code "$READER" POST '/v1/agents?force=true' '{"name":"reader","token":"synthetic-full-eve","permissions":[]}')" 403 "$HOW: refused replacement"
   want 200 "$live" GET /v1/secrets/app/one
+  want 500 "$ADMIN_TOKEN" POST /v1/agents '{"name":"latebox","no_token":true,"permissions":[{"path":"**","actions":["read_value"]}]}'
+  assert_eq "$(code "$ADMIN_TOKEN" POST '/v1/agents?force=true' '{"name":"app","token":"synthetic-full-app","permissions":[{"path":"**","actions":["read_value"]}]}')" 500 "$HOW: a token for the socket's identity"
+  want 500 "$ADMIN_TOKEN" POST /v1/agent-tokens/set '{"name":"app","token":"synthetic-full-app"}'
+  want 500 "$ADMIN_TOKEN" POST /v1/agent-tokens/set '{"name":"admin","token":"synthetic-full-admin"}'
+  assert_contains "$(cat "$RUN_DIR/body")" "your old token still works" "$HOW: set own token"
+  want 500 "$ADMIN_TOKEN" POST /v1/machines '{"name":"late"}'
+  want 500 "$ADMIN_TOKEN" PUT /v1/machines/box/sockets/late '{"identity":"admin"}'
+  want 500 "$ADMIN_TOKEN" PUT /v1/machines/box/sockets/app '{"identity":"admin"}'
+  want 500 "$ADMIN_TOKEN" PUT /v1/machines/box/addresses '{"any":true}'
 
   # --- Taken away: gone at once, and the answer says it is not saved ---
   want 500 "$ADMIN_TOKEN" POST "/v1/sessions/$victim_id/revoke" '{}'
@@ -123,13 +153,15 @@ PY
   assert_contains "$(cat "$RUN_DIR/body")" REVOKE_NOT_DURABLE "$HOW: grant revoke"
   assert_eq "$(force leaver synthetic-full-new)" 500 "$HOW: new token"
   assert_contains "$(cat "$RUN_DIR/body")" "the old token no longer works and the new one is not in force" "$HOW: new token"
+  want 500 "$ADMIN_TOKEN" POST /v1/agent-tokens/set '{"name":"setme","token":"synthetic-full-set"}'
+  assert_contains "$(cat "$RUN_DIR/body")" "the old token no longer works and the new one is not in force" "$HOW: set token"
 
   # check_after WHEN: what holds on the full disk, once saved and after a restart.
   check_after() {
     local tok
     assert_secret "$(phoenix_admin get app/one)" synthetic-one "$HOW, $1: the secret"
     assert_eq "$(code "$ADMIN_TOKEN" GET /v1/secrets/app/new)" 404 "$HOW, $1: a new secret that failed"
-    for tok in late admin eve leaver new; do
+    for tok in late admin eve leaver new app setme set; do
       assert_eq "$(code "synthetic-full-$tok" GET /v1/whoami)" 401 "$HOW, $1: the $tok token"
       want 200 "$ADMIN_TOKEN" GET /v1/whoami   # or the login lockout would count these
     done
@@ -139,6 +171,10 @@ PY
     assert_eq "$(code "$victim" GET /v1/secrets/app/one) $(jq -r .code "$RUN_DIR/body")" "401 SESSION_REVOKED" "$HOW, $1: revoked session"
     assert_eq "$(code "$ended" GET /v1/secrets/app/one)" 401 "$HOW, $1: ended session"
     if use_grant >"$RUN_DIR/out" 2>&1; then die "$HOW, $1: the revoked grant still reads"; fi
+    socket_reads "$1"
+    assert_eq "$(code "$ADMIN_TOKEN" GET /v1/machines) $(jq -c '[.machines[] | [.name, .address_lock, [.sockets[] | [.name, .identity, .identity_ok]]]]' "$RUN_DIR/body")" \
+      '200 [["box",true,[["app","app",true]]]]' "$HOW, $1: the machines"
+    assert_eq "$(code "$ADMIN_TOKEN" GET /v1/agents) $(jq -c '[.identities[] | select(.name == "latebox" or (.name == "app" and .has_token)) | .name]' "$RUN_DIR/body")" '200 []' "$HOW, $1: identities without a token"
   }
   check_after "on the full disk"
   assert_eq "$(data_sums)" "$before" "$HOW: a data file changed on the full disk"
@@ -148,7 +184,7 @@ PY
   saved() {
     jq -e --arg id "$victim_id" 'any(.sessions[]; .session_id == $id and .revoked)' "$D/role-sessions.json" >/dev/null &&
       jq -e 'any(.grants[]; (.revoked_by // "") != "")' "$D/grants.json" >/dev/null &&
-      jq -e '.agents.leaver.token_hash == ""' "$D/acl.json" >/dev/null
+      jq -e '.agents.leaver.token_hash == "" and .agents.setme.token_hash == ""' "$D/acl.json" >/dev/null
   }
   # Once is enough to see the sessions retry; a mint saves them too.
   [[ "$HOW" == bytes ]] || mint >/dev/null
@@ -160,12 +196,13 @@ PY
   [[ -s "$D/audit.log" ]] || die "$HOW: the audit log did not start again"
   assert_eq "$(force leaver synthetic-full-new)" 200 "$HOW: run again"
   want 200 synthetic-full-new GET /v1/secrets/app/one
+  want 200 "$ADMIN_TOKEN" PUT /v1/machines/box/sockets/late '{"identity":"app"}'
   stop_server
   ok "full disk ($HOW): starts, reads, gives nothing, saves later"
 
   # --- Files that are gone or wrong, with and without room ---
   for full in no yes; do
-    for f in store.json acl.json; do
+    for f in store.json acl.json machines.json; do
       mv "$D/$f" "$RUN_DIR/$f"
       [[ "$full" == no ]] || fill "$HOW"
       refused_start "no $f" "$D/$f is not there"
@@ -180,7 +217,8 @@ PY
     assert_eq "$(data_sums)" "$before" "$HOW: a refused start changed a file"
     make_room; cp "$RUN_DIR/master.key" "$D/master.key"
   done
-  start_server; assert_secret "$(phoenix_admin get app/one)" synthetic-one "$HOW: everything back"; stop_server
+  start_server; assert_secret "$(phoenix_admin get app/one)" synthetic-one "$HOW: everything back"; socket_reads "everything back"; stop_server
+  stop_keeper; find "${RUN_DIR:?}/local" -depth -delete
   umount "$D"
   ok "full disk ($HOW): a wrong key and missing files are refused"
 done

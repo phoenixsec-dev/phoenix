@@ -43,7 +43,7 @@ func TestSetAndGet(t *testing.T) {
 	}
 
 	if secret.Value != "sk-12345" {
-		t.Fatalf("expected 'sk-12345', got %q", secret.Value)
+		t.Fatal("wrong value")
 	}
 	if secret.Metadata.CreatedBy != "courier" {
 		t.Fatalf("expected creator 'courier', got %q", secret.Metadata.CreatedBy)
@@ -70,7 +70,7 @@ func TestUpdate(t *testing.T) {
 
 	secret, _ := s.Get("test/key")
 	if secret.Value != "v2" {
-		t.Fatalf("expected 'v2', got %q", secret.Value)
+		t.Fatal("wrong value")
 	}
 	if secret.Metadata.Description != "version 1" {
 		t.Fatalf("expected preserved description 'version 1', got %q", secret.Metadata.Description)
@@ -165,7 +165,7 @@ func TestPersistence(t *testing.T) {
 		t.Fatalf("Get after reopen: %v", err)
 	}
 	if secret.Value != "secret-value" {
-		t.Fatalf("expected 'secret-value', got %q", secret.Value)
+		t.Fatal("wrong value")
 	}
 }
 
@@ -244,7 +244,7 @@ func TestRotateMasterKeySecretsReadable(t *testing.T) {
 			t.Fatalf("Get(%q) after rotation: %v", tt.path, err)
 		}
 		if sec.Value != tt.value {
-			t.Fatalf("Get(%q) = %q, want %q", tt.path, sec.Value, tt.value)
+			t.Fatalf("Get(%q): wrong value", tt.path)
 		}
 	}
 
@@ -298,7 +298,7 @@ func TestRotateMasterKeyPersistence(t *testing.T) {
 		t.Fatalf("Get after reopen: %v", err)
 	}
 	if sec.Value != "original-value" {
-		t.Fatalf("expected 'original-value', got %q", sec.Value)
+		t.Fatal("wrong value")
 	}
 }
 
@@ -335,7 +335,7 @@ func TestRotateMasterKeyRollback(t *testing.T) {
 		t.Fatalf("Get after rollback: %v", err)
 	}
 	if sec.Value != "rollback-value" {
-		t.Fatalf("expected 'rollback-value', got %q", sec.Value)
+		t.Fatal("wrong value")
 	}
 }
 
@@ -357,15 +357,15 @@ func TestRotateMasterKeyNewSecretsWork(t *testing.T) {
 	// All should be readable
 	sec1, _ := s.Get("ns1/key")
 	if sec1.Value != "before" {
-		t.Fatalf("pre-rotation secret = %q, want 'before'", sec1.Value)
+		t.Fatal("wrong value")
 	}
 	sec2, _ := s.Get("ns1/key2")
 	if sec2.Value != "after" {
-		t.Fatalf("post-rotation secret = %q, want 'after'", sec2.Value)
+		t.Fatal("wrong value")
 	}
 	sec3, _ := s.Get("ns2/new")
 	if sec3.Value != "new-ns" {
-		t.Fatalf("new namespace secret = %q, want 'new-ns'", sec3.Value)
+		t.Fatal("wrong value")
 	}
 }
 
@@ -414,14 +414,14 @@ func TestRotateMasterKeyCallbackFailureRollsBack(t *testing.T) {
 		t.Fatalf("Get ns1/key1 after rollback: %v", err)
 	}
 	if sec1.Value != "value1" {
-		t.Fatalf("ns1/key1 = %q, want 'value1'", sec1.Value)
+		t.Fatal("wrong value")
 	}
 	sec2, err := s.Get("ns2/key2")
 	if err != nil {
 		t.Fatalf("Get ns2/key2 after rollback: %v", err)
 	}
 	if sec2.Value != "value2" {
-		t.Fatalf("ns2/key2 = %q, want 'value2'", sec2.Value)
+		t.Fatal("wrong value")
 	}
 
 	// Store file should be restored from pre-rotate backup (old DEKs).
@@ -435,7 +435,7 @@ func TestRotateMasterKeyCallbackFailureRollsBack(t *testing.T) {
 		t.Fatalf("new store Get after rollback: %v", err)
 	}
 	if sec.Value != "value1" {
-		t.Fatalf("persisted value = %q, want 'value1'", sec.Value)
+		t.Fatal("wrong value")
 	}
 }
 
@@ -488,7 +488,7 @@ func assertOpensWithKey(t *testing.T, path string, key []byte) {
 			t.Fatalf("%s: Get %s: %v", path, p, err)
 		}
 		if sec.Value != want {
-			t.Fatalf("%s: %s = %q, want %q", path, p, sec.Value, want)
+			t.Fatalf("%s: %s: wrong value", path, p)
 		}
 	}
 }
@@ -810,7 +810,7 @@ func TestRotateMasterKeySaveFailureRollsBack(t *testing.T) {
 		t.Fatalf("Get after save failure: %v", err)
 	}
 	if sec.Value != "value1" {
-		t.Fatalf("value = %q, want 'value1'", sec.Value)
+		t.Fatal("wrong value")
 	}
 }
 
@@ -862,7 +862,7 @@ func TestRotateMasterKeyCallbackSuccessCommits(t *testing.T) {
 		t.Fatalf("Get after rotation: %v", err)
 	}
 	if sec.Value != "value1" {
-		t.Fatalf("value = %q, want 'value1'", sec.Value)
+		t.Fatal("wrong value")
 	}
 
 	// Verify persistence: reopen store with the new key
@@ -875,7 +875,7 @@ func TestRotateMasterKeyCallbackSuccessCommits(t *testing.T) {
 		t.Fatalf("Get after reopen: %v", err)
 	}
 	if sec2.Value != "value1" {
-		t.Fatalf("persisted value = %q, want 'value1'", sec2.Value)
+		t.Fatal("wrong value")
 	}
 }
 

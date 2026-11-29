@@ -211,7 +211,8 @@ phoenix import --from 1password --vault Engineering --prefix myapp/
 Options:
 - `--item <name>` import a single 1Password item
 - `--dry-run` preview mappings without writing
-- `--skip-existing` skip paths that already exist in Phoenix
+- `--skip-existing` skip paths that already exist in Phoenix, whether or not you
+  may read them (needs a server from v0.26.0 on; an older one is refused)
 
 ### Export as `.env`
 
@@ -221,7 +222,9 @@ phoenix export myapp/ --format env > .env
 
 With a seal key set, sealed answers are opened before they are written. If a
 secret can't be read or opened, `export` stops with an error and a non-zero exit:
-do not keep that file as a backup.
+do not keep that file as a backup. A name that `.env` cannot hold (`=`, a leading
+`#`, spaces or line breaks) is refused too; use `--format json` for those. Two names
+that become one (`db-key` and `db_key`) are refused in both formats.
 
 ## Session management
 
@@ -283,11 +286,69 @@ phoenix agent list
 
 # Delete an agent (admin only)
 phoenix agent delete deployer
+
+# An identity that no token logs in as, for a machine's socket (admin only)
+phoenix agent create app --no-token --acl "services/app/*:read_value"
+
+# Take an agent's token away. Nothing else about it changes.
+phoenix agent remove-token app
+
+# Give it a token (back). Asks for it, or reads it from stdin.
+phoenix agent set-token app
+phoenix agent set-token app --token-stdin < token-file
 ```
+
+`agent remove-token` ends the agent's sessions and approvals, any SSH login
+under them, and any request still running with the token. It does **not** take
+the agent's access away: the access list stays, with what a human answered with
+**Always**, and a socket mapped to the agent can still use all of it. The
+command lists the Always paths. `agent list` shows `(no token)`.
+
+If `set-token` answers that it could not be saved (full disk), the same goes as for
+`create --force`: the old token has ended and the new one is not in force, except
+that your own old token goes on working.
+
+## Machines
+
+A machine that runs Phoenix's [local service](local-service.md) has a key of its own, and each of
+its sockets is one identity. Every command here needs `admin` on `machines`
+**and** on `agents`: it is the same power as issuing tokens.
+
+```bash
+phoenix machine add nas              # prints a code for phoenix-local enroll; once, for 10 minutes
+phoenix machine confirm nas e7c1-90ab-4f2a-91c3-07be   # what the machine's own screen shows
+phoenix machine allow nas --socket app --as app        # the socket "app" on nas is the identity "app"
+phoenix machine list
+phoenix machine disallow nas --socket app              # off at the next request
+phoenix machine add nas --again      # a new key; the old one works until the confirm
+phoenix machine addresses nas 192.0.2.7                # where its key may be used from (any = anywhere)
+phoenix machine remove nas           # refused from the next request on
+```
+
+A key works only from the address the machine enrolled from, unless you set
+others. That is the address the connection comes from: behind NAT, or a proxy
+that opens TLS, it is shared with everything else there (and such a proxy sees
+the key). `confirm` stops when a replacement came from a new address; add
+`--new-address` if that is right.
 
 ACL paths are glob patterns: `ns/*` matches one level, `ns/**` matches
 recursively. `agent create` takes the `agent set` options too. What they mean:
 [Who, authority and kind](authentication.md#who-authority-and-kind). See [ACL path patterns](authentication.md#acl-path-patterns).
+
+## Without a token: the local service's socket
+
+With no token and no role set, `phoenix` uses the socket of the machine's
+[local service](local-service.md) if there is one.
+
+| Variable | Meaning |
+|---|---|
+| `PHOENIX_AUTH` | `socket` or `token` says which. A token or a role wins unless it is `socket` |
+| `PHOENIX_SOCKET` | The socket (default `/run/phoenix/phoenix.sock`) |
+| `PHOENIX_SOCKET_WAIT` | Seconds in which to wait for it and begin another try (default 10; 0 is one try). One try takes at most 60 seconds |
+
+`exec`, `resolve`, `verify`, `openclaw-exec-provider` and `whoami` work over it.
+Every other command that asks the server exits 2 and says so, before anything is
+sent. Exit 69 means the service did not answer.
 
 ## Sealed key pairs
 
@@ -303,7 +364,9 @@ The key pair is made on this machine. Only the public key is sent to the
 server (`POST /v1/keypair`); the private key is written with mode 0600 and
 never leaves the client. `--force` replaces a key already registered.
 
-Set `PHOENIX_SEAL_KEY` to the private key path to enable sealed mode.
+Set `PHOENIX_SEAL_KEY` to the private key path to enable sealed mode. An agent
+that uses `phoenix request` needs neither: its first request makes and brings
+the key ([The agent's key](access-requests.md#the-agents-key)).
 See [Sealed Responses](sealed-responses.md).
 
 ## Server status
@@ -313,7 +376,9 @@ phoenix status
 ```
 
 Shows server health, secret count, agent count, policy summary, and recent
-audit activity.
+audit activity. Admin only. `Settings:` lists every feature, on or off, where that
+comes from (config file, default, or the dashboard's Settings page) and what else
+is missing.
 
 ## Reference verification
 

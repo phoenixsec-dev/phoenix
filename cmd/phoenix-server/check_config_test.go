@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -82,5 +83,49 @@ func TestRunCheckConfigSecondPass(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error lacks %q:\n%v", want, err)
 		}
+	}
+}
+
+// An access list that goes away during the check, here while the audit log is
+// read, is not an OK.
+func TestCheckConfigACLGoneMeanwhile(t *testing.T) {
+	dir := t.TempDir()
+	if err := quietInit(t, dir); err != nil {
+		t.Fatal(err)
+	}
+	aclPath := filepath.Join(dir, "acl.json")
+	if err := os.Remove(filepath.Join(dir, "machines.json")); err != nil { // so that the log is read
+		t.Fatal(err)
+	}
+	duringAuditScan(t, dir, func() error { return os.Remove(aclPath) })
+	if err := runCheckConfig(filepath.Join(dir, "config.json")); err == nil || !strings.Contains(err.Error(), aclPath) {
+		t.Errorf("got %v, want an error naming acl.json", err)
+	}
+}
+
+// The same for a machines file, here while the access list is read.
+func TestCheckConfigMachinesGoneMeanwhile(t *testing.T) {
+	dir := t.TempDir()
+	if err := quietInit(t, dir); err != nil {
+		t.Fatal(err)
+	}
+	aclPath, machinesPath := filepath.Join(dir, "acl.json"), filepath.Join(dir, "machines.json")
+	if err := os.Remove(aclPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(aclPath, 0600); err != nil {
+		t.Skip(err)
+	}
+	go func() {
+		f, err := os.OpenFile(aclPath, os.O_WRONLY, 0) // waits for the reader
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		os.Remove(machinesPath)
+		f.WriteString(`{"agents":{}}`)
+	}()
+	if err := runCheckConfig(filepath.Join(dir, "config.json")); err == nil || !strings.Contains(err.Error(), "machines.json") {
+		t.Errorf("got %v, want an error naming machines.json", err)
 	}
 }

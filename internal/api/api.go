@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -26,9 +27,11 @@ import (
 	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/fsutil"
 	"github.com/phoenixsec/phoenix/internal/grant"
+	"github.com/phoenixsec/phoenix/internal/machine"
 	"github.com/phoenixsec/phoenix/internal/policy"
 	"github.com/phoenixsec/phoenix/internal/ref"
 	"github.com/phoenixsec/phoenix/internal/session"
+	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/store"
 )
 
@@ -94,11 +97,19 @@ func newRateLimiter() *rateLimiter {
 }
 
 func (rl *rateLimiter) check(ip string) error {
+	if rl.wait(ip) > 0 {
+		return fmt.Errorf("too many authentication failures, retry later")
+	}
+	return nil
+}
+
+// wait returns how long ip must still wait, or 0.
+func (rl *rateLimiter) wait(ip string) time.Duration {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	e, ok := rl.entries[ip]
 	if !ok || e.failures < rateLimitMaxFailures {
-		return nil
+		return 0
 	}
 	exp := e.failures - rateLimitMaxFailures
 	if exp > 6 { // cap at 2^6 = 64s, prevents overflow
@@ -108,10 +119,7 @@ func (rl *rateLimiter) check(ip string) error {
 	if delay > rateLimitMaxDelay {
 		delay = rateLimitMaxDelay
 	}
-	if time.Since(e.blockedAt) < delay {
-		return fmt.Errorf("too many authentication failures, retry later")
-	}
-	return nil
+	return max(0, delay-time.Since(e.blockedAt))
 }
 
 func (rl *rateLimiter) recordFailure(ip string) {
@@ -159,7 +167,17 @@ type Server struct {
 	authRL        *rateLimiter
 	sessions      *session.Store               // nil when sessions are not configured
 	sessionRoles  map[string]config.RoleConfig // nil when sessions are not configured
-	mux           *http.ServeMux
+	mux           *recordingMux
+
+	// The per-machine service (machine_gate.go). machines is nil when no
+	// machine store was opened; then every machine key is unknown.
+	machines  *machine.Store
+	machineRL *rateLimiter
+	// Test seams. The first two are nil in production; grantMatch is
+	// grants.Match.
+	afterMachineAuth func()
+	beforeResolveRef func(index int)
+	grantMatch       func(c grant.Caller, path, action string) grant.MatchResult
 
 	// Request-use grants (access.go). grants is nil when no grant store was
 	// opened; accessCfg holds the current access_requests settings (nil =
@@ -172,6 +190,9 @@ type Server struct {
 	// notifyTimeout limits one access-request notification (notify.go).
 	notifyTimeout time.Duration
 	reveals       revealPings // notify_reveal.go
+
+	switches    *settings.Store      // settings.go; nil = nothing switched off
+	featureList func() settings.List // nil = not in /v1/status
 }
 
 // NewServer creates a new API server with all dependencies.
@@ -185,7 +206,8 @@ func NewServer(b store.SecretBackend, a *acl.ACL, al *audit.Logger, auditPath st
 		bearerEnabled: true,
 		startTime:     time.Now(),
 		authRL:        newRateLimiter(),
-		mux:           http.NewServeMux(),
+		mux:           newRecordingMux(),
+		machineRL:     newRateLimiter(),
 		now:           time.Now,
 		notifyTimeout: defaultNotifyTimeout,
 	}
@@ -199,6 +221,7 @@ func NewServer(b store.SecretBackend, a *acl.ACL, al *audit.Logger, auditPath st
 		defer ticker.Stop()
 		for range ticker.C {
 			srv.authRL.cleanup()
+			srv.machineRL.cleanup()
 		}
 	}()
 	return srv
@@ -255,7 +278,7 @@ func (s *Server) SetSessionStore(ss *session.Store) error {
 // that sessions and running requests are bound to. The credential ID is in it
 // so a token taken away and given out again is a different credential.
 func sessionCredentialFP(a *acl.Agent) string {
-	return grant.BearerFingerprint(a.TokenHash + ":" + a.CredentialID)
+	return a.TokenIssue()
 }
 
 // sessionCredentialCurrent reports whether credentialFP is the fingerprint of
@@ -326,13 +349,20 @@ func (s *Server) SetDashboard(h http.Handler) {
 
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mux.ServeHTTP(w, withRequestCaller(r))
+	r = withRequestCaller(r)
+	w = s.lastCheck(w, r)
+	if hasMachineScheme(r) {
+		s.serveMachine(w, r)
+		return
+	}
+	s.mux.ServeHTTP(w, r)
 }
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/health", s.handleHealth)
 	s.mux.HandleFunc("GET /v1/secrets/", s.handleGetSecret)
 	s.mux.HandleFunc("PUT /v1/secrets/", s.handleSetSecret)
+	s.mux.HandleFunc("POST /v1/secrets/", s.handleCreateSecret)
 	s.mux.HandleFunc("DELETE /v1/secrets/", s.handleDeleteSecret)
 	s.mux.HandleFunc("GET /v1/audit", s.handleAuditQuery)
 	s.mux.HandleFunc("POST /v1/agents", s.handleCreateAgent)
@@ -352,6 +382,8 @@ func (s *Server) routes() {
 	s.accessRoutes()
 	s.metadataRoutes()
 	s.identityRoutes()
+	s.agentTokenRoutes()
+	s.machineRoutes()
 	s.sshRoutes()
 	s.removedRouteRoutes()
 }
@@ -366,6 +398,14 @@ type authInfo struct {
 
 	Labels acl.Labels   // the identity's labels when it authenticated
 	Caller audit.Caller // the same, as its audit lines show them
+
+	// Set when a machine's local service passed the request on. Agent is then
+	// the identity with exactly this Serial, whatever the name means later.
+	UsedMachine bool
+	Serial      string
+	Machine     machine.Machine
+	Socket      string
+	Facts       callerFacts
 
 	// Session identity (set when authenticated via session token)
 	UsedSession       bool
@@ -386,6 +426,9 @@ func (s *Server) authenticate(r *http.Request) (*authInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	if info.UsedMachine {
+		return nil, machineAuthError{}
+	}
 	if info.UsedSession {
 		return nil, errSessionNotAdmin
 	}
@@ -403,6 +446,12 @@ var errSessionNotAdmin = &sessionAuthError{
 //
 // Auth priority: session token (phxs_) > bearer token.
 func (s *Server) authenticateInfo(r *http.Request) (*authInfo, error) {
+	if info := machineInfo(r); info != nil {
+		return info, nil
+	}
+	if strings.HasPrefix(r.Header.Get("Authorization"), machineScheme) {
+		return nil, errMachineScheme // the gate handles those; a guard against bugs
+	}
 	ip := clientIP(r)
 	local := session.IsLoopback(ip)
 
@@ -413,6 +462,9 @@ func (s *Server) authenticateInfo(r *http.Request) (*authInfo, error) {
 	// for all operations after bootstrap. If present, session auth is
 	// authoritative for identity.
 	if s.sessions != nil && tok != "" && strings.HasPrefix(tok, session.TokenPrefix) {
+		if s.switches.Off(settings.Sessions) {
+			return nil, &sessionAuthError{code: CodeSessionsOff, err: errSessionsOff}
+		}
 		sess, err := s.sessions.Validate(tok)
 		if err != nil {
 			code := sessionErrorCode(err)
@@ -441,6 +493,9 @@ func (s *Server) authenticateInfo(r *http.Request) (*authInfo, error) {
 			labels = a.Labels
 		}
 		identifyCaller(r, info, labels)
+		if rc, ok := r.Context().Value(callerKey{}).(*requestCaller); ok {
+			rc.session, rc.sessionID = true, sess.ID
+		}
 		return info, nil
 	}
 
@@ -511,6 +566,9 @@ func callerAuditMetadata(r *http.Request) map[string]string {
 			metadata[h.key] = value
 		}
 	}
+	if rc, ok := r.Context().Value(callerKey{}).(*requestCaller); ok {
+		maps.Copy(metadata, rc.machine) // Phoenix's own, not hints
+	}
 	if len(metadata) == 0 {
 		return nil
 	}
@@ -580,6 +638,12 @@ func jsonDenied(w http.ResponseWriter, errMsg, code, detail, remediation string,
 // jsonDeniedStep is jsonDenied with an explicit next_step, for denials whose
 // next step depends on the path (see Server.denialNextStep).
 func jsonDeniedStep(w http.ResponseWriter, errMsg, code, detail, remediation, step string, httpCode int) {
+	jsonDeniedRef(w, errMsg, code, detail, remediation, step, "", httpCode)
+}
+
+// jsonDeniedRef is jsonDeniedStep with a reference number that leads to the
+// refusal's audit line.
+func jsonDeniedRef(w http.ResponseWriter, errMsg, code, detail, remediation, step, ref string, httpCode int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(httpCode)
 	resp := map[string]string{
@@ -590,6 +654,9 @@ func jsonDeniedStep(w http.ResponseWriter, errMsg, code, detail, remediation, st
 	}
 	if remediation != "" {
 		resp["remediation"] = remediation
+	}
+	if ref != "" {
+		resp["ref"] = ref
 	}
 	json.NewEncoder(w).Encode(resp)
 }
@@ -619,12 +686,22 @@ func sessionErrorCode(err error) string {
 // If the error is a session auth error, it returns a structured denial with the
 // machine-readable code. Otherwise, it returns a generic 401.
 func handleAuthError(w http.ResponseWriter, err error) {
+	if errors.As(err, new(machineAuthError)) {
+		writeMachineCode(w, CodeOperationNotAvailable, err.Error(), http.StatusForbidden)
+		return
+	}
 	var sae *sessionAuthError
 	if errors.As(err, &sae) {
-		jsonDenied(w, "access_denied", sae.code,
-			sae.err.Error(),
-			"mint a new session",
-			http.StatusUnauthorized)
+		remedy := "mint a new session"
+		if sae.code == CodeSessionsOff || sae.code == CodeLocalServiceOff {
+			remedy = "ask the server's owner; it was switched off on the dashboard's Settings page"
+			// The same headers whatever was going on: they would tell something.
+			for h := range w.Header() {
+				w.Header().Del(h)
+			}
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		jsonDenied(w, "access_denied", sae.code, sae.err.Error(), remedy, http.StatusUnauthorized)
 		return
 	}
 	jsonError(w, "unauthorized", http.StatusUnauthorized)
@@ -716,7 +793,7 @@ func (s *Server) checkSessionScope(w http.ResponseWriter, r *http.Request, info 
 		jsonDeniedStep(w, "access_denied", CodeScopeExceeded,
 			fmt.Sprintf("path %q is outside session scope for role %q", path, info.SessionRole),
 			"request a session with a role that includes this namespace",
-			s.denialNextStep(CodeScopeExceeded, path, "read_value"), http.StatusForbidden)
+			s.denialNextStep(info, CodeScopeExceeded, path, "read_value"), http.StatusForbidden)
 		return false
 	}
 	return true
@@ -753,6 +830,15 @@ func (s *Server) baseAccessReason(info *authInfo, path, sessionAction string, ac
 			return "session_action"
 		}
 	}
+	if info.UsedMachine {
+		switch err := s.acl.AuthorizeSerial(info.Agent, info.Serial, path, aclAction); {
+		case errors.Is(err, acl.ErrIdentityChanged):
+			return reasonIdentityChanged
+		case err != nil:
+			return "acl"
+		}
+		return ""
+	}
 	if err := s.acl.Authorize(info.Agent, path, aclAction); err != nil {
 		return "acl"
 	}
@@ -769,12 +855,25 @@ const reasonTokenReplaced = "token_replaced"
 // logged in, else "": the SESSION_ code of its session, or reasonTokenReplaced
 // when its bearer token is no longer the agent's (agent deleted, or token
 // replaced). Check it after a permission lookup, never before.
+//
+// It is also where a request already under way meets the Settings page:
+// switched off since it logged in, a session or a machine's local service gets
+// SESSIONS_OFF or LOCAL_SERVICE_OFF.
 func (s *Server) loginEnded(info *authInfo) string {
 	if info.UsedSession {
+		if s.switches.Off(settings.Sessions) {
+			return CodeSessionsOff
+		}
 		if err := s.sessions.Check(info.SessionID); err != nil {
 			return sessionErrorCode(err)
 		}
 		return ""
+	}
+	if info.UsedMachine {
+		if s.switches.Off(settings.LocalService) {
+			return CodeLocalServiceOff
+		}
+		return "" // no token; every permission check asks for its serial
 	}
 	if !s.sessionCredentialCurrent(info.Agent, info.SessionFP) {
 		return reasonTokenReplaced
@@ -791,11 +890,18 @@ func (s *Server) writeLoginEnded(w http.ResponseWriter, r *http.Request, info *a
 	if reason == "" {
 		return false
 	}
+	if reason == CodeLocalServiceOff {
+		s.refuseLocalServiceOff(w, r) // the gate's refusal has its own audit line
+		return true
+	}
 	s.auditDenied(r, info, "request", r.Method+" "+r.URL.Path, clientIP(r), reason)
+	if reason == CodeSessionsOff {
+		markRefused(r)
+	}
 	if reason == reasonTokenReplaced {
 		handleAuthError(w, acl.ErrUnauthorized)
 	} else {
-		handleAuthError(w, &sessionAuthError{code: reason, err: errors.New("the session is no longer valid")})
+		handleAuthError(w, &sessionAuthError{code: reason, err: errors.New(endedText(reason))})
 	}
 	return true
 }
@@ -888,7 +994,7 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 	// Go routes HEAD here too, and would run the whole read (spending a
 	// one-time use) only to throw the value away.
 	if r.Method == http.MethodHead && path != "" && !strings.HasSuffix(path, "/") {
-		w.Header().Set("Allow", "GET, PUT, DELETE")
+		w.Header().Set("Allow", "GET, PUT, POST, DELETE")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -975,6 +1081,18 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 	}
 
 	secret, err := s.backend.Get(path)
+	// Reading can take a while; the token may have been taken away meanwhile.
+	// A value that costs a use is left to Spend, which asks under its lock.
+	costsUse := err == nil && dec.Grant != nil && dec.Grant.MaxUses > 0
+	if !costsUse && s.writeLoginEnded(w, r, info) {
+		return
+	}
+	// Access only through a grant, and access requests switched off during the
+	// read: the same answer whether the secret is there or not.
+	if dec.Grant != nil && !s.grantsOn() {
+		s.writeDataDenial(w, r, info, "read_value", path, ip, reasonRequestsOff)
+		return
+	}
 	if err == store.ErrInvalidPath {
 		jsonError(w, "invalid secret path", http.StatusBadRequest)
 		return
@@ -1003,6 +1121,9 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, "internal error", http.StatusInternalServerError)
 			return
 		}
+	}
+	if !costsUse && s.writeLoginEnded(w, r, info) {
+		return // once more: sealing took its time too
 	}
 	if reason := s.useGrants(info, ip, "read_value", []string{path}, []*grant.Grant{dec.Grant}, false)[0]; reason != "" {
 		s.writeDataDenial(w, r, info, "read_value", path, ip, reason)
@@ -1044,7 +1165,20 @@ func (req setSecretRequest) metadataChange() store.MetadataChange {
 	return ch
 }
 
+// handleSetSecret: PUT /v1/secrets/<path> creates or replaces a secret.
 func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request) {
+	s.writeSecret(w, r, store.WriteAny)
+}
+
+// handleCreateSecret: POST /v1/secrets/<path> only creates: 409 if the secret
+// is there. A separate method, not a flag on PUT, so a server too old to know
+// it refuses instead of overwriting.
+func (s *Server) handleCreateSecret(w http.ResponseWriter, r *http.Request) {
+	s.writeSecret(w, r, store.WriteNew)
+}
+
+// writeSecret stores the secret in the request body, as far as mode allows.
+func (s *Server) writeSecret(w http.ResponseWriter, r *http.Request, mode store.WriteMode) {
 	info, err := s.authenticateInfo(r)
 	if err != nil {
 		handleAuthError(w, err)
@@ -1098,7 +1232,12 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.backend.Write(path, req.Value, info.Agent, ch, store.WriteAny); err != nil {
+	if err := s.backend.Write(path, req.Value, info.Agent, ch, mode); err != nil {
+		if errors.Is(err, store.ErrSecretExists) {
+			s.auditDenied(r, info, "write", path, ip, "exists")
+			jsonError(w, "secret already exists", http.StatusConflict)
+			return
+		}
 		if err == store.ErrInvalidPath {
 			jsonError(w, "invalid secret path", http.StatusBadRequest)
 			return
@@ -1232,6 +1371,7 @@ const maxAuditQueryLimit = 10000
 type createAgentRequest struct {
 	Name        string           `json:"name"`
 	Token       string           `json:"token"`
+	NoToken     bool             `json:"no_token"` // an identity no token logs in as
 	Permissions []acl.Permission `json:"permissions"`
 	acl.LabelChange
 }
@@ -1256,8 +1396,19 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Name == "" || req.Token == "" {
+	force := r.URL.Query().Get("force") == "true"
+	if req.NoToken && (req.Token != "" || force) {
+		jsonError(w, "no_token makes a new identity without a token: leave out token and force (to take a token away use POST /v1/agent-tokens/remove)", http.StatusBadRequest)
+		return
+	}
+	if req.Name == "" || (req.Token == "" && !req.NoToken) {
 		jsonError(w, "name and token are required", http.StatusBadRequest)
+		return
+	}
+	// Checked as a session wherever sessions are on, so it could never log in;
+	// where they are off it would outlive the session it was made for.
+	if strings.HasPrefix(req.Token, session.TokenPrefix) {
+		jsonError(w, "an agent's token cannot start with "+session.TokenPrefix+": that is a session token, which expires and is never an agent's own. Give the agent a new token, for example from: openssl rand -hex 32", http.StatusBadRequest)
 		return
 	}
 
@@ -1274,8 +1425,6 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	if s.writeLoginEnded(w, r, info) {
 		return
 	}
-
-	force := r.URL.Query().Get("force") == "true"
 
 	if force {
 		// Try update first; if agent doesn't exist, fall through to add
@@ -1310,7 +1459,11 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		// Agent doesn't exist — fall through to AddAgent below
 	}
 
-	if err := s.acl.AddAgentLabeled(req.Name, req.Token, req.Permissions, labels); err != nil {
+	add := func() error { return s.acl.AddAgentLabeled(req.Name, req.Token, req.Permissions, labels) }
+	if req.NoToken {
+		add = func() error { return s.acl.AddTokenlessAgent(req.Name, req.Permissions, labels) }
+	}
+	if err := add(); err != nil {
 		if errors.Is(err, acl.ErrAgentExists) {
 			jsonError(w, "agent already exists (use ?force=true to overwrite)", http.StatusConflict)
 			return
@@ -1336,7 +1489,14 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ids := s.acl.Identities()
+	type listed struct {
+		acl.Identity
+		HasToken bool `json:"has_token"`
+	}
+	ids := []listed{}
+	for _, id := range s.acl.Identities() {
+		ids = append(ids, listed{id, s.acl.HasToken(id.Name)})
+	}
 	names := make([]string, len(ids))
 	for i, id := range ids {
 		names[i] = id.Name
@@ -1606,6 +1766,11 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 
 	// Validate seal key header early (before processing refs)
 	sealKey, sealErr := s.validateSealHeader(r, info)
+	if sealErr == acl.ErrIdentityChanged {
+		s.auditDenied(r, info, "resolve", "", ip, reasonIdentityChanged)
+		writeIdentityChanged(w)
+		return
+	}
 	if sealErr != nil {
 		jsonError(w, sealErr.Error(), http.StatusBadRequest)
 		return
@@ -1654,12 +1819,20 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Reading can take a while; the token may have been taken away meanwhile.
+	// Asked after every read, before its outcome counts for anything. A session
+	// is checked per reference: what it was already allowed stays.
+	tokenEnded := func() bool { return !info.UsedSession && s.writeLoginEnded(w, r, info) }
+
 	var deliveries []delivery
 	seen := map[string]bool{}
 	for _, refStr := range req.Refs {
 		// The answer has one entry per ref, so a repeat adds nothing.
 		if seen[refStr] {
 			continue
+		}
+		if s.beforeResolveRef != nil {
+			s.beforeResolveRef(len(seen))
 		}
 		seen[refStr] = true
 		path, err := ref.Parse(refStr)
@@ -1685,7 +1858,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		if dec.Reason != "" {
 			s.auditDenied(r, info, "resolve", path, ip, dec.Reason)
 			code, msg := resolveDenial(dec.Reason)
-			denyStep(refStr, code, msg, s.denialNextStep(code, path, "read_value"))
+			denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value"))
 			continue
 		}
 		if dec.Grant != nil && dec.Grant.SealedOnly && sealKey == nil {
@@ -1703,7 +1876,17 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 
 		if dryRun {
 			// Dry-run: verify path exists without returning the secret value.
-			if _, err := s.backend.Get(path); err != nil {
+			_, err := s.backend.Get(path)
+			if tokenEnded() {
+				return
+			}
+			if dec.Grant != nil && !s.grantsOn() { // switched off during the read
+				s.auditDenied(r, info, "dry-resolve", path, ip, reasonRequestsOff)
+				code, msg := resolveDenial(reasonRequestsOff)
+				denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value"))
+				continue
+			}
+			if err != nil {
 				if err == store.ErrSecretNotFound {
 					s.auditDenied(r, info, "dry-resolve", path, ip, "not_found")
 					deny(refStr, CodeNotFound, "secret not found")
@@ -1723,6 +1906,15 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		}
 
 		secret, err := s.backend.Get(path)
+		if tokenEnded() {
+			return
+		}
+		if dec.Grant != nil && !s.grantsOn() { // as in the dry run above
+			s.auditDenied(r, info, "resolve", path, ip, reasonRequestsOff)
+			code, msg := resolveDenial(reasonRequestsOff)
+			denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value"))
+			continue
+		}
 		if err != nil {
 			if err == store.ErrSecretNotFound {
 				s.auditDenied(r, info, "resolve", path, ip, "not_found")
@@ -1749,15 +1941,29 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		deliveries = append(deliveries, d)
 	}
 
+	if tokenEnded() { // the last refs may have been refused without a read
+		return
+	}
 	// Everything that may be delivered is ready. Spend grant uses last, so a
 	// use goes only with a value that is really handed over.
 	if !(req.AllOrNothing && len(errors) > 0) {
 		reasons := s.useGrants(info, ip, "read_value", deliveryPaths(deliveries), deliveryGrants(deliveries), req.AllOrNothing)
+		// Spend may have refused because the token was just taken away. If
+		// nothing was spent (in all_or_nothing one refusal means that), the
+		// values that cost no use stay here too.
+		refused, spent := false, false
+		for i, d := range deliveries {
+			refused = refused || reasons[i] != ""
+			spent = spent || reasons[i] == "" && d.grant != nil && d.grant.MaxUses > 0
+		}
+		if refused && (req.AllOrNothing || !spent) && tokenEnded() {
+			return
+		}
 		for i, d := range deliveries {
 			if reasons[i] != "" {
 				s.auditDenied(r, info, "resolve", d.path, ip, reasons[i])
 				code, msg := resolveDenial(reasons[i])
-				denyStep(d.ref, code, msg, s.denialNextStep(code, d.path, "read_value"))
+				denyStep(d.ref, code, msg, s.denialNextStep(info, code, d.path, "read_value"))
 			}
 		}
 		for _, d := range deliveries {
@@ -1840,6 +2046,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		status["audit"] = s.grantAuditStatus()
 	}
 
+	if s.featureList != nil {
+		status["settings"] = s.featureList()
+	}
+
 	// Recent audit
 	entries, err := audit.Query(s.auditPath, audit.QueryOptions{Limit: 5})
 	if err == nil && len(entries) > 0 {
@@ -1910,6 +2120,9 @@ func (s *Server) validateSealHeader(r *http.Request, info *authInfo) (*[32]byte,
 	}
 
 	pubKey, err := crypto.DecodeSealKey(header)
+	if err == nil {
+		err = crypto.CheckSealPublicKey(pubKey)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("malformed seal key header: %w", err)
 	}
@@ -1920,8 +2133,12 @@ func (s *Server) validateSealHeader(r *http.Request, info *authInfo) (*[32]byte,
 		return pubKey, nil
 	}
 
-	registered, err := s.acl.GetAgentSealKey(info.Agent)
-	if err != nil {
+	var registered string
+	if info.UsedMachine {
+		if registered, err = s.acl.SealKeyBySerial(info.Agent, info.Serial); err != nil {
+			return nil, err
+		}
+	} else if registered, err = s.acl.GetAgentSealKey(info.Agent); err != nil {
 		return nil, fmt.Errorf("agent lookup failed: %w", err)
 	}
 	if registered == "" {
@@ -1977,6 +2194,9 @@ func (s *Server) handleGenerateKeyPair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pubKey, err := crypto.DecodeSealKey(req.SealPublicKey)
+	if err == nil {
+		err = crypto.CheckSealPublicKey(pubKey)
+	}
 	if err != nil {
 		jsonError(w, "invalid seal_public_key: "+err.Error(), http.StatusBadRequest)
 		return
@@ -2068,9 +2288,18 @@ type sessionMintRequest struct {
 	SealPublicKey string `json:"seal_public_key,omitempty"` // base64-encoded 32-byte X25519 key
 }
 
+// errSessionsOff is why a session token is refused while agent sessions are
+// switched off on the Settings page. It is not a revoke: switched on again, the
+// same token works.
+var errSessionsOff = errors.New("agent sessions are switched off on this server; ask its owner")
+
 func (s *Server) handleSessionMint(w http.ResponseWriter, r *http.Request) {
 	if s.sessions == nil || s.sessionRoles == nil {
 		jsonError(w, "session identity not enabled", http.StatusNotImplemented)
+		return
+	}
+	if s.switches.Off(settings.Sessions) {
+		jsonError(w, errSessionsOff.Error(), http.StatusNotImplemented)
 		return
 	}
 
@@ -2078,6 +2307,10 @@ func (s *Server) handleSessionMint(w http.ResponseWriter, r *http.Request) {
 	info, err := s.authenticateInfo(r)
 	if err != nil {
 		handleAuthError(w, err)
+		return
+	}
+	if info.UsedMachine {
+		handleAuthError(w, machineAuthError{})
 		return
 	}
 
@@ -2143,6 +2376,9 @@ func (s *Server) handleSessionMint(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.SealPublicKey != "" {
 		decoded, err := crypto.DecodeSealKey(req.SealPublicKey)
+		if err == nil {
+			err = crypto.CheckSealPublicKey(decoded)
+		}
 		if err != nil {
 			jsonError(w, "invalid seal_public_key: "+err.Error(), http.StatusBadRequest)
 			return
@@ -2157,7 +2393,19 @@ func (s *Server) handleSessionMint(w http.ResponseWriter, r *http.Request) {
 	actions := role.Actions // nil -> store defaults to ["list", "read_value"]
 
 	// Mint session, bound to the bearer token this caller logged in with.
-	tokenStr, sess, err := s.sessions.Create(req.Role, info.Agent, info.SessionFP, sealPubKey, namespaces, actions, bootstrapMethod, ip, ttl)
+	var tokenStr string
+	var sess *session.Session
+	err = nil
+	func() {
+		defer s.switches.Hold()() // not past a switch-off that came while the body did
+		if !s.switches.Off(settings.Sessions) {
+			tokenStr, sess, err = s.sessions.Create(req.Role, info.Agent, info.SessionFP, sealPubKey, namespaces, actions, bootstrapMethod, ip, ttl)
+		}
+	}()
+	if sess == nil && err == nil {
+		jsonError(w, errSessionsOff.Error(), http.StatusNotImplemented)
+		return
+	}
 	if errors.Is(err, session.ErrCredentialChanged) {
 		// The agent was deleted or its token replaced while this request ran.
 		s.auditDenied(r, info, "session.mint", req.Role, ip, "credential_changed")
@@ -2189,10 +2437,18 @@ func (s *Server) handleSessionRenew(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "session identity not enabled", http.StatusNotImplemented)
 		return
 	}
+	if s.switches.Off(settings.Sessions) {
+		jsonError(w, errSessionsOff.Error(), http.StatusNotImplemented)
+		return
+	}
 
 	info, err := s.authenticateInfo(r)
 	if err != nil {
 		handleAuthError(w, err)
+		return
+	}
+	if info.UsedMachine {
+		handleAuthError(w, machineAuthError{})
 		return
 	}
 
@@ -2229,7 +2485,19 @@ func (s *Server) handleSessionRenew(w http.ResponseWriter, r *http.Request) {
 
 	ttl := s.sessionTTL(role.MaxTTL)
 
-	tokenStr, renewedSess, err := s.sessions.Renew(info.SessionID, ttl)
+	var tokenStr string
+	var renewedSess *session.Session
+	err = errSessionsOff
+	func() {
+		defer s.switches.Hold()()
+		if !s.switches.Off(settings.Sessions) {
+			tokenStr, renewedSess, err = s.sessions.Renew(info.SessionID, ttl)
+		}
+	}()
+	if err == errSessionsOff {
+		jsonError(w, errSessionsOff.Error(), http.StatusNotImplemented)
+		return
+	}
 	if err != nil {
 		switch err {
 		case session.ErrCredentialChanged, session.ErrSessionNotFound, session.ErrSessionRevoked, session.ErrTokenExpired:

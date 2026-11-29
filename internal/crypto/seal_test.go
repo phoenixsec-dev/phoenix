@@ -2,6 +2,7 @@ package crypto
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -61,7 +62,7 @@ func TestSealRoundTrip(t *testing.T) {
 	}
 
 	if payload.Value != value {
-		t.Errorf("value = %q, want %q", payload.Value, value)
+		t.Error("wrong value")
 	}
 	if payload.Path != path {
 		t.Errorf("path = %q, want %q", payload.Path, path)
@@ -91,7 +92,7 @@ func TestSealRoundTripNoRef(t *testing.T) {
 	}
 
 	if payload.Value != "secret" {
-		t.Errorf("value = %q, want %q", payload.Value, "secret")
+		t.Error("wrong value")
 	}
 }
 
@@ -342,5 +343,33 @@ func TestSealNonceWrongSize(t *testing.T) {
 	_, err := OpenSealedEnvelope(env, &kp.PrivateKey)
 	if err == nil {
 		t.Error("expected error for wrong-size nonce")
+	}
+}
+
+// A key exchange with a low-order point gives a result anybody knows. None of
+// them, in any spelling, is sealed to.
+func TestWeakSealKeysAreRefused(t *testing.T) {
+	for _, h := range []string{
+		"0000000000000000000000000000000000000000000000000000000000000000",
+		"0100000000000000000000000000000000000000000000000000000000000000",
+		"e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+		"5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+		"ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+		"edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+		"eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+		"0000000000000000000000000000000000000000000000000000000000000080",
+	} {
+		raw, _ := hex.DecodeString(h)
+		pub := (*[32]byte)(raw)
+		if CheckSealPublicKey(pub) == nil {
+			t.Errorf("%s passes", h)
+		}
+		if _, err := SealValue("a/b", "", "fake", pub); err == nil {
+			t.Errorf("sealed to %s", h)
+		}
+	}
+	kp, _ := GenerateSealKeyPair()
+	if err := CheckSealPublicKey(&kp.PublicKey); err != nil {
+		t.Error(err)
 	}
 }

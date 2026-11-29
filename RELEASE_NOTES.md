@@ -1,5 +1,193 @@
 # Release Notes
 
+## v0.26.0 (2026-11-29)
+
+In short: a Settings page that switches each feature within what the config
+file allows, an agent's first request that brings its own seal key, and a
+per-machine service (`phoenix-local`, Linux) that hands secrets to containers
+and services without a token or a `.env` file. Also fixes, one of which stops a
+mistyped `--config` from starting an empty server.
+
+**Before upgrading:** run the new `phoenix-server --check-config` on your config.
+**A Docker container that ran without a config file now stops:** add the file
+(`{}` keeps the defaults), or run `--init /data` for a new install. Two servers
+whose ACL files share a folder each need their own `dashboard.settings_path`.
+As with v0.25.0, stop the old server before you start the new one on its files.
+Update the server first, then the CLI wherever agents run. **Going back to
+v0.25.0:** every Settings switch is back to what the config allows, machine keys
+are refused, and agents whose seal key came with a request can't make sealed
+requests until an admin gives them a key.
+
+### New: a Settings page
+
+The dashboard has a Settings page (`/dashboard/settings`): every feature in plain
+words, on or off, what it does, what else is missing, and a switch or the exact
+config line that changes it. `phoenix status` shows admins the same list. Nothing
+to configure, and nothing changes until somebody switches something.
+
+- **The config file allows; the page switches within it.** Every feature has a
+  switch, except a few the page can't safely switch (the audit log, the dashboard
+  itself, HTTPS, tokens, rule lists); their rows say why and give the config
+  line. A switch only moves its feature to the safe side, and back.
+- Changes take effect at once, for requests under way too. Each needs a recent
+  password and an audit line, and sends an alert to `notify_url` unless settings
+  alerts are switched off. Turning any alert off sends its last alert first.
+- **New file:** `dashboard-settings.json` next to the ACL file, made when something
+  is first switched (and `dashboard-settings.json.lock` at start). Older servers
+  ignore it, so a downgrade turns everything the config allows back on. If it can't
+  be read, every switch is on its safe side until set again (alerts stay on).
+- **Two servers with their ACL files in one folder:** give each its own
+  `dashboard.settings_path`, or the second one refuses to start.
+
+Details: [Dashboard](docs/dashboard.md#settings-dashboardsettings).
+
+
+### An agent's first request brings its key
+
+On a fresh install an agent could not ask for anything until an admin had made
+it a seal key. Now it needs only its token.
+
+- `phoenix request` and MCP `phoenix_request_use` make the agent's seal key on
+  its machine, keep the private half in `~/.config/phoenix/keys/` (mode 0600) and
+  send the public half. `PHOENIX_KEY_DIR` moves the folder for hosts whose home
+  folder is read-only. With `PHOENIX_SEAL_KEY` set, that key is used as before.
+- The card says **Brings a new key** on its own line. Once, 15 minutes or Always
+  approves and registers it in one tap, and `phoenix exec` uses it by itself.
+- The key belongs to the token that asked. A No, an expiry or a new token leaves
+  none behind. A request never replaces a key (`SEAL_KEY_EXISTS`): that stays
+  `phoenix keypair generate <agent> --force`. A second key while one waits is
+  refused (`SEAL_KEY_CONFLICT`), and Phoenix tries to note that on the waiting card.
+- `phoenix approve` shows the key and confirms it; an older CLI gets
+  `SEAL_KEY_NOT_SHOWN` for such a request. `phoenix whoami` prints the
+  fingerprint of the registered key.
+- Seal keys that protect nothing (low-order points) are refused.
+
+**Upgrading:** nothing to change; it is on wherever access requests are. Agents
+with a key keep it. Update the CLI where agents run. **Going back:** an older
+server opens the files and works, but knows no key that came with a request: it
+refuses those agents' sealed requests until it is updated again or an admin makes
+them a key. Details in
+[docs/access-requests.md](docs/access-requests.md#the-grants-file-and-older-servers).
+### Machines and identities without a token
+
+A small per-machine service that hands secrets to containers and services
+without a token or a `.env` file.
+
+- **`phoenix-local`,** the service (Linux with systemd). It holds one key for the
+  machine, makes a socket per workload in a folder of its own, and passes two
+  read-only requests on, saying which socket they came in on. Installed by
+  `scripts/install-local.sh`; `phoenix-local enroll`, `status` and `doctor` are
+  for root; the service runs under its own login with no special permissions.
+- **Machines.** `phoenix machine add`, `confirm`, `list`, `allow`, `disallow`,
+  `addresses`, `remove`. A machine enrols with a one-time code and counts only
+  once an admin confirmed what its own screen shows. Its key works over HTTPS
+  only, from the address it enrolled from (shared behind NAT or a proxy), and only to resolve references and ask who it is:
+  no session, no write, no list, no grant. Needs `admin` on `machines` and on
+  `agents`.
+- **Audit lines of such reads** have the machine as `host`, the socket in the
+  metadata and `attested: true`; `phoenix audit` shows them. Refused machine keys are `machine.auth` lines.
+- **`phoenix` without a token.** With no token and no role set it uses the socket
+  at `/run/phoenix/phoenix.sock` if there is one. `PHOENIX_AUTH` (`socket` or
+  `token`) says which, `PHOENIX_SOCKET` where, `PHOENIX_SOCKET_WAIT` how long to
+  wait. `exec`, `resolve`, `verify`, `whoami` and `openclaw-exec-provider` work over
+  it; other commands that ask the server exit 2 before anything is sent. With a token nothing changes,
+  except that `PHOENIX_CA_CERT` is read, and a note about removed client
+  certificates printed, by the first request and not before.
+- **Guide:** `docs/local-service.md`. Linux release archives hold `phoenix-local`
+  and `scripts/install-local.sh`.
+- **An identity can exist without a token:** `phoenix agent create --no-token`.
+  `phoenix agent remove-token` takes one away (its sessions, approvals and SSH
+  logins end, requests still running with it are refused; its access list and
+  anything answered with Always stay), `phoenix agent set-token` gives one.
+  `GET /v1/agents` gains `has_token`, `phoenix agent list` shows `(no token)`.
+- **A token taken away or replaced while its request is reading a secret** gets
+  nothing: the login is checked again after the read.
+- **What v0.25.0 does on a full disk goes for all of this too.** A machine's
+  socket goes on serving; `machine` and `agent set-token` changes that cannot be
+  saved give nobody anything. A lost `machines.json` is refused at the start like
+  a lost store: where the audit log says there were machines, the server says so
+  and stops, and `--check-config` fails. **The dashboard lists an identity without
+  a token as a reader** if a confirmed machine has a socket for it.
+
+**Upgrading:** nothing to change and nothing to switch on, unless
+`--check-config` finds an audit archive that cannot be read: then make
+`machines.json` with `{"machines":{}}` in it. `--init` makes that file; an older
+install gets it next to the ACL file when the first machine is added
+(`machines.path` moves it). **Going back:** an older server ignores it and refuses machine keys;
+it never logs anyone in as an identity without a token.
+
+### Fixed: `import --skip-existing` could overwrite
+
+The 1Password import read each secret to see if it was there. A caller who may
+write but not read got a denial, taken for "not there", and the secret was
+replaced. It now uses a create-only write, `POST /v1/secrets/{path}`, which
+answers 409 if the secret exists. That needs the new server; against an older
+one `--skip-existing` stops and says so. The `.env` import has neither
+`--skip-existing` nor `--dry-run` and silently ignored both; it now refuses them.
+
+### Fixed: a session token was accepted as an agent's token
+
+`agent create` took a token starting with `phxs_`. With session roles set up, such
+an agent could never log in (`SESSION_INVALID`). Without them it could, so a
+session token kept by somebody worked again and no longer expired. The server
+now refuses it. An agent that has one already is left alone: replace its token
+with `agent create --force`.
+
+### Fixed: `phoenix verify` sent no seal key
+
+It reported a secret that is only served sealed as denied, though `phoenix exec`
+gets it, and under `PHOENIX_ROLE` it failed altogether. Both modes now send the
+seal key. A full verify also opens the answer without printing it, and a
+reference the server gave no value for, or another one's, now fails.
+
+### Fixed: a mistyped `--config` started a fresh-looking server
+
+A config file that did not exist meant the defaults. Now a file named with
+`--config` or `PHOENIX_CONFIG` must exist, or the server (and `--reissue-cert`
+and `--protect-key`) stops and says so. So does an empty `--config`, as an unset
+variable gives. With neither, a missing
+`/data/config.json` still means the defaults. The Docker image names
+`/data/config.json`, so **a container that ran without a config file now stops:**
+run `--init /data` for a new install, or add the file to an old one (`{}` keeps
+the defaults).
+
+### Fixed: asking again from another address returned the first request
+
+A waiting request was matched by agent, paths and action. The same question from
+another address got the first one back, so its yes was bound to the first
+address (`bind_source_ip`) and did not work where it was needed. Each address
+now has its own request, and the human sees both.
+
+### Fixed: an interrupted `--reissue-cert` stopped HTTPS
+
+The certificate and its key are two files, written one after the other, so that
+who may read them stays as it is. A crash or a full disk in between left a pair
+that did not match, and the server did not start with it. The new pair is now
+first added at the end of the key file, and cut off again once both files are
+written. After an interruption the server uses it and logs a warning; running
+`--reissue-cert` again repairs the files. Two runs at once (where
+file locking works) and files that cannot be opened for writing are refused before
+the pair is changed.
+
+### Fixed: a revoked session looked merely invalid after `rotate-master`
+
+Rotating the master key changes the key that signs sessions, so after the next
+restart every old token got `SESSION_INVALID`, which clients answer by minting a
+new session. A revoked one now keeps getting `SESSION_REVOKED` ("ask a human").
+The same goes for every restart with the 1Password backend.
+
+### Smaller things
+
+- **Errors from the 1Password CLI no longer repeat what `op` printed,** which can
+  hold a value and went into the server's log. They still say not found, no
+  permission, timed out, or the exit code; run `op` yourself for the rest.
+- **`phoenix export` refuses names a `.env` file cannot hold** (`=`, a leading
+  `#`, spaces or line breaks), before it reads any value. They were read back as
+  another name, or as a comment. `-f json` takes them. Two names that become one
+  (`db-key` and `db_key`) are refused in both formats.
+- **The examples no longer need Go.** Without it they use the installed
+  `phoenix` and `phoenix-server`.
+
 ## v0.25.0 (2026-11-24)
 
 In short: find and use secrets from a phone, answer agents' requests on one live

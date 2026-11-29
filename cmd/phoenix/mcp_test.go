@@ -250,10 +250,10 @@ func TestMCPToolResolve(t *testing.T) {
 	json.Unmarshal(b, &result)
 
 	if result.IsError {
-		t.Errorf("unexpected error: %s", result.Content[0].Text)
+		t.Error("unexpected error")
 	}
 	if !strings.Contains(result.Content[0].Text, "resolved-value-for-phoenix://myapp/api-key") {
-		t.Errorf("unexpected result text: %s", result.Content[0].Text)
+		t.Error("unexpected result text")
 	}
 }
 
@@ -283,10 +283,10 @@ func TestMCPToolResolvePartialError(t *testing.T) {
 	}
 	text := result.Content[0].Text
 	if !strings.Contains(text, "val1") {
-		t.Errorf("expected successful value in output, got: %s", text)
+		t.Error("expected successful value in output")
 	}
 	if !strings.Contains(text, "access denied") {
-		t.Errorf("expected error message in output, got: %s", text)
+		t.Error("expected error message in output")
 	}
 }
 
@@ -316,10 +316,10 @@ func TestMCPToolGet(t *testing.T) {
 	json.Unmarshal(b, &result)
 
 	if result.IsError {
-		t.Errorf("unexpected error: %s", result.Content[0].Text)
+		t.Error("unexpected error")
 	}
 	if result.Content[0].Text != "s3cret" {
-		t.Errorf("expected 's3cret', got %q", result.Content[0].Text)
+		t.Error("wrong value")
 	}
 }
 
@@ -669,10 +669,10 @@ func TestMCPE2ERealStdinStdout(t *testing.T) {
 	var toolResult mcpCallToolResult
 	json.Unmarshal(b, &toolResult)
 	if toolResult.IsError {
-		t.Errorf("tool call should succeed, got error: %s", toolResult.Content[0].Text)
+		t.Error("tool call should succeed, got an error")
 	}
 	if !strings.Contains(toolResult.Content[0].Text, "e2e/secret1") {
-		t.Errorf("expected 'e2e/secret1' in output, got: %s", toolResult.Content[0].Text)
+		t.Error("expected 'e2e/secret1' in output")
 	}
 }
 

@@ -2,9 +2,11 @@ package dashboard
 
 import (
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -12,7 +14,9 @@ import (
 	"time"
 
 	"github.com/phoenixsec/phoenix/internal/acl"
+	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/grant"
+	"github.com/phoenixsec/phoenix/internal/machine"
 	"github.com/phoenixsec/phoenix/internal/policy"
 )
 
@@ -355,18 +359,54 @@ func TestGrantOfReplacedTokenIsNotOpen(t *testing.T) {
 	}
 }
 
-// An agent whose token is gone can read nothing, whatever its rules say.
+// An agent whose token is gone can read nothing, whatever its rules say, unless
+// a confirmed machine has a socket for exactly that identity.
 func TestAgentWithoutTokenIsNoReader(t *testing.T) {
 	e := newAccessEnv(t)
 	rules := []acl.Permission{{Path: "infra/*", Actions: []acl.Action{acl.ActionReadValue}}}
 	e.acl = acl.NewFromConfig(&acl.ACLConfig{Agents: map[string]acl.Agent{
-		"courier": {Name: "courier", Permissions: rules}, "other": {Name: "other", TokenHash: "x", Permissions: rules}}})
+		"courier": {Name: "courier", Serial: "serial-1", Permissions: rules}, "other": {Name: "other", TokenHash: "x", Permissions: rules}}})
 	e.h.deps.ACL = e.acl
 	if got := e.h.secretReaders("infra/a"); len(got) != 1 || got[0].Agent != "other" {
 		t.Errorf("readers = %+v, want only other", got)
 	}
 	if e.h.canRead("courier", "infra/a") {
 		t.Error("an agent without a token is said to read")
+	}
+
+	ms, err := machine.Open(machine.Options{Path: filepath.Join(t.TempDir(), "machines.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.h.deps.Machines = ms
+	added, err := ms.Add("box", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.Allow("box", added.ID, "app", "courier", "serial-1"); err != nil {
+		t.Fatal(err)
+	}
+	if e.h.canRead("courier", "infra/a") {
+		t.Error("read through a machine nobody confirmed")
+	}
+	hash := crypto.HashToken("fake-key")
+	if _, err := ms.Enroll(added.Code, hash, "box", "192.0.2.7"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ms.Confirm("box", added.EnrolmentID, machine.Fingerprint(hash), false, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.h.secretReaders("infra/a"); len(got) != 2 || got[0].Agent != "courier" {
+		t.Errorf("readers = %+v, want the socket's identity too", got)
+	}
+	if e.h.canRead("courier", "other/a") {
+		t.Error("a socket reads outside its identity's rules")
+	}
+	if _, err := ms.Allow("box", added.ID, "app", "courier", "serial-0"); err != nil {
+		t.Fatal(err)
+	}
+	if e.h.canRead("courier", "infra/a") {
+		t.Error("a socket of an earlier identity with the same name counts")
 	}
 }
 
@@ -502,5 +542,63 @@ func TestOverviewPendingAccessBadge(t *testing.T) {
 	page := e.get(t, "/dashboard/")
 	if !strings.Contains(page, "Access Requests") || !strings.Contains(page, `data-requests-badge>1</span>`) {
 		t.Fatal("overview missing access request count / nav badge")
+	}
+}
+
+// A request that brings a key: the card says so on its own line, the yes
+// registers the key the card showed, and a second key shows up at once.
+func TestCardWithANewKey(t *testing.T) {
+	e := newAccessEnv(t)
+	if err := e.acl.AddAgent("fresh", "fresh-token", nil); err != nil {
+		t.Fatal(err)
+	}
+	kp, _ := crypto.GenerateSealKeyPair()
+	key := crypto.EncodeSealKey(&kp.PublicKey)
+	in := grant.CreateInput{Agent: "fresh", Paths: []string{"infra/a"}, Action: grant.ActionReadValue, Reason: "first use", TTL: 30 * time.Minute,
+		SourceIP: "10.0.0.5", AuthMethod: grant.AuthBearer, CredentialFP: grant.BearerFingerprint(crypto.HashToken("fresh-token")), SealKey: key}
+	rq, _, err := e.gs.Create(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The template escapes the base64 key's + and =.
+	card := html.UnescapeString(e.get(t, "/dashboard/requests"))
+	more := strings.Index(card, "<details")
+	for _, want := range []string{"Brings a new key.", `<span class="mono path-full">` + key + `</span>`, `name="key" value="` + key + `"`} {
+		if i := strings.Index(card, want); i < 0 || i > more {
+			t.Errorf("%q not on the card above More", want)
+		}
+	}
+	if strings.Contains(card, "no registered seal key") {
+		t.Error("calls the missing key a problem")
+	}
+	_, feed := e.feed(t, "")
+	kp2, _ := crypto.GenerateSealKeyPair()
+	in.SealKey = crypto.EncodeSealKey(&kp2.PublicKey)
+	in.SourceIP = "10.0.0.66"
+	if _, _, err := e.gs.Create(in); grant.CodeOf(err) != grant.CodeSealKeyConflict {
+		t.Fatal(err)
+	}
+	if code, f := e.feed(t, feed.Rev); code != http.StatusOK || !strings.Contains(string(f.Waiting[0].HTML), "a different key, from 10.0.0.66") {
+		t.Fatalf("second key not shown: %d", code)
+	}
+	// An answer that does not name the key registers nothing.
+	if w := e.answer(t, rq.ID, "once", nil); !strings.Contains(w.Header().Get("Location"), "SEAL_KEY_NOT_SHOWN") {
+		t.Fatalf("got %s", w.Header().Get("Location"))
+	}
+	// Nor does one from before the second key was refused.
+	if w := e.answer(t, rq.ID, "once", url.Values{"path": {"infra/a"}, "key": {key}}); !strings.Contains(w.Header().Get("Location"), "SEAL_KEY_NOT_SHOWN") {
+		t.Fatalf("got %s", w.Header().Get("Location"))
+	}
+	if page := e.get(t, "/dashboard/requests"); !strings.Contains(page, `name="other_key" value="1"`) {
+		t.Fatal("the card does not say it showed the second key")
+	}
+	if w := e.answer(t, rq.ID, "once", url.Values{"path": {"infra/a"}, "key": {key}, "other_key": {"1"}}); strings.Contains(w.Header().Get("Location"), "error") {
+		t.Fatalf("got %s", w.Header().Get("Location"))
+	}
+	if k, _ := e.acl.GetAgentSealKey("fresh"); k != key {
+		t.Fatalf("registered %q", k)
+	}
+	if page := e.get(t, "/dashboard/requests"); !strings.Contains(page, "brought a new key") {
+		t.Error("history does not say a key came with it")
 	}
 }

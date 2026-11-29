@@ -37,7 +37,7 @@ describe("PhoenixClient", () => {
       req.on("end", () => {
         const parsed = JSON.parse(body);
         assert.deepEqual(parsed.refs, ["phoenix://app/key"]);
-        assert.equal(req.headers.authorization, "Bearer test-tok");
+        assert.ok(req.headers.authorization === "Bearer test-tok", "wrong value");
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({ values: { "phoenix://app/key": "secret123" } })
@@ -48,7 +48,7 @@ describe("PhoenixClient", () => {
     try {
       const c = new PhoenixClient({ server: url, token: "test-tok" });
       const val = await c.resolve("phoenix://app/key");
-      assert.equal(val, "secret123");
+      assert.ok(val === "secret123", "wrong value");
     } finally {
       close();
     }
@@ -73,8 +73,8 @@ describe("PhoenixClient", () => {
         "phoenix://a/k1",
         "phoenix://a/k2",
       ]);
-      assert.equal(result.values["phoenix://a/k1"], "v1");
-      assert.equal(result.values["phoenix://a/k2"], "v2");
+      assert.ok(result.values["phoenix://a/k1"] === "v1", "wrong value");
+      assert.ok(result.values["phoenix://a/k2"] === "v2", "wrong value");
     } finally {
       close();
     }
@@ -210,7 +210,7 @@ describe("PhoenixClient sealed mode", () => {
       const c = new PhoenixClient({ server: url, token: "test" });
       await c.setSealKey(keyPath);
       const val = await c.resolve("phoenix://ns/key");
-      assert.equal(val, "sealed-secret");
+      assert.ok(val === "sealed-secret", "wrong value");
     } finally {
       close();
       fs.unlinkSync(keyPath);
@@ -246,8 +246,8 @@ describe("PhoenixClient sealed mode", () => {
         "phoenix://ns/k1",
         "phoenix://ns/k2",
       ]);
-      assert.equal(result.values["phoenix://ns/k1"], "val-ns/k1");
-      assert.equal(result.values["phoenix://ns/k2"], "val-ns/k2");
+      assert.ok(result.values["phoenix://ns/k1"] === "val-ns/k1", "wrong value");
+      assert.ok(result.values["phoenix://ns/k2"] === "val-ns/k2", "wrong value");
     } finally {
       close();
       fs.unlinkSync(keyPath);
@@ -268,7 +268,7 @@ describe("PhoenixClient sealed mode", () => {
     try {
       const c = new PhoenixClient({ server: url, token: "test" });
       const val = await c.resolve("phoenix://ns/s");
-      assert.equal(val, "plain");
+      assert.ok(val === "plain", "wrong value");
     } finally {
       close();
     }

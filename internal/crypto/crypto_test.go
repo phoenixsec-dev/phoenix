@@ -41,7 +41,7 @@ func TestEncryptDecrypt(t *testing.T) {
 	}
 
 	if string(decrypted) != string(plaintext) {
-		t.Fatalf("expected %q, got %q", plaintext, decrypted)
+		t.Fatal("wrong plaintext")
 	}
 }
 
@@ -187,7 +187,7 @@ func TestMarshalUnmarshalBlob(t *testing.T) {
 		t.Fatalf("Decrypt after unmarshal: %v", err)
 	}
 	if string(plaintext) != "test-data" {
-		t.Fatalf("expected 'test-data', got %q", plaintext)
+		t.Fatal("wrong plaintext")
 	}
 }
 

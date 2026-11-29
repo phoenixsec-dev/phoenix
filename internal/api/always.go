@@ -9,14 +9,15 @@ import (
 	"github.com/phoenixsec/phoenix/internal/grant"
 )
 
-// "Always" answers put read access on the agent's own access list. The grant
-// store decides when (internal/grant/always.go); this is its way to the list.
+// Answers can add to the agent's own record on the access list: read access
+// ("always") and the seal key a request brings. The grant store decides when
+// (internal/grant/always.go); this is its way to the list.
 
 // alwaysRules adapts the ACL to grant.AlwaysRules.
 type alwaysRules struct{ acl *acl.ACL }
 
 // NewAlwaysRules gives the grant store (grant.Options.Always) the access list
-// "always" answers change.
+// that answers change.
 func NewAlwaysRules(a *acl.ACL) grant.AlwaysRules { return alwaysRules{a} }
 
 // tokenAsked reports whether the agent's token is still the one, and the same
@@ -36,8 +37,12 @@ func checkTokenAsked(rq grant.Request) func(acl.Agent) error {
 	}
 }
 
-// agentGone turns the ACL's "no such agent" into the store's.
-func agentGone(err error) error {
+// storeError turns the ACL's "no such agent" and "has another key" into the
+// store's.
+func storeError(err error) error {
+	if errors.Is(err, acl.ErrSealKeyExists) {
+		return &grant.Error{Code: grant.CodeSealKeyExists, Msg: sealKeyExistsDetail}
+	}
 	if errors.Is(err, acl.ErrAgentNotFound) {
 		return &grant.Error{Code: grant.CodeUnknownAgent, Msg: "requesting agent no longer exists"}
 	}
@@ -46,11 +51,11 @@ func agentGone(err error) error {
 
 func (r alwaysRules) Stage(rq grant.Request, by string, at time.Time, paths []string) error {
 	origin := acl.AlwaysOrigin{RequestID: rq.ID, By: by, At: at}
-	return agentGone(r.acl.StageAlways(rq.Agent, origin, paths, checkTokenAsked(rq)))
+	return storeError(r.acl.StageAlways(rq.Agent, origin, paths, rq.SealKey, checkTokenAsked(rq)))
 }
 
 func (r alwaysRules) Finish(rq grant.Request) error {
-	return agentGone(r.acl.FinishAlways(rq.Agent, rq.ID, checkTokenAsked(rq)))
+	return storeError(r.acl.FinishAlways(rq.Agent, rq.ID, rq.Always, rq.SealKey, checkTokenAsked(rq)))
 }
 
 func (r alwaysRules) Drop(requestID string) error { return r.acl.DropStaged(requestID) }

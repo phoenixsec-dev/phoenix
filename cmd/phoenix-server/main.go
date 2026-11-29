@@ -30,9 +30,11 @@ import (
 	"github.com/phoenixsec/phoenix/internal/dashboard"
 	"github.com/phoenixsec/phoenix/internal/fsutil"
 	"github.com/phoenixsec/phoenix/internal/grant"
+	"github.com/phoenixsec/phoenix/internal/machine"
 	"github.com/phoenixsec/phoenix/internal/op"
 	"github.com/phoenixsec/phoenix/internal/policy"
 	"github.com/phoenixsec/phoenix/internal/session"
+	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/sshca"
 	"github.com/phoenixsec/phoenix/internal/store"
 	"github.com/phoenixsec/phoenix/internal/transport"
@@ -69,6 +71,12 @@ func main() {
 		os.Exit(2)
 	}
 
+	// A variable that was not set, and not the same as leaving --config out.
+	if flagSet("config") && *configPath == "" {
+		fmt.Fprintln(os.Stderr, "phoenix-server --config is empty: give it a path, or leave it out for PHOENIX_CONFIG or /data/config.json.")
+		os.Exit(2)
+	}
+
 	if *initHTTPS && *initDir == "" {
 		fmt.Fprintln(os.Stderr, "phoenix-server --https only works together with --init; for an existing install set https_listener.enabled to true in its config.")
 		os.Exit(2)
@@ -90,7 +98,7 @@ func main() {
 		if len(sans) == 0 {
 			log.Fatal("--reissue-cert requires at least one --san value")
 		}
-		cfg, err := config.Load(resolveConfigPath(*configPath))
+		cfg, err := loadConfig(*configPath)
 		if err != nil {
 			log.Fatalf("loading config: %v", err)
 		}
@@ -121,7 +129,7 @@ func main() {
 	}
 
 	if *protectKey {
-		cfg, err := config.Load(resolveConfigPath(*configPath))
+		cfg, err := loadConfig(*configPath)
 		if err != nil {
 			log.Fatalf("loading config: %v", err)
 		}
@@ -140,7 +148,7 @@ func main() {
 	}
 
 	// Load config
-	cfg, err := config.Load(resolveConfigPath(*configPath))
+	cfg, err := loadConfig(*configPath)
 	if err != nil {
 		log.Fatalf("loading config: %v", err)
 	}
@@ -155,10 +163,11 @@ func main() {
 	}
 
 	// Before anything is made, lock files included, where data is missing.
-	storeThere, err := refuseMissingData(cfg)
+	there, err := refuseMissingData(cfg)
 	if err != nil {
 		log.Fatalf("not starting: %v", err)
 	}
+	var read dataThere // what the opens below read
 
 	// Before anything is opened: opening a data file can already write to it.
 	locks, err := lockDataFiles(cfg, log.Printf)
@@ -192,10 +201,11 @@ func main() {
 		log.Printf("  Backend: 1password (vault=%s, cache=%s)", cfg.OnePassword.Vault, cacheTTL)
 
 	default: // "file"
-		s, keyProvider, err := openFileStore(cfg, storeThere, func() (string, error) { return crypto.ReadPassphrase(*passphraseStdin) })
+		s, keyProvider, storeRead, err := openFileStore(cfg, there.store, func() (string, error) { return crypto.ReadPassphrase(*passphraseStdin) })
 		if err != nil {
 			log.Fatalf("%v", err)
 		}
+		read.store = storeRead
 		mk := keyProvider.MasterKey()
 		sessionSigningKey, err = session.DeriveSigningKey(mk)
 		crypto.ZeroBytes(mk)
@@ -206,10 +216,14 @@ func main() {
 		log.Printf("  Backend: file (provider=%s)", keyProvider.Name())
 	}
 
-	// Initialize ACL
-	a, err := openACL(cfg)
+	// Initialize the ACL and the machine records
+	a, machines, machinesRead, err := openAccess(cfg, there)
 	if err != nil {
 		log.Fatalf("%v", err)
+	}
+	read.machines = machinesRead
+	if err := recheckData(cfg, read); err != nil { // before anything is written
+		log.Fatalf("not starting: %v", err)
 	}
 
 	// Initialize audit logger
@@ -236,6 +250,14 @@ func main() {
 		log.Printf("  Policy: %s (%d rules)", cfg.Policy.Path, len(pe.Rules()))
 	}
 
+	// What the dashboard's Settings page switched off. It applies whether or not
+	// the dashboard is on now.
+	switches := settings.Open(cfg.SettingsStorePath())
+	logSwitches(switches)
+	shownConfig := realConfigPath(resolveConfigPath(*configPath))
+	features := func() settings.List { return settings.Features(cfg, switches, shownConfig) }
+	srv.SetSettings(switches, features)
+
 	// Initialize session identity if enabled
 	var sessionStore *session.Store
 	if cfg.Session.Enabled {
@@ -260,7 +282,7 @@ func main() {
 		}
 		srv.SetSessionRoles(cfg.Session.Roles)
 		defer sessionStore.Stop()
-		log.Printf("  Sessions: enabled (roles=%d, ttl=%s, saved in %s, %d loaded)",
+		log.Printf("  Sessions: %s (roles=%d, ttl=%s, saved in %s, %d loaded)", onUnless(switches.Off(settings.Sessions)),
 			len(cfg.Session.Roles), sessionTTL, cfg.SessionStorePath(), sessionStore.ActiveCount())
 		if sessionSigningKey == nil {
 			log.Printf("  WARNING: no master key (backend %s): role sessions use a random key and end at every restart; clients re-mint", cfg.Backend())
@@ -282,7 +304,12 @@ func main() {
 	defer stopGrants()
 	go grantStore.Run(grantCtx, 30*time.Second)
 	go a.RetrySaves(grantCtx, 30*time.Second)
-	logAccessRequests(cfg, a)
+	logAccessRequests(cfg, a, switches, srv.AccessRequestSettings())
+	logNotifyToken(cfg)
+	// Machines that run the local service. Always on: where --init did not make
+	// the file, adding the first machine does.
+	srv.SetMachineStore(machines)
+	go machines.Run(grantCtx, time.Minute)
 	if cfg.SSHCAEnabled() {
 		ca, created, err := sshca.LoadOrCreate(cfg.SSHCAKeyPath())
 		switch {
@@ -292,7 +319,8 @@ func main() {
 			log.Fatalf("loading SSH CA key: %v", err)
 		default:
 			srv.SetSSHCA(ca, cfg.SSHCAHosts())
-			log.Printf("SSH certificates: enabled for %d host(s), new key=%v, CA %s", len(cfg.SSHCA.Hosts), created, sshca.PublicKey(ca))
+			log.Printf("SSH certificates: %s for %d host(s), new key=%v, CA %s", onUnless(switches.Off(settings.SSHLogins) || !srv.AccessRequestSettings().Enabled),
+				len(cfg.SSHCA.Hosts), created, sshca.PublicKey(ca))
 		}
 	}
 
@@ -309,8 +337,11 @@ func main() {
 			Policy:       pe,
 			Grants:       grantStore,
 			Access:       srv,
+			Machines:     machines,
 			Notify:       srv,
-			ConfigPath:   realConfigPath(resolveConfigPath(*configPath)),
+			Settings:     switches,
+			Features:     features,
+			ConfigPath:   shownConfig,
 		}
 		dash, err := dashboard.New(cfg.Dashboard, deps)
 		if err != nil {
@@ -318,7 +349,7 @@ func main() {
 		}
 		srv.SetDashboard(dash)
 		log.Printf("  Dashboard: enabled at /dashboard/")
-		logReveal(cfg)
+		logReveal(cfg, switches)
 	}
 
 	log.Printf("Phoenix server starting on %s", cfg.Server.Listen)
@@ -346,53 +377,80 @@ func main() {
 // protected, and opens the store with it. storeThere is whether the store file
 // was there before that: then it must still be when it is read, because the wait
 // for a passphrase can be long and a file gone by then is not an empty store.
-func openFileStore(cfg *config.Config, storeThere bool, passphrase func() (string, error)) (*store.Store, *crypto.FileKeyProvider, error) {
+// read is false for a store that is empty because there was no file.
+func openFileStore(cfg *config.Config, storeThere bool, passphrase func() (string, error)) (s *store.Store, provider *crypto.FileKeyProvider, read bool, err error) {
 	if p := cfg.Crypto.Provider; p != "file" && p != "" {
-		return nil, nil, fmt.Errorf("unknown crypto provider: %q (supported: file)", p)
+		return nil, nil, false, fmt.Errorf("unknown crypto provider: %q (supported: file)", p)
 	}
 	var pass string
 	key, err := crypto.LoadMasterKey(cfg.Store.MasterKey)
 	if err == crypto.ErrPassphraseRequired {
 		if pass, err = passphrase(); err != nil {
-			return nil, nil, fmt.Errorf("master key is passphrase-protected: %w", err)
+			return nil, nil, false, fmt.Errorf("master key is passphrase-protected: %w", err)
 		}
 		if key, err = crypto.LoadMasterKeyWithPassphrase(cfg.Store.MasterKey, pass); err != nil {
-			return nil, nil, fmt.Errorf("decrypting master key: %w", err)
+			return nil, nil, false, fmt.Errorf("decrypting master key: %w", err)
 		}
 	} else if err != nil {
-		return nil, nil, fmt.Errorf("loading master key: %w", err)
+		return nil, nil, false, fmt.Errorf("loading master key: %w", err)
 	}
-	provider, err := crypto.NewFileKeyProvider(key)
-	if err != nil {
-		return nil, nil, fmt.Errorf("creating key provider: %w", err)
+	if provider, err = crypto.NewFileKeyProvider(key); err != nil {
+		return nil, nil, false, fmt.Errorf("creating key provider: %w", err)
 	}
 	if pass != "" {
 		provider.SetPassphrase(pass)
 	}
-	open := store.NewWithProvider
-	if storeThere {
-		open = store.NewExisting
+	s, err = store.NewExisting(cfg.Store.Path, provider)
+	read = true
+	if !storeThere && errors.Is(err, os.ErrNotExist) {
+		s, err = store.NewWithProvider(cfg.Store.Path, provider)
+		read = false
 	}
-	s, err := open(cfg.Store.Path, provider)
 	if err != nil {
-		return nil, nil, fmt.Errorf("initializing store: %w", err)
+		return nil, nil, false, fmt.Errorf("initializing store: %w", err)
 	}
-	return s, provider, nil
+	return s, provider, read, nil
 }
 
-// openACL opens the access list, the last data file to be read, and then checks
-// again for missing data, before anything is written: a store that was not there
-// is empty only if the audit log still says so. The log may have come back since
-// the first check, for example during the wait for a passphrase.
-func openACL(cfg *config.Config) (*acl.ACL, error) {
-	a, err := acl.NewExisting(cfg.ACL.Path)
+// openAccess opens the access list and the machine records, which must still be
+// there if the first check saw them (there). read is false for records that are
+// empty because there was no file.
+func openAccess(cfg *config.Config, there dataThere) (a *acl.ACL, machines *machine.Store, read bool, err error) {
+	if a, err = acl.NewExisting(cfg.ACL.Path); err != nil {
+		return nil, nil, false, fmt.Errorf("initializing ACL: %w", err)
+	}
+	if err := cfg.ValidateMachineStorePath(); err != nil {
+		return nil, nil, false, fmt.Errorf("opening machine store: %w", err)
+	}
+	machines, err = machine.Open(machine.Options{Path: cfg.MachineStorePath(), MustExist: true})
+	read = true
+	if !there.machines && errors.Is(err, os.ErrNotExist) {
+		machines, err = machine.Open(machine.Options{Path: cfg.MachineStorePath()})
+		read = false
+	}
 	if err != nil {
-		return nil, fmt.Errorf("initializing ACL: %w", err)
+		return nil, nil, false, fmt.Errorf("opening machine store: %w", err)
 	}
+	return a, machines, read, nil
+}
+
+// recheckData checks again for missing data once all of it is open, before
+// anything is written: a file that was not there is empty only if the audit log
+// still says so. The log may have come back since the first check, for example
+// during the wait for a passphrase. So may a file that was opened as empty (read
+// says which were not): the next write would take its place.
+func recheckData(cfg *config.Config, read dataThere) error {
 	if _, err := refuseMissingData(cfg); err != nil {
-		return nil, fmt.Errorf("not starting: %w", err)
+		return err
 	}
-	return a, nil
+	// Looked at after that, not in it: reading the log can take long.
+	if cfg.Backend() == "file" && !read.store && !missing(cfg.Store.Path) {
+		return fmt.Errorf("store.path: %s was not there when it was read and now is. Start again", cfg.Store.Path)
+	}
+	if !read.machines && !missing(cfg.MachineStorePath()) {
+		return fmt.Errorf("machines file: %s was not there when it was read and now is. Start again", cfg.MachineStorePath())
+	}
+	return nil
 }
 
 // resolveConfigPath picks the config file: --config, then $PHOENIX_CONFIG,
@@ -405,6 +463,26 @@ func resolveConfigPath(flagValue string) string {
 		return env
 	}
 	return "/data/config.json"
+}
+
+// loadConfig reads the config file resolveConfigPath picks. One that was named,
+// with --config or $PHOENIX_CONFIG, must exist. Only the usual path may be
+// missing, which means the defaults.
+func loadConfig(flagValue string) (*config.Config, error) {
+	path, named := resolveConfigPath(flagValue), ""
+	if flagValue != "" {
+		named = "--config"
+	} else if os.Getenv("PHOENIX_CONFIG") != "" {
+		named = "PHOENIX_CONFIG"
+	}
+	if named == "" {
+		return config.Load(path)
+	}
+	cfg, err := config.LoadExisting(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%s names %s, which does not exist. Check the path; for a new install run phoenix-server --init %s first", named, path, filepath.Dir(path))
+	}
+	return cfg, err
 }
 
 // realConfigPath is the full path of the config file pages tell the owner to
@@ -430,10 +508,7 @@ func realConfigPath(path string) string {
 // config (including one with removed settings) before deploying a new
 // version. Every file is checked, so one run lists every problem.
 func runCheckConfig(path string) error {
-	if _, err := os.Stat(path); err != nil {
-		return err
-	}
-	cfg, err := config.Load(path)
+	cfg, err := config.LoadExisting(path)
 	if err != nil {
 		return err
 	}
@@ -449,16 +524,22 @@ func runCheckConfig(path string) error {
 			fmt.Printf("policy OK: %s (%d rules)\n", cfg.Policy.Path, len(pe.Rules()))
 		}
 	}
-	if _, err := refuseMissingData(cfg); err != nil {
+	there, err := refuseMissingData(cfg)
+	if err != nil {
 		errs = append(errs, err)
 	}
-	if cfg.ACL.Path != "" && !missing(cfg.ACL.Path) {
-		a, err := acl.New(cfg.ACL.Path)
+	if there.acl {
+		a, err := acl.NewExisting(cfg.ACL.Path)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("acl %s: %w", cfg.ACL.Path, err))
 		} else {
 			fmt.Printf("acl OK: %s (%d agents)\n", cfg.ACL.Path, len(a.ListAgents()))
 		}
+	}
+	if m, err := machine.Open(machine.Options{Path: cfg.MachineStorePath(), MustExist: there.machines}); err != nil {
+		errs = append(errs, err)
+	} else if list, _ := m.List(); len(list) > 0 {
+		fmt.Printf("machines OK: %s (%d machines)\n", cfg.MachineStorePath(), len(list))
 	}
 	if _, err := loadHTTPSListener(cfg.HTTPSListener); err != nil {
 		errs = append(errs, err)
@@ -502,10 +583,10 @@ type initOptions struct {
 }
 
 // refuseExisting stops --init on a directory that already has any file it would
-// write, or a store: a key, store, CA or config there is one nobody can make
-// again. Lstat, so a link that leads nowhere counts.
+// write, or a store: a key, store, machine records, CA or config there is one
+// nobody can make again. Lstat, so a link that leads nowhere counts.
 func refuseExisting(dir string) error {
-	for _, name := range []string{"master.key", "store.json", "acl.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key"} {
+	for _, name := range []string{"master.key", "store.json", "acl.json", "machines.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key"} {
 		path := filepath.Join(dir, name)
 		if _, err := os.Lstat(path); err == nil {
 			return fmt.Errorf("%s already exists — refusing to overwrite. --init is for a new directory; "+
@@ -585,9 +666,13 @@ func runInit(dir string, opts initOptions) error {
 		return fmt.Errorf("saving ACL: %w", err)
 	}
 	fmt.Printf("Created ACL: %s\n", aclPath)
-	// The store too: a missing one then means it was lost (refuseMissingData).
+	// The store and the machine records too: a missing one then means it was lost
+	// (refuseMissingData).
 	if err := store.CreateEmpty(filepath.Join(dir, "store.json")); err != nil {
 		return fmt.Errorf("creating store: %w", err)
+	}
+	if err := machine.CreateEmpty(filepath.Join(dir, "machines.json")); err != nil {
+		return fmt.Errorf("creating machines file: %w", err)
 	}
 	fmt.Printf("\n*** ADMIN TOKEN (save this — it won't be shown again): ***\n%s\n\n", adminToken)
 
@@ -840,21 +925,28 @@ func openGrantStore(cfg *config.Config, a *acl.ACL, al *audit.Logger) (*grant.St
 
 // logAccessRequests prints the request-use status and the startup warnings
 // from plan section 6 (unknown approver names; nobody able to approve), plus
-// the notify hook summary and its plain-http token warning.
-func logAccessRequests(cfg *config.Config, a *acl.ACL) {
-	set := cfg.AccessRequestsSettings()
-	if !set.Enabled {
-		log.Printf("  Access requests: disabled (grants file: %s)", set.StorePath)
+// the notify hook summary. eff is what is in force, the Settings page's
+// switches included.
+func logAccessRequests(cfg *config.Config, a *acl.ACL, switches *settings.Store, eff config.AccessRequestsSettings) {
+	if !cfg.AccessRequestsSettings().Enabled {
+		log.Printf("  Access requests: disabled (grants file: %s)", eff.StorePath)
 		return
 	}
-	log.Printf("  Access requests: enabled (grants file: %s, approvers=%d, sealed=%v)",
-		set.StorePath, len(set.Approvers), set.RequireSealed)
-	for _, name := range set.Approvers {
+	state := "enabled"
+	if switches.Off(settings.Requests) {
+		state = "off on the Settings page"
+	}
+	set := eff
+	log.Printf("  Access requests: %s (grants file: %s, approvers=%d, sealed=%v)",
+		state, set.StorePath, len(set.Approvers), set.RequireSealed)
+	for _, name := range cfg.AccessRequestsSettings().Approvers {
 		if _, err := a.GetAgent(name); err != nil {
 			log.Printf("WARNING: access_requests.approvers: %q is not an agent in the ACL", name)
 		}
 	}
-	if set.NotifyURL != "" {
+	if set.NotifyURL != "" && switches.Off(settings.RequestAlerts) {
+		log.Printf("  Access request notifications: off on the Settings page")
+	} else if set.NotifyURL != "" {
 		// Host only: an ntfy topic name in the path works like a password.
 		host := "?"
 		if u, err := url.Parse(set.NotifyURL); err == nil {
@@ -862,9 +954,6 @@ func logAccessRequests(cfg *config.Config, a *acl.ACL) {
 		}
 		log.Printf("  Access request notifications: on (host %s, paths=%v, link=%v)",
 			host, set.NotifyIncludePaths, set.NotifyDashboardURL != "")
-		if set.NotifyTokenRef != "" && transport.IsPlaintextNonLoopbackURL(set.NotifyURL) {
-			log.Printf("WARNING: access_requests.notify_url uses plain http:// with notify_token_ref set: the notify token crosses the network unencrypted; use https://")
-		}
 	}
 	if !cfg.Dashboard.Enabled && len(set.Approvers) == 0 {
 		// Worded without "dashboard": e2e scenario 19 checks that the startup
@@ -873,24 +962,57 @@ func logAccessRequests(cfg *config.Config, a *acl.ACL) {
 	}
 }
 
+// logNotifyToken warns when the notify token would cross the network readable.
+// Requests, secrets shown and changes on the Settings page all send it.
+func logNotifyToken(cfg *config.Config) {
+	set := cfg.AccessRequestsSettings()
+	if (set.Enabled || cfg.Dashboard.Enabled) && set.NotifyTokenRef != "" && transport.IsPlaintextNonLoopbackURL(set.NotifyURL) {
+		log.Printf("WARNING: access_requests.notify_url uses plain http:// with notify_token_ref set: the notify token crosses the network unencrypted; use https://")
+	}
+}
+
+// onUnless is "enabled", or what the Settings page made of it.
+func onUnless(off bool) string {
+	if off {
+		return "off on the Settings page"
+	}
+	return "enabled"
+}
+
+// logSwitches says at startup what the Settings page switched off, or that its
+// file cannot be used.
+func logSwitches(switches *settings.Store) {
+	off, on := switches.SwitchedOff(), switches.SwitchedOn()
+	if p := switches.Problem(); p != "" {
+		log.Printf("WARNING: the settings file %s can't be used: %s. On the safe side until set again on the Settings page: off %v, on %v",
+			switches.Path(), p, off, on)
+		return
+	}
+	if len(off)+len(on) > 0 {
+		log.Printf("  Settings: switched on the Settings page: off %v, on %v (%s)", off, on, switches.Path())
+	}
+}
+
 // logReveal says at startup whether the dashboard may show secrets, and
 // whether doing so pings the owner.
-func logReveal(cfg *config.Config) {
+func logReveal(cfg *config.Config, switches *settings.Store) {
 	if !cfg.Dashboard.Reveal {
 		log.Printf("  Dashboard: showing secrets is off (dashboard.reveal)")
+		return
+	}
+	if switches.Off(settings.Reveal) || switches.Off(settings.FindSecrets) {
+		log.Printf("  Dashboard: showing secrets is off (Settings page)")
 		return
 	}
 	set := cfg.AccessRequestsSettings()
 	ping := "pings the owner"
 	switch {
+	case switches.Off(settings.RevealAlerts):
+		ping = "pings nobody (switched off on the Settings page)"
 	case !cfg.Dashboard.NotifyOnRevealEnabled():
 		ping = "pings nobody (dashboard.notify_on_reveal is off)"
 	case set.NotifyURL == "":
 		ping = "pings nobody (access_requests.notify_url is not set)"
 	}
 	log.Printf("  Dashboard: showing secrets is ON; a secret shown or copied %s", ping)
-	// With access requests on, logAccessRequests already says this.
-	if !set.Enabled && cfg.Dashboard.NotifyOnRevealEnabled() && set.NotifyTokenRef != "" && transport.IsPlaintextNonLoopbackURL(set.NotifyURL) {
-		log.Printf("WARNING: access_requests.notify_url uses plain http:// with notify_token_ref set: the notify token crosses the network unencrypted; use https://")
-	}
 }

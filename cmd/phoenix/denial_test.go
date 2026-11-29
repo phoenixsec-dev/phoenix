@@ -193,10 +193,10 @@ func TestResolveErrorKeysAreCleaned(t *testing.T) {
 	}, func() {
 		out, isErr := mcpToolResolve(json.RawMessage(`{"refs":["phoenix://a/b"]}`), log.New(io.Discard, "", 0))
 		if !isErr {
-			t.Fatalf("expected error result: %q", out)
+			t.Fatal("expected error result")
 		}
 		if !strings.Contains(out, "phoenix://a/b[2Jfake: OK: denied") || strings.ContainsAny(out, "\n\x1b") {
-			t.Fatalf("mcp resolve printed raw server key: %q", out)
+			t.Fatal("mcp resolve printed raw server key")
 		}
 	})
 	// phoenix exec prints each failed ref to stderr.
@@ -212,7 +212,7 @@ func TestResolveErrorKeysAreCleaned(t *testing.T) {
 			}
 		})
 		if !strings.Contains(stderr, "error resolving phoenix://a/b[2Jfake: OK: denied") || strings.Contains(stderr, "\x1b") || strings.Count(stderr, "\n") != 1 {
-			t.Fatalf("exec printed raw server key: %q", stderr)
+			t.Fatal("exec printed raw server key")
 		}
 	})
 	if got := displayRef(badKey); strings.ContainsAny(got, "\n\x1b") {

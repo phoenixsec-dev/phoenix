@@ -2,6 +2,7 @@ package session
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -320,6 +321,9 @@ func (s *Store) saveLoginLocked(id string) {
 // only the call that ended it gets this, later ones get ErrSessionNotFound).
 func (s *Store) Validate(tokenStr string) (*Session, error) {
 	claims, err := validateToken(tokenStr, s.signingKey)
+	if errors.Is(err, ErrSignatureInvalid) && s.namesRevoked(tokenStr) {
+		return nil, ErrSessionRevoked
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -330,6 +334,22 @@ func (s *Store) Validate(tokenStr string) (*Session, error) {
 	}
 
 	return nil, s.endStale(sess.ID)
+}
+
+// namesRevoked reports whether a token whose signature does not check out names
+// a revoked session. After rotate-master and a restart no old signature can be
+// checked, and the token of a revoked session must go on saying so, or its
+// client mints a new one. A made-up token can learn no more than that, and only
+// for a session whose random ID, agent and role it already has.
+func (s *Store) namesRevoked(tokenStr string) bool {
+	claims, ok := unprovenClaims(tokenStr)
+	if !ok || time.Now().After(claims.ExpiresAt) {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	sess := s.sessions[claims.SessionID]
+	return sess != nil && sess.Revoked && sess.Agent == claims.Agent && sess.Role == claims.Role
 }
 
 // endStale ends the session a lookup found stale, unless something else got

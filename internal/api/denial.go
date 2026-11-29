@@ -9,6 +9,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/grant"
+	"github.com/phoenixsec/phoenix/internal/machine"
 	"github.com/phoenixsec/phoenix/internal/policy"
 )
 
@@ -45,6 +46,27 @@ const (
 	CodeSSHGrantRequired    = "SSH_GRANT_REQUIRED"
 )
 
+// Codes for machine keys and enrolment (machine_gate.go, machine_admin.go).
+// The rest are internal/machine's.
+const (
+	CodeMachineTLSRequired    = "MACHINE_TLS_REQUIRED"
+	CodeLocalServiceOff       = "LOCAL_SERVICE_OFF"
+	CodeSessionsOff           = "SESSIONS_OFF"
+	CodeCallerFactsInvalid    = "CALLER_FACTS_INVALID"
+	CodeMachineUnknown        = "MACHINE_UNKNOWN"
+	CodeMachineNotConfirmed   = "MACHINE_NOT_CONFIRMED"
+	CodeMachineAddress        = "MACHINE_ADDRESS"
+	CodeNotRecognized         = "NOT_RECOGNIZED"
+	CodeIdentityChanged       = "IDENTITY_CHANGED"
+	CodeOperationNotAvailable = "OPERATION_NOT_AVAILABLE"
+	CodeMachineRateLimited    = "MACHINE_RATE_LIMITED"
+	CodeIdentityNotFound      = "IDENTITY_NOT_FOUND"
+)
+
+// reasonIdentityChanged is baseAccessReason's answer when a machine caller's
+// identity was removed or replaced since the gate let the request in.
+const reasonIdentityChanged = "identity_changed"
+
 // Codes for the request-use API (access.go). Store errors use the
 // grant.Code strings, which are listed here too so every code the server
 // can emit has a documented next step.
@@ -74,6 +96,9 @@ const (
 	CodeCredentialChanged    = "CREDENTIAL_CHANGED"
 	CodeAlwaysNotAllowed     = "ALWAYS_NOT_ALLOWED"
 	CodeACLWriteFailed       = "ACL_WRITE_FAILED"
+	CodeSealKeyExists        = "SEAL_KEY_EXISTS"
+	CodeSealKeyConflict      = "SEAL_KEY_CONFLICT"
+	CodeSealKeyNotShown      = "SEAL_KEY_NOT_SHOWN"
 )
 
 // denialNextStep maps every code the server emits to its next step.
@@ -121,6 +146,33 @@ var denialNextStep = map[string]string{
 	CodeCredentialChanged:    NextAskUser,
 	CodeAlwaysNotAllowed:     NextNone,
 	CodeACLWriteFailed:       NextAskUser,
+	CodeSealKeyExists:        NextAskUser,
+	CodeSealKeyConflict:      NextAskUser,
+	CodeSealKeyNotShown:      NextNone,
+
+	// Machine codes: only a human can fix any of them.
+	CodeMachineTLSRequired:          NextAskUser,
+	CodeLocalServiceOff:             NextAskUser,
+	CodeSessionsOff:                 NextAskUser,
+	CodeCallerFactsInvalid:          NextAskUser,
+	CodeMachineUnknown:              NextAskUser,
+	CodeMachineNotConfirmed:         NextAskUser,
+	CodeMachineAddress:              NextAskUser,
+	CodeNotRecognized:               NextAskUser,
+	CodeIdentityChanged:             NextAskUser,
+	CodeOperationNotAvailable:       NextAskUser,
+	CodeMachineRateLimited:          NextAskUser,
+	CodeIdentityNotFound:            NextAskUser,
+	machine.CodeInvalid:             NextAskUser,
+	machine.CodeEnrolInvalid:        NextAskUser,
+	machine.CodeEnrolUsed:           NextAskUser,
+	machine.CodeFingerprintMismatch: NextAskUser,
+	machine.CodeEnrolNotPending:     NextAskUser,
+	machine.CodeEnrolAddressNew:     NextAskUser,
+	machine.CodeMachineExists:       NextAskUser,
+	machine.CodeMachineIDMismatch:   NextAskUser,
+	machine.CodeMachineNotFound:     NextAskUser,
+	machine.CodeSaveFailed:          NextAskUser,
 
 	// Session codes.
 	"SESSION_EXPIRED":     NextRemintSession,
@@ -158,7 +210,14 @@ func newRefDenial(code string) refDenial {
 // grantable and the path is not in deny_paths. ACL_DENIED, GRANT_EXPIRED and
 // the session scope/action denials on a requestable path say request_use
 // (the request and the use then go through the agent's own identity).
-func (s *Server) denialNextStep(code, path, action string) string {
+// A machine caller cannot ask for access, so it is never told to.
+func (s *Server) denialNextStep(info *authInfo, code, path, action string) string {
+	if info.UsedMachine {
+		if step := nextStepFor(code); step != NextRequestUse {
+			return step
+		}
+		return NextAskUser
+	}
 	switch code {
 	case CodeACLDenied, CodeGrantExpired, CodeScopeExceeded, CodeActionDenied:
 		if s.requestable(path, action) {
@@ -178,17 +237,20 @@ func (s *Server) writeDataDenial(w http.ResponseWriter, r *http.Request, info *a
 		jsonDeniedStep(w, "access_denied", CodeScopeExceeded,
 			fmt.Sprintf("path %q is outside session scope for role %q", path, info.SessionRole),
 			"request a session with a role that includes this namespace",
-			s.denialNextStep(CodeScopeExceeded, path, action), http.StatusForbidden)
+			s.denialNextStep(info, CodeScopeExceeded, path, action), http.StatusForbidden)
 	case "session_action":
 		s.auditLogSessionDenied(r, info.Agent, action, path, ip, "session_action", info.SessionID)
 		jsonDeniedStep(w, "access_denied", CodeActionDenied,
 			fmt.Sprintf("action %q is not permitted by session role %q", action, info.SessionRole),
 			"request a session with a role that includes this action",
-			s.denialNextStep(CodeActionDenied, path, action), http.StatusForbidden)
-	case "SESSION_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED":
+			s.denialNextStep(info, CodeActionDenied, path, action), http.StatusForbidden)
+	case "SESSION_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED", CodeSessionsOff, CodeLocalServiceOff:
 		// The session stopped being valid while this request ran.
+		if reason == CodeSessionsOff || reason == CodeLocalServiceOff {
+			markRefused(r)
+		}
 		s.auditDenied(r, info, action, path, ip, reason)
-		handleAuthError(w, &sessionAuthError{code: reason, err: errors.New("the session is no longer valid")})
+		handleAuthError(w, &sessionAuthError{code: reason, err: errors.New(endedText(reason))})
 	case reasonTokenReplaced:
 		// The token stopped being the agent's while this request ran.
 		s.auditDenied(r, info, action, path, ip, reason)
@@ -198,13 +260,13 @@ func (s *Server) writeDataDenial(w http.ResponseWriter, r *http.Request, info *a
 		jsonDeniedStep(w, "access_denied", CodeGrantExpired,
 			"your temporary grant for this path has ended",
 			"request temporary use again if it is still needed",
-			s.denialNextStep(CodeGrantExpired, path, action), http.StatusForbidden)
+			s.denialNextStep(info, CodeGrantExpired, path, action), http.StatusForbidden)
 	case grant.ReasonGrantUsedUp:
 		s.auditDenied(r, info, action, path, ip, reason)
 		jsonDeniedStep(w, "access_denied", CodeGrantExpired,
 			"every use a human allowed for this path has been spent",
 			"request it again if it is still needed",
-			s.denialNextStep(CodeGrantExpired, path, action), http.StatusForbidden)
+			s.denialNextStep(info, CodeGrantExpired, path, action), http.StatusForbidden)
 	case reasonUseNotSaved:
 		s.auditDenied(r, info, action, path, ip, reason)
 		writeAccessError(w, CodeRequestsDegraded, "your approval could not be used right now; nothing was delivered", http.StatusServiceUnavailable)
@@ -214,10 +276,27 @@ func (s *Server) writeDataDenial(w http.ResponseWriter, r *http.Request, info *a
 			"a human revoked your temporary grant for this path",
 			"ask the user before requesting again",
 			NextAskUser, http.StatusForbidden)
+	case reasonRequestsOff: // as if the grant had not been there
+		s.auditDenied(r, info, action, path, ip, reason)
+		s.writeACLDenied(w, info, action, path)
+	case reasonIdentityChanged:
+		s.auditDenied(r, info, action, path, ip, reason)
+		writeIdentityChanged(w)
 	default:
 		s.auditDenied(r, info, action, path, ip, "acl")
-		s.writeACLDenied(w, action, path)
+		s.writeACLDenied(w, info, action, path)
 	}
+}
+
+// endedText says why a login that was fine when the request came in no longer is.
+func endedText(reason string) string {
+	switch reason {
+	case CodeSessionsOff:
+		return errSessionsOff.Error()
+	case CodeLocalServiceOff:
+		return "the local service is switched off on this server"
+	}
+	return "the session is no longer valid"
 }
 
 // resolveDenial maps a dataAccess reason to the per-ref code and the legacy
@@ -228,8 +307,8 @@ func resolveDenial(reason string) (code, msg string) {
 		return CodeScopeExceeded, "path outside session scope"
 	case "session_action":
 		return CodeActionDenied, "action read_value not permitted by session role"
-	case "SESSION_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED":
-		return reason, "the session is no longer valid"
+	case "SESSION_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED", CodeSessionsOff, CodeLocalServiceOff:
+		return reason, endedText(reason)
 	case grant.ReasonGrantExpired:
 		return CodeGrantExpired, "access denied: temporary grant has ended"
 	case grant.ReasonGrantUsedUp:
@@ -238,15 +317,25 @@ func resolveDenial(reason string) (code, msg string) {
 		return CodeRequestsDegraded, "your approval could not be used right now; nothing was delivered"
 	case grant.ReasonGrantRevoked:
 		return CodeGrantRevoked, "access denied: temporary grant was revoked"
+	case reasonIdentityChanged:
+		return CodeIdentityChanged, "access denied: the identity was removed or replaced"
 	}
 	return CodeACLDenied, "access denied: read_value permission required"
+}
+
+// writeIdentityChanged answers a machine caller whose identity was removed or
+// replaced while its request ran.
+func writeIdentityChanged(w http.ResponseWriter) {
+	jsonDenied(w, "access_denied", CodeIdentityChanged,
+		"the identity this socket was allowed as is gone or was replaced",
+		machineRemedy[CodeIdentityChanged], http.StatusForbidden)
 }
 
 // writeACLDenied writes the denial for a caller whose ACL does not allow
 // action on the path. It never says whether the secret exists. The next
 // step is request_use only when the path is requestable.
-func (s *Server) writeACLDenied(w http.ResponseWriter, action, path string) {
-	step := s.denialNextStep(CodeACLDenied, path, action)
+func (s *Server) writeACLDenied(w http.ResponseWriter, info *authInfo, action, path string) {
+	step := s.denialNextStep(info, CodeACLDenied, path, action)
 	remediation := "ask the Phoenix operator to grant access"
 	if step == NextRequestUse {
 		remediation = "request temporary use: POST /v1/access-requests (agent's own identity, not a session)"

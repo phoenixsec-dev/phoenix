@@ -70,11 +70,16 @@ func (h *Handler) requireRecent(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		l, ok := h.currentLogin(r)
 		if !ok || !l.recent(time.Now()) {
-			writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"error": "Type your password again.", "reauth": true})
+			askPassword(w)
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), loginKey{}, l)))
 	}
+}
+
+// askPassword tells the page to ask for the password and try again.
+func askPassword(w http.ResponseWriter) {
+	writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"error": "Type your password again.", "reauth": true})
 }
 
 // stillSignedIn reports whether the cookie this request was admitted with is

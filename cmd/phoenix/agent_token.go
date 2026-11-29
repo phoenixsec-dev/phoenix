@@ -22,24 +22,25 @@ var (
 	stdinIsTerminal = crypto.IsTerminal
 )
 
-// readAgentToken gets a new agent's token without it being in the command line:
-// from stdin, or asked for twice at a terminal.
-func readAgentToken(name string, stdin bool) (string, error) {
+// readAgentToken gets an agent's new token without it being in the command line:
+// from stdin, or asked for twice at a terminal. usage is the error when there is
+// neither; unchanged ends every other one, so the user knows nothing happened.
+func readAgentToken(name string, stdin bool, usage error, unchanged string) (string, error) {
 	if stdin {
 		data, err := io.ReadAll(os.Stdin)
 		if err != nil {
 			return "", fmt.Errorf("reading stdin: %w", err)
 		}
-		return checkAgentToken(string(data))
+		return checkAgentToken(string(data), unchanged)
 	}
 	if !stdinIsTerminal() {
-		return "", errAgentCreateUsage
+		return "", usage
 	}
 	first, err := promptToken(fmt.Sprintf("Token for %s (input hidden): ", name))
 	if err != nil {
 		return "", err
 	}
-	tok, err := checkAgentToken(first)
+	tok, err := checkAgentToken(first, unchanged)
 	if err != nil {
 		return "", err
 	}
@@ -48,20 +49,20 @@ func readAgentToken(name string, stdin bool) (string, error) {
 		return "", err
 	}
 	if strings.TrimSpace(again) != tok {
-		return "", errors.New("the tokens do not match; nothing was created")
+		return "", errors.New("the tokens do not match; " + unchanged)
 	}
 	return tok, nil
 }
 
 // checkAgentToken trims the newline or spaces a paste or pipe adds, and refuses
 // what could never be sent as a bearer token.
-func checkAgentToken(raw string) (string, error) {
+func checkAgentToken(raw, unchanged string) (string, error) {
 	tok := strings.TrimSpace(raw)
 	if tok == "" {
-		return "", errors.New("no token given; nothing was created")
+		return "", errors.New("no token given; " + unchanged)
 	}
 	if strings.ContainsFunc(tok, func(r rune) bool { return r <= ' ' || r > '~' }) {
-		return "", errors.New("the token must be one line of plain characters without spaces; nothing was created")
+		return "", errors.New("the token must be one line of plain characters without spaces; " + unchanged)
 	}
 	return tok, nil
 }

@@ -81,6 +81,31 @@ For init-container style workflows, run the app's entrypoint under
 `phoenix exec` too rather than writing an env file: the values then live only
 in the process environment, never on disk.
 
+### A container, without a token
+
+On Linux with systemd the [local service](local-service.md) gives each container
+its own socket, so it needs neither a token nor a `.env` file:
+
+```yaml
+services:
+  app:
+    environment:
+      PHOENIX_AUTH: socket
+    volumes:
+      - type: bind                    # the long form: never "host:container" for this one
+        source: /var/lib/phoenix-local/endpoints/app
+        target: /run/phoenix
+        read_only: true
+        bind:
+          create_host_path: false     # a missing folder is an error, not made by Compose
+      - /usr/local/bin/phoenix:/usr/local/bin/phoenix:ro
+    entrypoint: ["phoenix", "exec", "--env", "DB_PASSWORD=phoenix://services/app/db-password", "--"]
+    command: ["/usr/local/bin/start.sh"]
+```
+
+Allow the socket before the first start: see
+[Give a socket to a container](local-service.md#give-a-socket-to-a-container).
+
 ## 7) Validate and audit
 
 - Verify app startup succeeds with references only.

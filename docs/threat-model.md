@@ -74,6 +74,9 @@ inside the envelope.
    File permissions and host hardening matter for confidentiality.
 4. **Browser** → **Dashboard** (when enabled)
    Cookie-based auth with separate credential. See "Dashboard attack surface" below.
+5. **Container or service** → **the machine's local service** → **Phoenix API**
+   (when used) The socket a caller came in on says which identity it is. See "Local
+   service" below.
 
 ## Threats Phoenix addresses
 
@@ -140,8 +143,9 @@ view and revoke active sessions,
 approve and deny secret access requests and revoke grants, view the full audit log, and view role
 configuration.
 
-The dashboard **cannot**: delete secrets, create or modify agents, or change server
-configuration.
+The dashboard **cannot**: delete secrets, create or modify agents, or change the
+config file. Its Settings page switches some features off and on again, but only
+within what the config file allows.
 
 `phoenix-server --init` turns the dashboard on, because a new install also lets
 agents ask for access and somebody has to be able to answer. It is served where
@@ -155,7 +159,8 @@ bits, shown once). A password typed at the prompt is never printed.
 policy rule withholds from it. Rules guard values (showing, copying, setting), not
 names and details. Anyone (or any agent) who knows it, or can read it where it is
 stored, can then read the store. So it is off by default, for upgrades too, and only
-the config file turns it on: whoever has just the password cannot. Change the
+the config file allows it: whoever has just the password cannot. The Settings page
+can switch it off, and whoever has the password can switch it back on. Change the
 password if it was shared, and keep it away from agents, before turning it on.
 Off, the password can still approve an agent's request, and set a new value for a
 secret without seeing the old one.
@@ -165,7 +170,12 @@ default) and writes an audit line, which has no switch. The ping tells the owner
 a misuse; it does not prevent one. It is lost if the notification service is down,
 and someone with the password can break it by giving the secret named in
 `notify_token_ref` a new value. Both leave a line in the server log, and the new
-value one in the audit log. The address in a ping is the one in the audit log.
+value one in the audit log. Someone with the password can also switch these pings
+and the request alerts off on the Settings page. Each switch has an audit line,
+and turning an alert off always sends its own last alert first. Settings alerts
+can be switched off too (after their own last alert); later changes are then in
+the audit log only, except that turning another alert off still sends that
+alert's last one. The address in a ping is the one in the audit log.
 
 Showing values and approving access are the highest-risk actions.
 
@@ -212,6 +222,7 @@ first load.
 | Clipboard | Copy never shows the value | The value stays on the device's clipboard, where other apps and clipboard history may see it |
 | Overwritten secret | Adding never overwrites; a new value needs a confirm and a recent password | The old value is not kept |
 | Unauthorized approval | Runs the same approve code as the API, so every API check (request still pending, paths still requestable, sealed-delivery rules) applies | A compromised dashboard session can approve any pending request |
+| A key slipped in with a request | The card shows the key; the answer must name the key it showed; only an agent without a key gets one, for the token that asked; a second key while one waits is refused and noted on the card (unless that could not be saved while it waited); a new token drops it | Whoever holds the token can ask with their own key. The human sees that a key is new, not whose it is, so a stolen token of an agent that never asked looks like a first request |
 | Shared credential | All operators share one password; no per-user identity | Forensic distinction limited to source IP (`dashboard@<ip>`) |
 | Config file credential exposure | Password stored as bcrypt hash in config (`password_hash`); plaintext rejected by validation; agent reading config gets only the hash | An agent that can read the config can run an offline guessing attack on the hash; keep the password long |
 
@@ -288,6 +299,23 @@ Phoenix does about them.
 | Notification leaks | The notify hook sends agent name, action, number of paths, request id and a dashboard link. Paths only when `notify_include_paths` is on. The ping for a secret shown or copied in the dashboard always names the secret, with the login's ID, device and address, never the value. The reason is never sent. No approve links, no tokens in URLs. The ntfy token comes from Phoenix at send time and is never logged. Redirects are not followed | Whoever can read the notification topic learns that an agent asked for something, and when, and which secrets the owner opens in the dashboard (`dashboard.notify_on_reveal: false` stops that) |
 | Revoke after use | Revoke and expiry are checked on every request | Revoking cannot take back a value already delivered. Rotate the secret if that matters |
 | Shared dashboard credential | Unchanged (see above). Approvals are recorded as `dashboard@<ip>` | Anyone with the dashboard password can approve any request |
+
+## Local service
+
+[`phoenix-local`](local-service.md) holds one key for a machine and tells the server
+which socket a request came in on. The server believes it, for sockets an admin
+allowed on that machine, and marks such reads `attested: true`.
+
+| Threat | Mitigation | Residual risk |
+|--------|-----------|---------------|
+| A caller claims to be somebody else | The service uses nothing the caller says about itself. Its `Authorization` and identity headers are dropped, and the socket decides | Anything that can use a socket is that identity, and can read all it may read |
+| Something keepable is made through a socket | Two reads only (resolve, whoami), refused both by the service and by the server before the key is looked at. No session, grant, list or write | A value that was read can be kept |
+| Same user number on the host | Sockets are in a folder closed to other logins | `/proc/<pid>/root/` of a process reaches its socket for a login with the same number. Run socket holders as root inside the container or as a number no login has; units that share a login are not separated |
+| Machine key stolen | Mode 0640, root and the service only, and the group is checked to be empty. HTTPS only, from the address it enrolled from unless an admin set others (`phoenix machine addresses`), refused at the next request after `machine remove` | Root, or who reads a backup, can act as every socket of that machine from an allowed address. NAT and proxies share an address |
+| Wrong machine confirmed | One-time code (10 minutes), and the admin types what the machine's own screen shows; a new address stops the confirm | An admin who takes the string from somewhere else than the screen |
+| The service itself is broken into | It runs under its own login with no special permissions, and cannot change its key, settings or program | It can act as every socket of that machine |
+| A name is used again | The server ties a socket to one identity, not to its name: deleting and re-making an identity needs a new `allow` | A folder still mounted by an old container opens as the name's new identity |
+| Flooding | 16 requests at once, 8 per user number, never queued. Wrong machine keys have a limiter of their own | One socket holder can slow the others on its machine |
 
 ## Sealed responses
 

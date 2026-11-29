@@ -31,7 +31,10 @@ Example Claude MCP config:
 
 > By default, `phoenix_get` and `phoenix_resolve` can return plaintext tool output.
 > With sealed mode (`PHOENIX_SEAL_KEY`) they return opaque `PHOENIX_SEALED:` tokens
-> instead. See [Sealed Responses](sealed-responses.md).
+> instead. See [Sealed Responses](sealed-responses.md). A key that
+> `phoenix_request_use` made does not change what these tools return; it is for
+> `phoenix exec`. On a host whose home folder is read-only, set `PHOENIX_KEY_DIR`
+> for both; see [The agent's key](access-requests.md#the-agents-key).
 
 ## Claude Code skill
 
@@ -88,7 +91,8 @@ OpenClaw process:
           "PHOENIX_TOKEN",
           "PHOENIX_ROLE",
           "PHOENIX_CA_CERT",
-          "PHOENIX_SEAL_KEY"
+          "PHOENIX_SEAL_KEY",
+          "PHOENIX_KEY_DIR"
         ],
         timeoutMs: 10000
       }
@@ -101,7 +105,10 @@ OpenClaw process:
 ```
 
 Passing `HOME` lets the CLI find per-role session seal keys under `~/.phoenix/`
-(optional — without it the CLI mints unsealed sessions — but recommended).
+and the key the agent's own requests made under `~/.config/phoenix/keys/`. Only
+the second moves with `PHOENIX_KEY_DIR`, for a home folder that is read-only or
+not kept. `HOME` is optional but recommended: without a per-role key there (or
+`PHOENIX_SEAL_KEY`) the CLI mints unsealed sessions.
 
 The provider config key must be named exactly `phoenix` — the Phoenix CLI
 validates the `provider` field it receives and rejects any other name.

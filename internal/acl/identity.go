@@ -197,6 +197,7 @@ func (a *ACL) fillSerialsLocked() {
 	for name, agent := range a.config.Agents {
 		if agent.Serial == "" || count[agent.Serial] > 1 {
 			agent.Serial = newRandomID()
+			a.unsavedSerials = true
 			a.config.Agents[name] = agent
 		}
 	}

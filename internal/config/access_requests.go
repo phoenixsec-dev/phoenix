@@ -284,6 +284,30 @@ func (c *Config) ValidateSessionStorePath() error {
 		struct{ field, path string }{"access_requests grants file", c.GrantStorePath()})
 }
 
+// ValidateSettingsStorePath is ValidateGrantStorePath for the settings file,
+// which the Settings page writes whole.
+func (c *Config) ValidateSettingsStorePath() error {
+	// Saving replaces the file. Something that is not a file (a pipe, a socket)
+	// would be replaced too, and read as a damaged settings file until then.
+	if fi, err := os.Lstat(c.SettingsStorePath()); err == nil && fi.Mode()&os.ModeSymlink == 0 && !fi.Mode().IsRegular() {
+		return fmt.Errorf("dashboard: the settings file %q is not a regular file; set dashboard.settings_path to a file path", c.SettingsStorePath())
+	}
+	return c.validateOwnFile(c.SettingsStorePath(), "dashboard", "the settings file",
+		"set dashboard.settings_path to a regular file path",
+		"set dashboard.settings_path to a separate file such as %q", "phoenix-dashboard-settings.json",
+		struct{ field, path string }{"access_requests grants file", c.GrantStorePath()},
+		struct{ field, path string }{"role sessions file", c.SessionStorePath()},
+		// Also while SSH is off: the key must be there when it is turned on again.
+		struct{ field, path string }{"ssh_ca key", c.SSHCAKeyPath()})
+}
+
+// ValidateMachineStorePath is ValidateGrantStorePath for machines.json.
+func (c *Config) ValidateMachineStorePath() error {
+	return c.validateOwnFile(c.MachineStorePath(), "machines", "the machines file",
+		"set machines.path to a regular file path",
+		"set machines.path to a separate file such as %q", "phoenix-machines.json")
+}
+
 // validateOwnFile checks that file (a file the server writes by itself) is
 // not a symlink and not the same file as another Phoenix file or one of its
 // temp files. section and what name it in errors; symlinkHint and

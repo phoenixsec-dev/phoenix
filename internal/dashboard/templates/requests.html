@@ -35,6 +35,11 @@
 {{if .Machine}}<div class="rq-root">root login on <strong>{{.Machine}}</strong><div class="rq-sub">Once issues one certificate. It can log in until its time ends ({{.OnceWithin}}) or you revoke it.</div></div>{{end}}
 <div class="rq-who"><span>{{.Agent}} from <span class="mono">{{.SourceIP}}</span></span><span class="rq-left"><time data-until="{{.ExpiresAt.Unix}}" datetime="{{.ExpiresAt.UTC.Format "2006-01-02T15:04:05Z"}}">until {{.ExpiresAt.UTC.Format "15:04"}} UTC</time></span></div>
 <div class="rq-reason"><span class="rq-label">Agent says (not verified)</span>{{.Reason}}</div>
+<div data-card-key>
+{{if .NewKey}}<div class="rq-key"><strong>Brings a new key.</strong> Any yes also registers it as {{.Agent}}'s key for sealed secrets: <span class="mono path-full">{{.NewKey}}</span></div><input type="hidden" name="key" value="{{.NewKey}}">{{end}}
+{{if .OtherKey}}<div class="rq-problem">{{.OtherKey}}</div><input type="hidden" name="other_key" value="1">{{end}}
+{{if .KeyBlocked}}<div class="rq-problem">{{.KeyBlocked}}</div>{{end}}
+</div>
 {{range .Problems}}<div class="rq-problem">{{.}}</div>{{end}}
 {{if not .Machine}}
 <div class="rq-paths">

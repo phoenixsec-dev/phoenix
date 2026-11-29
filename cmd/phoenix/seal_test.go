@@ -121,7 +121,7 @@ func TestDecryptSealedValueRoundTrip(t *testing.T) {
 		t.Fatalf("decrypt failed: %v", err)
 	}
 	if val != "hunter2" {
-		t.Fatalf("got %q, want %q", val, "hunter2")
+		t.Fatal("wrong value")
 	}
 }
 
@@ -171,7 +171,7 @@ func TestCmdGetSealed(t *testing.T) {
 			t.Fatalf("cmdGet failed: %v", err)
 		}
 		if output != "sealed-secret-42" {
-			t.Fatalf("got %q, want %q", output, "sealed-secret-42")
+			t.Fatal("wrong value")
 		}
 	})
 }
@@ -201,7 +201,7 @@ func TestCmdGetPlaintextFallback(t *testing.T) {
 			t.Fatalf("cmdGet failed: %v", err)
 		}
 		if output != "plaintext-val" {
-			t.Fatalf("got %q, want %q", output, "plaintext-val")
+			t.Fatal("wrong value")
 		}
 	})
 }
@@ -399,7 +399,7 @@ func TestCmdResolveSealedSingleRef(t *testing.T) {
 			t.Fatalf("cmdResolve failed: %v", err)
 		}
 		if output != "p@ssw0rd" {
-			t.Fatalf("got %q, want %q", output, "p@ssw0rd")
+			t.Fatal("wrong value")
 		}
 	})
 }
@@ -446,7 +446,8 @@ func TestCmdResolveSealedPartialErrors(t *testing.T) {
 			},
 		})
 	}, func() {
-		err := cmdResolve([]string{"phoenix://ns/good", "phoenix://ns/bad"})
+		var err error
+		captureStdout(t, func() { err = cmdResolve([]string{"phoenix://ns/good", "phoenix://ns/bad"}) })
 		if err == nil {
 			t.Fatal("expected error for partial failure")
 		}
@@ -468,7 +469,7 @@ func echoSealPub(t *testing.T, w http.ResponseWriter, r *http.Request) string {
 		t.Errorf("bad seal_public_key sent: %v", err)
 	}
 	if len(body) != 2 {
-		t.Errorf("request carries more than agent_name and seal_public_key: %v", body)
+		t.Errorf("request carries %d fields, want agent_name and seal_public_key", len(body))
 	}
 	json.NewEncoder(w).Encode(map[string]string{"agent_name": body["agent_name"], "seal_public_key": body["seal_public_key"]})
 	return body["seal_public_key"]
@@ -535,7 +536,7 @@ func TestCmdKeypairGenerateOldServerRefused(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 		if data, _ := os.ReadFile(outPath); string(data) != "existing" {
-			t.Fatalf("key file changed: %q", data)
+			t.Fatal("key file changed")
 		}
 		if left, _ := filepath.Glob(outPath + ".*.tmp"); len(left) != 0 {
 			t.Fatalf("temp key file left behind: %v", left)
@@ -562,7 +563,7 @@ func TestCmdKeypairGenerateIgnoresPlantedTmp(t *testing.T) {
 		})
 	})
 	if data, _ := os.ReadFile(victim); string(data) != "victim" {
-		t.Fatalf("write followed the planted symlink: %q", data)
+		t.Fatal("write followed the planted symlink")
 	}
 	if fi, err := os.Lstat(outPath); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0600 {
 		t.Fatalf("key file is not a private regular file: %v %v", fi, err)
@@ -598,7 +599,7 @@ func TestCmdKeypairGenerateKeepsKeyOnLostResponse(t *testing.T) {
 				t.Fatal("expected an error for a lost response")
 			}
 			if data, _ := os.ReadFile(outPath); string(data) != "old" {
-				t.Fatalf("existing key file changed: %q", data)
+				t.Fatal("existing key file changed")
 			}
 			m := regexp.MustCompile(`kept at (\S+)`).FindStringSubmatch(err.Error())
 			if m == nil {

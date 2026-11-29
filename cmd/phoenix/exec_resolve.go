@@ -24,8 +24,11 @@ type execResolved struct {
 
 // ownToken is the agent's own token when this process is working through a
 // role session minted from it, else "". Requests and grants belong to the
-// agent, never to a session.
+// agent, never to a session. A run that uses a socket has none.
 func ownToken() string {
+	if usesSocket() {
+		return ""
+	}
 	boot := os.Getenv("PHOENIX_TOKEN")
 	if os.Getenv("PHOENIX_ROLE") == "" || boot == "" || strings.HasPrefix(boot, "phxs_") {
 		return ""
@@ -58,14 +61,14 @@ func resolveForExec(ctx context.Context, refs []string, sealKey *[32]byte) (exec
 		switch {
 		case res.errs[r] == "":
 			rest = append(rest, r)
-		case slices.Contains([]string{"SCOPE_EXCEEDED", "ACTION_DENIED", "ACL_DENIED"}, res.codes[r].Code):
+		case slices.Contains([]string{"SCOPE_EXCEEDED", "ACTION_DENIED", "ACL_DENIED", "SEALED_REQUIRED"}, res.codes[r].Code):
 			refused = append(refused, r)
 		default:
 			return res, nil
 		}
 	}
 	// Grants are sealed to the agent's registered key, not to the role's.
-	own, err := loadSealKey()
+	own, err := ownSealKey()
 	if err != nil {
 		return res, fmt.Errorf("loading seal key: %w", err)
 	}

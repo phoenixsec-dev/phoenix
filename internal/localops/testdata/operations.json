@@ -1,0 +1,124 @@
+{
+  "_about": "Phoenix attestation slice 2 (v5: v4 plus the answers to the pre-code check): the exact list of operations the keeper forwards. TWO read-only operations, as THREE exact request lines. ONE table, used by the keeper's router, the server's front gate (protocol.md section 5 step 3) and the tests. Build it as one Go package, internal/localops, imported by both cmd/phoenix-local and internal/api, exposing Match(method, requestURI). Line numbers are from origin/release/0.25.0 (6ab429a).",
+
+  "forwarded": [
+    {
+      "id": "resolve",
+      "method": "POST",
+      "request_targets_allowed_exactly": ["/v1/resolve", "/v1/resolve?dry_run=true"],
+      "body": "JSON, required, Content-Length required, at most 1048576 bytes (the server's MaxRequestBodyBytes, api.go:33)",
+      "caller_headers_forwarded": ["X-Phoenix-Seal-Key"],
+      "server_handler": "handleResolve",
+      "used_by": [
+        "phoenix exec (cmd/phoenix/main.go:1567 and :1569)",
+        "phoenix resolve (main.go:1392)",
+        "phoenix openclaw-exec-provider (main.go:1297)",
+        "phoenix verify: verify.go:79 with ?dry_run=true, verify.go:109 without"
+      ]
+    },
+    {
+      "id": "whoami",
+      "method": "GET",
+      "request_targets_allowed_exactly": ["/v1/whoami"],
+      "body": "none; Content-Length must be absent or 0",
+      "caller_headers_forwarded": [],
+      "server_handler": "handleWhoami",
+      "used_by": ["phoenix whoami (access.go:295)"]
+    }
+  ],
+
+  "keeper_only": [
+    {"id": "config", "method": "GET", "request_target": "/v1/machine/config", "auth": "machine key, no caller facts", "note": "protocol.md 3B. Sent by the keeper for itself. Refused if it arrives on a socket."},
+    {"id": "enroll", "method": "POST", "request_target": "/v1/machine/enroll", "auth": "enrolment code in the body, no machine key", "note": "protocol.md 3A. Sent by `phoenix-local enroll`. Not machine-authenticated, so it is an ordinary mux route; with a PhoenixMachine header it is refused by the front gate like any unlisted route (403 OPERATION_NOT_AVAILABLE); with a Bearer header its handler answers 400 MACHINE_REQUEST_INVALID."}
+  ],
+
+  "match_rule": "Match compares the method and the RAW request target (r.RequestURI on both sides) byte for byte with the strings above. No cleaning, no decoding, no case folding, no trailing-slash tolerance, no extra or reordered query. HEAD is not GET. No forwarded target carries a secret path, so there is no path to normalise and nothing for the two sides to parse differently. r.RequestURI is the request target under HTTP/1.1 and the :path under HTTP/2.",
+
+  "refused_through_the_socket": {
+    "_rule": "Everything Match does not return is refused twice: by the keeper (403 OPERATION_NOT_AVAILABLE, nothing sent) and by the server's serveMachine step 3 (same code), before the machine key is even checked. Default-deny by construction: a route added later is refused without anyone listing it.",
+    "client_message": "`phoenix <command>` is not available through the local Phoenix service yet. Use `phoenix exec`, or a token (PHOENIX_TOKEN).",
+    "client_calls_refused_in_socket_mode": [
+      {"command": "get", "call": "GET /v1/secrets/<path>", "at": "main.go:489"},
+      {"command": "set", "call": "PUT /v1/secrets/<path>", "at": "main.go:644"},
+      {"command": "delete", "call": "DELETE /v1/secrets/<path>", "at": "main.go:676"},
+      {"command": "list", "call": "GET /v1/metadata/<prefix> (list.go:44, sent at list.go:48); paths fallback GET /v1/secrets/<prefix> (main.go:772)", "at": "list.go, main.go:766"},
+      {"command": "describe", "call": "PATCH /v1/metadata/<path>", "at": "describe.go:124", "note": "added after the pre-check"},
+      {"command": "info", "call": "GET /v1/metadata/<path>", "at": "list.go:132"},
+      {"command": "export", "call": "GET /v1/secrets/<prefix> then GET each", "at": "main.go:823, 840"},
+      {"command": "import", "call": "PUT /v1/secrets/<path> (and POST, create-only, since c57a945, for 1Password --skip-existing)", "at": "main.go:972, import_1password.go:81, 97"},
+      {"command": "audit", "call": "GET /v1/audit", "at": "main.go:1024"},
+      {"command": "agent create|list|delete|set|show|remove-token|set-token", "call": "/v1/agents..., /v1/agent-tokens/remove, /v1/agent-tokens/set", "at": "main.go:1139, 1162, 1193; slice 1's agent set/show; this slice's remove-token and set-token"},
+      {"command": "rotate-master", "call": "POST /v1/rotate-master", "at": "main.go:1672"},
+      {"command": "keypair generate|show", "call": "POST /v1/keypair, GET /v1/agents/<name>/seal-key", "at": "main.go:1848, 1897"},
+      {"command": "sessions list|info|revoke", "call": "/v1/sessions...", "at": "main.go:2519, 2566, 2613"},
+      {"command": "status", "call": "GET /v1/status", "at": "status.go:19"},
+      {"command": "request, request status", "call": "POST /v1/access-requests, GET /v1/access-requests/<id>; the wait loop polls GET /v1/access-requests/<id> (access.go:241)", "at": "access.go:113, 165, 223"},
+      {"command": "pending, approve, deny, grants", "call": "GET /v1/access-requests, POST .../approve, POST .../deny, GET /v1/grants, POST /v1/grants/<id>/revoke", "at": "access.go:321, 351, 474, 507 (all through apiJSON, access.go:76)"},
+      {"command": "ssh", "call": "POST /v1/ssh/sign (ssh.go:174); when a grant is needed it files POST /v1/access-requests (ssh.go:338) and polls", "at": "ssh.go:240"},
+      {"command": "ssh --list", "call": "GET /v1/ssh/machines", "at": "ssh.go:106"},
+      {"command": "mcp-server", "call": "every MCP tool (mcp.go:383, 490, 552, 601, 679, 732, 782, 814, 842, 876)", "at": "mcp.go:287", "note": "The MCP server does not start in socket mode in slice 2: it prints the client_message and exits 2. MCP is how agents use Phoenix, and agents come in slice 3."},
+      {"command": "machine *", "call": "/v1/machines...", "at": "new in this slice"}
+    ],
+    "never_sent_by_the_client_in_socket_mode": ["POST /v1/session/mint (main.go:2180)", "POST /v1/session/renew (main.go:2289)"],
+    "server_routes_refused_for_a_machine_key_at_6ab429a_plus_slice_1": [
+      "GET|PUT|POST|DELETE /v1/secrets/", "GET /v1/metadata/", "GET /v1/policy/check",
+      "POST /v1/session/mint", "POST /v1/session/renew", "GET /v1/sessions", "/v1/sessions/",
+      "POST /v1/agents", "GET /v1/agents", "DELETE /v1/agents/", "GET /v1/agents/", "PATCH /v1/agents/{name}/identity", "POST /v1/agent-tokens/remove", "POST /v1/agent-tokens/set",
+      "POST /v1/keypair", "POST /v1/rotate-master", "GET /v1/audit", "GET /v1/status",
+      "POST /v1/access-requests", "GET /v1/access-requests", "GET /v1/access-requests/{id}",
+      "POST /v1/access-requests/{id}/approve", "POST /v1/access-requests/{id}/deny",
+      "GET /v1/grants", "POST /v1/grants/{id}/revoke",
+      "POST /v1/resolve-approved", "POST /v1/access-requests/{id}/approve-limited", "PATCH /v1/metadata/",
+      "POST /v1/ssh/sign", "GET /v1/ssh/machines", "GET /v1/ssh/ca", "GET /v1/ssh/window/{host}/{grant}",
+      "GET /v1/health", "/dashboard/ (and everything on the dashboard's own mux)", "GET /dashboard", "GET /{$}",
+      "every removed-route stub in internal/api/removed.go",
+      "POST /v1/machine/enroll", "every /v1/machines admin route added by this slice"
+    ],
+    "comes_back_in": {"slice 3": ["read one secret", "list and info", "write and delete", "the unseal check", "MCP", "access requests and grants"], "slice 4": ["ssh", "a named list of admin actions"]}
+  },
+
+  "token_only_clients_not_changed_by_this_slice": {
+    "_note": "These call the API with a token (or with nothing) and keep doing exactly that.",
+    "go_sdk": ["sdk/go/phoenix/client.go:276 GET /v1/health", ":316 and :345 POST /v1/resolve", ":364 POST /v1/session/mint", ":383 POST /v1/session/renew", ":412 GET /v1/sessions", ":420 /v1/sessions/<id>/revoke"],
+    "python_sdk": ["sdk/python/phoenix_secrets/client.py:160 GET /v1/health", ":200 and :259 POST /v1/resolve", ":271 GET /v1/status"],
+    "typescript_sdk": ["sdk/typescript/src/client.js:129 GET /v1/health", ":167 POST /v1/resolve"],
+    "scripts": ["scripts/ssh-node-setup.sh:63 GET /v1/ssh/ca", ":86 and :116 GET /v1/ssh/window/...", "Dockerfile:43 GET /v1/health (health check)"],
+    "tests": ["tests/e2e/lib.sh api_admin / api_token and scenarios 01 to 22: all token mode; they must pass unchanged"]
+  },
+
+  "request_rules_the_keeper_enforces_before_forwarding": [
+    "The keeper serves each accepted connection with Go's net/http server: ReadHeaderTimeout 10 s, ReadTimeout 10 s (it covers the whole request including the body, so a slow body is cut off at 10 s), MaxHeaderBytes 16384 (Go allows about 4 KiB more than this before it answers 431 itself), keep-alives disabled, HTTP/2 not enabled.",
+    "Some bad requests are answered by Go's parser before the keeper's handler runs (a malformed request line, conflicting Content-Length values, an over-size header block, an unsupported Expect value gets 417). That is fine: nothing was forwarded. The tests assert 'nothing reached the server', not a particular keeper code, for those.",
+    "In the handler, in this order, before any byte of the body is read:",
+    "  1. r.ProtoMajor == 1 and r.ProtoMinor == 1, else 400 REQUEST_REFUSED.",
+    "  2. localops.Match(r.Method, r.RequestURI) returns a forwarded operation, else 403 OPERATION_NOT_AVAILABLE. (An absolute-form request line, HEAD, a trailing slash, any other query: no match.)",
+    "  3. 400 REQUEST_REFUSED if: len(r.TransferEncoding) > 0 (Go moves Transfer-Encoding out of r.Header, so test this field); r.Header has Upgrade, Expect or Trailer; len(r.Trailer) > 0; more than one X-Phoenix-Seal-Key value or one longer than 256 bytes.",
+    "  4. resolve: r.ContentLength must be between 1 and 1048576 (a missing length is -1: refused). whoami: r.ContentLength must be 0.",
+    "Refusing at step 3 before reading the body is what stops Go from sending an automatic `100 Continue`.",
+    "The caller's Host header is ignored (any value). Nothing else from the caller's headers is read or copied except the names in caller_headers_forwarded.",
+    "The body is then read whole (io.ReadFull to Content-Length) before anything is sent upstream.",
+    "One request per connection: with keep-alives disabled Go closes the connection after the first response, and a second pipelined request is never read."
+  ],
+
+  "outbound_request": [
+    "Built fresh with http.NewRequestWithContext: the method and the exact request target string from the table (so `?dry_run=true` is kept whenever the caller sent it and never otherwise), on the enrolled server URL.",
+    "Application headers set by the keeper, and no others: Authorization (PhoenixMachine ...), X-Phoenix-Caller, Content-Type: application/json (resolve only), Accept-Encoding: identity, User-Agent: phoenix-local/<version>, and the caller headers listed for THAT operation in `caller_headers_forwarded` (so X-Phoenix-Seal-Key is carried on resolve when the caller sent exactly one, and is dropped on whoami).",
+    "Framing headers (Host, Content-Length) are whatever Go's client writes for that request.",
+    "The request context is cancelled if the caller disconnects."
+  ],
+
+  "response_rules": [
+    "The whole response body is read first, bounded at 8388608 bytes (8 MiB), and only then is anything written to the caller. A failure half-way never reaches the caller as a broken success.",
+    "Two failure outcomes, decided with net/http/httptrace: if no connection to the server was obtained (GotConn never fired: DNS, dial, TLS handshake, certificate) the answer is 502 SERVER_UNREACHABLE, 'nothing was sent'. If a connection was obtained and anything went wrong after that (write error, reset, timeout, a 3xx status, a Content-Encoding header, a body over 8 MiB or shorter than its Content-Length) the answer is 504 NO_ANSWER. Both forwarded operations are reads, so NO_ANSWER is always safe to retry.",
+    "A complete answer from the server is one of two kinds, told apart by ONE thing: the response header `X-Phoenix-Denial-Origin: machine-gate`, which every refusal written by the server's serveMachine carries and no handler ever sets. (a) WITH the marker: a gate refusal. The keeper replaces it with its own fixed answer: NOT_RECOGNIZED for the gate code NOT_RECOGNIZED, OPERATION_NOT_AVAILABLE for that code, NOT_SET_UP for every other code including unknown ones; it carries the server's `ref` over when there is one, and never passes the marker, the server's code or its text on. (b) WITHOUT the marker: a handler answer (a 200 resolve answer with per-reference results, a handler's own 4xx, a handler's own 403 IDENTITY_CHANGED): status and body passed back unchanged.",
+    "The keeper writes its answer with an explicit Content-Length and these headers only: Content-Type, Cache-Control (the server's, or `no-store` if it sent none), Connection: close. (Go adds Date.)",
+    "The write deadline is set to now + 10 s at the moment the keeper starts writing (http.ResponseController.SetWriteDeadline). A caller that stops reading is dropped."
+  ],
+
+  "limits": {
+    "connections_in_flight_total": 16,
+    "connections_in_flight_per_uid": 8,
+    "over_the_limit": "accepted, answered 503 BUSY at once, closed. Never queued.",
+    "note": "Payload buffers can total 16 x (1 MiB + 8 MiB) = 144 MiB in the worst case. That is the size of the buffers, not a limit on the process's memory."
+  }
+}

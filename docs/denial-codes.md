@@ -115,6 +115,41 @@ or grant, sealed requirement, attestation. A grant never waives attestation.
 Approval-side validation codes returned to approvers (for example
 `ROLE_CHANGED`) use `ask_user`.
 
+### Machines and their sockets
+
+Answers to a machine's key, to enrolment, and to the admin who manages
+machines. All of them say `ask_user`, except `NOT_FOUND` (`none`) for a socket
+that is not there. Refusals of a machine key also carry the
+header `X-Phoenix-Denial-Origin: machine-gate`, and from the key check on a
+`ref` that leads to the audit line (action `machine.auth`). A caller on a
+socket never sees those: the [local service](local-service.md#when-something-is-wrong) answers it in its own words. It does
+see what the resolve and whoami handlers themselves answer, `IDENTITY_CHANGED`
+among it, when the identity was swapped after the gate let the request in.
+
+| Code | HTTP | When |
+|---|---|---|
+| `SESSIONS_OFF` | 401 | Agent sessions are switched off on the dashboard's Settings page. The session is not revoked: it works again once they are on. Minting and renewing answer 501 meanwhile |
+| `LOCAL_SERVICE_OFF` | 503 / 401 | The local service is switched off on the dashboard's Settings page. Every machine gets this until it is switched on again |
+| `MACHINE_TLS_REQUIRED` | 400 | A machine key or enrolment sent without HTTPS. Nothing was looked up |
+| `MACHINE_REQUEST_INVALID` | 400 | More than one credential, or a malformed body, name, address or code |
+| `CALLER_FACTS_INVALID` | 400 | What the local service said about the caller is malformed |
+| `MACHINE_UNKNOWN` | 401 | Wrong key, or the machine was removed or given a new key |
+| `MACHINE_NOT_CONFIRMED` | 403 | The key is enrolled but no admin confirmed it yet |
+| `MACHINE_ADDRESS` | 403 | The key is not accepted from this address (`phoenix machine addresses`) |
+| `NOT_RECOGNIZED` | 403 | The socket is not mapped to an identity on this machine |
+| `IDENTITY_CHANGED` | 403, or per ref in a resolve answer | The identity the socket was allowed as is gone or was re-made; run `phoenix machine allow` again |
+| `OPERATION_NOT_AVAILABLE` | 403 | Not one of the operations a machine may ask for |
+| `MACHINE_RATE_LIMITED` | 429 | Too many wrong machine keys or codes from this address. Separate from token logins |
+| `ENROL_CODE_INVALID` | 403 | Wrong or expired enrolment code |
+| `ENROL_CODE_USED` | 403 | The code was already redeemed with another key |
+| `ENROL_FINGERPRINT_MISMATCH` | 403 | The confirmation string is not the waiting enrolment's |
+| `ENROL_NOT_PENDING` | 409 | No enrolment with that confirmation string is waiting |
+| `ENROL_ADDRESS_NEW` | 409 | The machine enrolled from a new address; confirm with `--new-address` to accept it |
+| `MACHINE_EXISTS` | 409 | There is already a machine of that name |
+| `MACHINE_ID_MISMATCH` | 409 | The name now belongs to a different machine |
+| `MACHINE_NOT_FOUND`, `IDENTITY_NOT_FOUND` | 404 | No such machine, or no such identity |
+| `SAVE_FAILED` | 500 | The change could not be saved; nothing happened |
+
 ### Access requests and grants
 
 Returned by `/v1/access-requests*` and `/v1/grants*` (see
@@ -124,11 +159,14 @@ Returned by `/v1/access-requests*` and `/v1/grants*` (see
 | Code | HTTP | `next_step` | When |
 |---|---|---|---|
 | `SESSION_CANNOT_REQUEST` | 403 | `request_use` if the request could succeed under the current settings, else `ask_user` | Sent with a `phxs_` session token; resend with the agent's own bearer token |
-| `REQUESTS_DISABLED` | 501 | `ask_user` | The feature is off (or this server has no grant store) |
+| `REQUESTS_DISABLED` | 501 | `ask_user` | The feature is off in the config or on the Settings page (or this server has no grant store) |
 | `REQUESTS_DEGRADED` | 503 | `ask_user` | The grants file could not be saved or was quarantined |
 | `NOT_REQUESTABLE` | 403 | `ask_user` | A path matches `deny_paths` (also re-checked at approval) |
 | `ALREADY_ALLOWED` | 409 | `none` | The ACL already allows every requested path |
-| `SEAL_KEY_NOT_REGISTERED` | 400 | `ask_user` | `require_sealed` is on and the agent has no registered seal key |
+| `SEAL_KEY_NOT_REGISTERED` | 400 | `ask_user` | `require_sealed` is on, the agent has no registered seal key and the request brought none |
+| `SEAL_KEY_EXISTS` | 409 | `ask_user` | The request brings a key but the agent has a different one. A request never replaces a key; an admin can (`phoenix keypair generate <agent> --force`). Re-checked at approval |
+| `SEAL_KEY_CONFLICT` | 409 | `ask_user` | The same token has a request waiting that brings a different key. It is noted on the card; when that could not be saved the detail says so, it is tried again every 30 seconds while that request waits, until a restart (the audit log has the attempt, unless it could not be written either) |
+| `SEAL_KEY_NOT_SHOWN` | 409 | `none` | Approval refused: a yes would register a new key, and the answer did not say it was shown that key (`seal_public_key`) or, when another key was refused meanwhile, that (`other_key_seen`) |
 | `ACTION_NOT_GRANTABLE` | 400 | `ask_user` | Only `read_value` can be requested |
 | `INVALID_REQUEST` | 400 | `none` | Bad body, path (wildcards, control/bidi/zero-width characters, more than 10), reason or TTL |
 | `TOO_MANY_PENDING` | 429 | `wait` | 3 pending per agent or 50 in total |
@@ -146,7 +184,7 @@ Returned by `/v1/access-requests*` and `/v1/grants*` (see
 | `STORE_WRITE_FAILED` | 500 | `ask_user` | The grants file could not be saved; nothing changed |
 | `REVOKE_NOT_DURABLE` | 500 | `ask_user` | Revoked in memory (denies at once) but not saved; fix the disk, retry, or rotate the secret |
 | `CREDENTIAL_CHANGED` | 409 | `ask_user` | Approval refused: the agent's token was replaced after it asked |
-| `ALWAYS_NOT_ALLOWED` | 400 | `none` | "Always" for a request that has none (an SSH login) |
+| `ALWAYS_NOT_ALLOWED` | 400 | `none` | "Always" for a request that has none (an SSH login), or while Always is switched off on the Settings page |
 | `ACL_WRITE_FAILED` | 500 | `ask_user` | The agent's access list could not be saved; nothing changed |
 | `AGENT_DELETE_ACL_FAILED` | 500 | `ask_user` | Agent delete revoked the grants but could not remove the ACL entry |
 

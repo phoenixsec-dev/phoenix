@@ -8,7 +8,6 @@ package acl
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -109,7 +108,10 @@ type Agent struct {
 	Serial string `json:"serial,omitempty"`
 	Labels
 	Permissions   []Permission `json:"permissions"`
-	SealPublicKey string       `json:"seal_public_key,omitempty"`
+	SealPublicKey string       `json:"seal_public_key,omitempty"` // set by an admin
+	// AskedSealKey is a key that came with an access request (sealkey.go). Read
+	// either through sealKey, which knows which one counts.
+	AskedSealKey *AskedSealKey `json:"asked_seal_key,omitempty"`
 }
 
 // ACLConfig is the on-disk ACL configuration.
@@ -128,6 +130,9 @@ type ACL struct {
 	writeFile func(path string, data []byte, perm os.FileMode) error
 	unsaved   []AlwaysRule // taken back but not saved yet (always.go)
 	dirty     bool         // the last save failed; RetrySaves tries again
+
+	unsavedSerials bool            // a serial was given out since the last good save
+	unsavedTokens  map[string]bool // identities whose lost token may still be in the file (machine.go)
 }
 
 // New creates a new ACL from a config file.
@@ -210,6 +215,7 @@ func (a *ACL) saveLocked() error {
 		return fmt.Errorf("writing ACL file: %w", err)
 	}
 	a.unsaved, a.dirty = nil, false
+	a.unsavedSerials, a.unsavedTokens = false, nil
 
 	return nil
 }
@@ -255,7 +261,7 @@ func (a *ACL) AuthenticateAgent(token string) (string, *Agent, error) {
 
 	hash := crypto.HashToken(token)
 	for name, agent := range a.config.Agents {
-		if agent.TokenHash == hash {
+		if agent.TokenHash != "" && agent.TokenHash == hash {
 			return name, &agent, nil
 		}
 	}
@@ -272,12 +278,16 @@ func (a *ACL) Authorize(agentName string, secretPath string, action Action) erro
 		return ErrAccessDenied
 	}
 
+	return agent.authorize(secretPath, action)
+}
+
+// authorize checks the agent's own rules.
+func (agent Agent) authorize(secretPath string, action Action) error {
 	for _, perm := range agent.Permissions {
 		if matchPath(perm.Path, secretPath) && hasAction(perm.Actions, action) {
 			return nil
 		}
 	}
-
 	return ErrAccessDenied
 }
 
@@ -308,6 +318,7 @@ func (a *ACL) AddAgentLabeled(name, token string, permissions []Permission, labe
 		Labels:       labels.applyTo(Labels{}),
 		Permissions:  permissions,
 	}
+	a.unsavedSerials = true
 
 	return a.saveOrUndo(func() { delete(a.config.Agents, name) })
 }
@@ -341,7 +352,8 @@ func newRandomID() string {
 }
 
 // UpdateAgent overwrites an existing agent's token and permissions. The same
-// token keeps its CredentialID. The serial, labels and seal key stay.
+// token keeps its CredentialID. The serial and labels stay, and so does the
+// seal key, unless an access request brought it and the token is a new one.
 // Returns ErrAgentNotFound if the agent does not exist.
 func (a *ACL) UpdateAgent(name, token string, permissions []Permission) error {
 	return a.UpdateAgentLabeled(name, token, permissions, LabelChange{})
@@ -376,7 +388,7 @@ func (a *ACL) updateAgent(name, token string, permissions []Permission, labels L
 	if hash != existing.TokenHash {
 		credentialID = newRandomID()
 	}
-	a.config.Agents[name] = Agent{
+	updated := Agent{
 		Name:          name,
 		TokenHash:     hash,
 		CredentialID:  credentialID,
@@ -384,7 +396,12 @@ func (a *ACL) updateAgent(name, token string, permissions []Permission, labels L
 		Labels:        labels.applyTo(existing.Labels),
 		Permissions:   permissions,
 		SealPublicKey: existing.SealPublicKey,
+		AskedSealKey:  existing.AskedSealKey,
 	}
+	if hash != existing.TokenHash {
+		updated.AskedSealKey = nil
+	}
+	a.config.Agents[name] = updated
 
 	newToken := hash != existing.TokenHash
 	replaced := newToken && !own
@@ -393,6 +410,7 @@ func (a *ACL) updateAgent(name, token string, permissions []Permission, labels L
 		undone.Serial = a.config.Agents[name].Serial // the save may have given it one
 		if replaced {
 			undone.TokenHash, undone.CredentialID = "", "" // no token matches this
+			a.tokenUnsavedLocked(name)
 		}
 		a.config.Agents[name] = undone
 	})
@@ -446,15 +464,12 @@ func (a *ACL) GetAgent(name string) (*Agent, error) {
 	return &agent, nil
 }
 
-// SetAgentSealKey registers or updates an agent's public seal key.
+// SetAgentSealKey registers or updates an agent's public seal key, as an admin.
+// It replaces a key that a request brought, and one that is waiting.
 // The key must be valid base64 encoding exactly 32 bytes (X25519 public key).
 func (a *ACL) SetAgentSealKey(name string, publicKey string) error {
-	raw, err := base64.StdEncoding.DecodeString(publicKey)
-	if err != nil {
-		return fmt.Errorf("invalid seal key encoding: %w", err)
-	}
-	if len(raw) != 32 {
-		return fmt.Errorf("invalid seal key size: got %d bytes, want 32", len(raw))
+	if err := checkSealKey(publicKey); err != nil {
+		return err
 	}
 
 	a.mu.Lock()
@@ -466,7 +481,7 @@ func (a *ACL) SetAgentSealKey(name string, publicKey string) error {
 	}
 
 	old := agent
-	agent.SealPublicKey = publicKey
+	agent.SealPublicKey, agent.AskedSealKey = publicKey, nil
 	a.config.Agents[name] = agent
 
 	return a.saveOrUndo(func() {
@@ -486,7 +501,7 @@ func (a *ACL) GetAgentSealKey(name string) (string, error) {
 	if !ok {
 		return "", ErrAgentNotFound
 	}
-	return agent.SealPublicKey, nil
+	return agent.sealKey(), nil
 }
 
 // matchPath checks if a glob pattern matches a secret path.

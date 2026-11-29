@@ -29,6 +29,9 @@ type AccessApprover interface {
 	// RequestTokenCurrent reports whether the agent still has the token that
 	// made the request.
 	RequestTokenCurrent(rq grant.Request) bool
+	// NewSealKey is the key a yes would register, or blocked when the agent has
+	// a different one and a yes is refused.
+	NewSealKey(rq grant.Request) (key string, blocked bool)
 	// GrantTokenCurrent reports whether the agent still has the token the
 	// grant was given to; without it the grant opens nothing.
 	GrantTokenCurrent(g grant.Grant) bool
@@ -194,15 +197,17 @@ func (h *Handler) pendingAccessCount() int {
 // page.
 var accessErrorText = map[string]string{
 	"REVOKE_NOT_DURABLE":      "REVOKE_NOT_DURABLE: access is off until the next restart, but the change was NOT saved. Fix the disk and do it again, or rotate the secret.",
-	"REQUESTS_DISABLED":       "Access requests are turned off on this server; approvals are paused.",
+	"REQUESTS_DISABLED":       "Access requests are turned off on this server (see Settings); approvals are paused.",
 	"REQUESTS_DEGRADED":       "The grants file cannot be written right now; no approvals until it is fixed. See Overview.",
 	"NOT_FOUND":               "That no longer exists.",
 	"NOT_PENDING":             "That request was already answered or has expired.",
 	"NOT_REQUESTABLE":         "A path in this request now matches access_requests.deny_paths and cannot be granted.",
 	"ACTION_NOT_GRANTABLE":    "This action is no longer grantable under the current config.",
 	"SEAL_KEY_NOT_REGISTERED": "Sealed delivery is required and the agent has no registered seal key.",
+	"SEAL_KEY_EXISTS":         "The agent has a different seal key now, and a request never replaces one. Answer No; an admin can replace the key.",
+	"SEAL_KEY_NOT_SHOWN":      "Something about the key this request brings was not on this page: a new key, or another one that was refused. Reload the page and answer again.",
 	"CREDENTIAL_CHANGED":      "This agent's token was replaced after it asked, so the answer would go to the wrong token. The agent has to ask again.",
-	"ALWAYS_NOT_ALLOWED":      "This request cannot be allowed always.",
+	"ALWAYS_NOT_ALLOWED":      "This request cannot be allowed always, or Always is switched off in Settings.",
 	"ACL_WRITE_FAILED":        "The agent's access list could not be saved; nothing changed.",
 	"EMPTY_GRANT":             "Tick at least one path to allow, or answer No.",
 	"WIDENING_NOT_ALLOWED":    "An answer can only remove paths or shorten the time, never add.",

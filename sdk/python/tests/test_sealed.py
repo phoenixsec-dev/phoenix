@@ -18,6 +18,13 @@ except ImportError:
 
 from phoenix_secrets.client import PhoenixClient, PhoenixError
 
+# Fixtures stay out of the test bodies: a failure report shows those.
+_TOKEN = "fake-token"
+_WANT_SECRET = "secret-for-ns/secret"
+_WANT_K1 = "secret-for-ns/k1"
+_WANT_K2 = "secret-for-ns/k2"
+_WANT_PLAIN = "plain-phoenix://ns/secret"
+
 
 def _generate_keypair():
     """Generate an X25519 keypair for testing."""
@@ -118,11 +125,11 @@ class TestSealedMode(unittest.TestCase):
         try:
             client = PhoenixClient(
                 server=f"http://127.0.0.1:{self.port}",
-                token="test",
+                token=_TOKEN,
                 seal_key_path=key_path,
             )
             val = client.resolve("phoenix://ns/secret")
-            self.assertEqual(val, "secret-for-ns/secret")
+            self.assertTrue(val == _WANT_SECRET, "wrong value")
         finally:
             os.unlink(key_path)
 
@@ -131,32 +138,32 @@ class TestSealedMode(unittest.TestCase):
         try:
             client = PhoenixClient(
                 server=f"http://127.0.0.1:{self.port}",
-                token="test",
+                token=_TOKEN,
                 seal_key_path=key_path,
             )
             result = client.resolve_batch([
                 "phoenix://ns/k1",
                 "phoenix://ns/k2",
             ])
-            self.assertEqual(result["values"]["phoenix://ns/k1"], "secret-for-ns/k1")
-            self.assertEqual(result["values"]["phoenix://ns/k2"], "secret-for-ns/k2")
+            self.assertTrue(result["values"]["phoenix://ns/k1"] == _WANT_K1, "wrong value")
+            self.assertTrue(result["values"]["phoenix://ns/k2"] == _WANT_K2, "wrong value")
         finally:
             os.unlink(key_path)
 
     def test_plaintext_without_seal_key(self):
         client = PhoenixClient(
             server=f"http://127.0.0.1:{self.port}",
-            token="test",
+            token=_TOKEN,
         )
         val = client.resolve("phoenix://ns/secret")
-        self.assertEqual(val, "plain-phoenix://ns/secret")
+        self.assertTrue(val == _WANT_PLAIN, "wrong value")
 
     def test_unseal_bad_version(self):
         key_path = _write_key_file(self.priv)
         try:
             client = PhoenixClient(
                 server=f"http://127.0.0.1:{self.port}",
-                token="test",
+                token=_TOKEN,
                 seal_key_path=key_path,
             )
             env = {"version": 99, "algorithm": "x25519-xsalsa20-poly1305"}
@@ -171,7 +178,7 @@ class TestSealedMode(unittest.TestCase):
         try:
             client = PhoenixClient(
                 server=f"http://127.0.0.1:{self.port}",
-                token="test",
+                token=_TOKEN,
                 seal_key_path=key_path,
             )
             env = {"version": 1, "algorithm": "aes-gcm"}
@@ -188,7 +195,7 @@ class TestSealedMode(unittest.TestCase):
         try:
             client = PhoenixClient(
                 server=f"http://127.0.0.1:{self.port}",
-                token="test",
+                token=_TOKEN,
                 seal_key_path=key_path,
             )
             hostile = "x\x1b]52;c;Zm9v\x07\u202e\nFORGED"
@@ -206,7 +213,7 @@ class TestSealedMode(unittest.TestCase):
         with self.assertRaises(Exception):
             client = PhoenixClient(
                 server="http://localhost:9999",
-                token="test",
+                token=_TOKEN,
                 seal_key_path="/nonexistent/path",
             )
 
@@ -218,7 +225,7 @@ class TestSealedMode(unittest.TestCase):
             with self.assertRaises(PhoenixError):
                 client = PhoenixClient(
                     server="http://localhost:9999",
-                    token="test",
+                    token=_TOKEN,
                     seal_key_path=path,
                 )
         finally:
@@ -231,7 +238,7 @@ class TestSealedMode(unittest.TestCase):
         try:
             client = PhoenixClient(
                 server=f"http://127.0.0.1:{self.port}",
-                token="test",
+                token=_TOKEN,
                 seal_key_path=key_path,
             )
             # Monkey-patch the mock to return swapped envelopes

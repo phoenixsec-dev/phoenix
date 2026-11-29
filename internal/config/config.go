@@ -33,9 +33,14 @@ type Config struct {
 	AccessRequests *AccessRequestsConfig `json:"access_requests,omitempty"`
 	// SSHCA is nil when the block is missing, which means SSH certificates are off.
 	SSHCA *SSHCAConfig `json:"ssh_ca,omitempty"`
+	// Machines is about machines that run Phoenix's local service.
+	Machines MachinesConfig `json:"machines,omitzero"`
 
 	// file is the path Load was given, "" if this was not loaded.
 	file string
+	// keys is what the file sets (keys.go).
+	keys map[string]keyInfo
+	raw  []byte // the file as read
 
 	// removed lists the removed settings Load found in the file (removed.go);
 	// Validate refuses to start while any are left.
@@ -159,6 +164,24 @@ func (c *Config) SessionStorePath() string {
 	return parentResolved(rawDir(c.ACL.Path) + "/" + sessionsFileName)
 }
 
+// MachinesConfig says where the machine records are kept.
+type MachinesConfig struct {
+	Path string `json:"path,omitempty"` // default: machines.json next to the ACL file
+}
+
+// machinesFileName is the machine records file.
+const machinesFileName = "machines.json"
+
+// MachineStorePath is where the machine records live: machines.path, or
+// machines.json in the same directory as the ACL file. It holds hashes of
+// machine keys, never a key.
+func (c *Config) MachineStorePath() string {
+	if c.Machines.Path != "" {
+		return parentResolved(c.Machines.Path)
+	}
+	return parentResolved(rawDir(c.ACL.Path) + "/" + machinesFileName)
+}
+
 // RoleFingerprints returns a hash of each role's settings, keyed by role
 // name. The session store saves them and, after a restart, drops sessions
 // whose role was removed or changed, so a role change still takes effect at
@@ -197,6 +220,9 @@ type DashboardConfig struct {
 	// X-Forwarded-For the dashboard believes. Unset = nobody: the address
 	// shown is the one the connection comes from.
 	TrustedProxies []string `json:"trusted_proxies,omitempty"`
+	// SettingsPath is where the Settings page saves what it switched off.
+	// Empty = dashboard-settings.json next to the ACL file.
+	SettingsPath string `json:"settings_path,omitempty"`
 }
 
 // NotifyOnRevealEnabled reports whether showing or copying a value pings the
@@ -326,23 +352,55 @@ func ExampleConfig() *Config {
 
 // Load reads a config file from disk. Missing file returns defaults.
 func Load(path string) (*Config, error) {
-	cfg := DefaultConfig()
-	cfg.file = path // also when missing: nothing else may be written there
-
-	data, err := os.ReadFile(path)
+	cfg, err := LoadExisting(path)
 	if errors.Is(err, os.ErrNotExist) {
+		cfg = DefaultConfig()
+		cfg.file = path // also when missing: nothing else may be written there
 		return cfg, nil
 	}
+	return cfg, err
+}
+
+// LoadExisting is Load, but a file that does not exist is an error
+// (os.ErrNotExist).
+func LoadExisting(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading config: %w", err)
 	}
+	return Parse(data, path)
+}
 
+// Parse is LoadExisting for a config already read from path: the Settings page
+// tries a change on a copy of the file before it suggests it.
+func Parse(data []byte, path string) (*Config, error) {
+	cfg := DefaultConfig()
+	cfg.file = path
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
+	cfg.keys = indexKeys(data)
+	cfg.raw = data
 	cfg.removed = removed.Find(data, removedSettings)
-
 	return cfg, nil
+}
+
+// File is the path the config was loaded from.
+func (c *Config) File() string { return c.file }
+
+// Raw is the config file as it was read, nil when there was none.
+func (c *Config) Raw() []byte { return c.raw }
+
+// settingsFileName is the settings file, kept next to the ACL file.
+const settingsFileName = "dashboard-settings.json"
+
+// SettingsStorePath is where the Settings page saves what it switched off:
+// dashboard.settings_path, or dashboard-settings.json next to the ACL file.
+func (c *Config) SettingsStorePath() string {
+	if c.Dashboard.SettingsPath != "" {
+		return parentResolved(c.Dashboard.SettingsPath)
+	}
+	return parentResolved(rawDir(c.ACL.Path) + "/" + settingsFileName)
 }
 
 // Backend returns the effective backend name, defaulting to "file".
@@ -469,7 +527,13 @@ func (c *Config) Validate() error {
 		return err
 	}
 	// Always, even without an access_requests block: the store always opens.
+	if err := c.ValidateMachineStorePath(); err != nil {
+		return err
+	}
 	if err := c.ValidateGrantStorePath(); err != nil {
+		return err
+	}
+	if err := c.ValidateSettingsStorePath(); err != nil {
 		return err
 	}
 	return c.validateDataPaths()

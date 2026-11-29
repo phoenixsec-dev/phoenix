@@ -43,7 +43,7 @@ func lockDataFiles(cfg *config.Config, logf func(string, ...any)) (*dataLocks, e
 		d.held = append(d.held, l)
 		return l, nil
 	}
-	paths := []string{cfg.ACL.Path, cfg.GrantStorePath()}
+	paths := []string{cfg.ACL.Path, cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.SettingsStorePath()}
 	if cfg.Backend() == "file" {
 		paths = append(paths, cfg.Store.Path)
 	}
