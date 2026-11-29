@@ -345,13 +345,21 @@ func (s *Store) Get(id string) (Request, bool) {
 // Requests lists requests, newest first: all when agent is "", else that
 // agent's; only pending ones when pendingOnly.
 func (s *Store) Requests(agent string, pendingOnly bool) []Request {
+	return s.Select(func(r *Request) bool {
+		return (agent == "" || r.Agent == agent) && (!pendingOnly || r.Status == Pending)
+	}, 0)
+}
+
+// Select lists, newest first, at most n requests (0 = all) that keep says
+// yes to. Only those are copied, and it stops at n. keep runs under the
+// store's lock: it must not change the request or call back into the Store.
+func (s *Store) Select(keep func(*Request) bool, n int) []Request {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.expireLocked()
 	var out []Request
-	for i := len(s.requests) - 1; i >= 0; i-- {
-		r := s.requests[i]
-		if (agent == "" || r.Agent == agent) && (!pendingOnly || r.Status == Pending) {
+	for i := len(s.requests) - 1; i >= 0 && (n <= 0 || len(out) < n); i-- {
+		if r := s.requests[i]; keep(r) {
 			out = append(out, *r)
 		}
 	}
