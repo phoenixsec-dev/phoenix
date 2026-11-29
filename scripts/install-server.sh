@@ -382,6 +382,8 @@ rollback() {
   install -o root -g root -m 0644 "$TMP/old/unit" "$UNIT" || return 1
   systemctl daemon-reload || return 1
   systemctl start "$NAME.service" || return 1
+  # The restored server's own reading: the failed one may have read it the old way.
+  read_listen "$BIN/phoenix-server" || return 1
   wait_healthy
 }
 
