@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/fsutil"
@@ -91,7 +92,14 @@ func lockDataFiles(cfg *config.Config, logf func(string, ...any)) (*dataLocks, e
 	}
 	// Only now, with every lock held: a server refused above removes nothing,
 	// and no write of another server can be in flight on these files.
-	inUse := func(fi os.FileInfo) bool { return slices.ContainsFunc(namedFiles(cfg), sameAs(fi)) }
+	inUse := func(fi os.FileInfo) bool {
+		named, unsure := namedFiles(cfg)
+		if unsure != "" {
+			logf("WARNING: cannot check %s, so leftover temp files are left alone: one may be it", unsure)
+			return true
+		}
+		return slices.ContainsFunc(named, sameAs(fi))
+	}
 	for _, p := range sweep {
 		sweepTemps(p, true, inUse, logf)
 		if cfg.Backend() == "file" && p == cfg.Store.Path {
@@ -160,9 +168,11 @@ func sweepTemps(p string, follow bool, inUse func(os.FileInfo) bool, logf func(s
 
 // namedFiles is every file the config names, used now or not, as it is right
 // now. A sweep never removes one of these, whatever name it is reached by.
-func namedFiles(cfg *config.Config) []os.FileInfo {
+// unsure is a named path that could not be checked for a reason other than
+// not being there (a folder on the way it may not read): that file could be
+// any of the temp names, so the caller removes nothing.
+func namedFiles(cfg *config.Config) (files []os.FileInfo, unsure string) {
 	h := cfg.HTTPSListener
-	var files []os.FileInfo
 	for _, p := range []string{cfg.File(), cfg.Store.Path, cfg.Store.MasterKey, cfg.ACL.Path, cfg.Audit.Path,
 		cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.SettingsStorePath(), cfg.SessionStorePath(), cfg.ChangesStorePath(),
 		cfg.SSHCAKeyPath(), cfg.Policy.Path, h.Cert, h.Key, h.CACert, h.CAKey} {
@@ -171,12 +181,16 @@ func namedFiles(cfg *config.Config) []os.FileInfo {
 		}
 		if fi, err := os.Stat(p); err == nil {
 			files = append(files, fi)
+		} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) && !errors.Is(err, syscall.ELOOP) {
+			unsure = p
 		}
 		if fi, err := os.Lstat(p); err == nil {
 			files = append(files, fi)
+		} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			unsure = p
 		}
 	}
-	return files
+	return files, unsure
 }
 
 // sameAs returns a test for "is the file fi".

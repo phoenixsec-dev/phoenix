@@ -412,3 +412,40 @@ func TestSweepKeepsUnusedKeyFile(t *testing.T) {
 		t.Errorf("unused key file removed: %v", err)
 	}
 }
+
+// R4-1: a named path the server cannot check (a folder on its way it may not
+// read) could be any temp-named file, so the sweep removes nothing.
+func TestSweepLeavesAllWhenANamedPathIsUnreadable(t *testing.T) {
+	needLocking(t)
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	dir := t.TempDir()
+	cfg := lockTestConfig(dir)
+	live := cfg.ACL.Path + ".tmp-5"
+	if err := os.WriteFile(live, []byte("fake"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The policy file is that same file, reached only through a folder the
+	// server cannot read.
+	locked := filepath.Join(dir, "locked")
+	if err := os.Mkdir(locked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("..", filepath.Join(locked, "up")); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	cfg.Policy.Path = filepath.Join(locked, "up", filepath.Base(live))
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(locked, 0700)
+	held, err := lockDataFiles(cfg, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.release()
+	if _, err := os.Stat(live); err != nil {
+		t.Errorf("a file the config names was removed: %v", err)
+	}
+}
