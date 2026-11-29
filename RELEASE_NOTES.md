@@ -57,8 +57,8 @@ this line need updating.
 Prints `server.listen` as the server reads it, then exits. `install-server.sh`
 now uses it to find the server's address instead of its own pattern match,
 which missed a key written with JSON escapes and then checked port 9090
-instead. The installer needs a release that has the flag (v0.27.0 or later)
-and says so if `PHOENIX_VERSION` names an older one.
+instead. For an older release (`PHOENIX_VERSION` before v0.27.0), which has no
+such flag, the installer still reads the address the old way.
 
 ### Fixed: a configured path like `link/../store.json` saved through the wrong folder
 

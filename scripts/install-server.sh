@@ -320,10 +320,22 @@ UNIT_END
 }
 
 # read_listen PROGRAM sets LISTEN to server.listen from the config, read by
-# that phoenix-server itself: a script's own JSON parsing would miss what Go
-# accepts, such as an escaped key, and fall back to the wrong port.
+# that phoenix-server itself (--print-listen, v0.27.0 and later): a script's
+# own JSON parsing misses what Go accepts, such as an escaped key, and falls
+# back to the wrong port. A release without the flag gets the old pattern
+# match, which reads plainly written keys.
 read_listen() {
-  LISTEN="$(as_phoenix "$1" --print-listen --config "$CONFIG")" && [[ -n "$LISTEN" ]]
+  local help
+  # Read whole first: grep -q leaving a pipe early would fail it under pipefail.
+  help="$(as_phoenix "$1" -h 2>&1)" || true
+  if [[ "$help" == *-print-listen* ]]; then
+    LISTEN="$(as_phoenix "$1" --print-listen --config "$CONFIG")" && [[ -n "$LISTEN" ]]
+    return
+  fi
+  # Go reads JSON keys in any case, so this does too.
+  LISTEN="$(tr -d '\n' <"$CONFIG" | grep -io '"server"[[:space:]]*:[[:space:]]*{[^}]*}' | head -n1 |
+    grep -io '"listen"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/')" || true
+  [[ -n "$LISTEN" ]] || LISTEN=127.0.0.1:9090
 }
 
 # health_url prints the server's health address: server.listen (never
@@ -473,7 +485,7 @@ publish_config() {
 
 # install_or_upgrade is the default mode.
 install_or_upgrade() {
-  local version first=1 old="" path new help
+  local version first=1 old="" path new
   need curl; need tar; need sha256sum; need runuser; need useradd; need install; need ss; need timeout
   [[ -d /run/systemd/system ]] || die "systemd is not running here; see $GUIDE for other setups"
   lock
@@ -500,12 +512,6 @@ install_or_upgrade() {
   install -o root -g root -m 0755 "$TMP/x/phoenix-server" "$BIN/phoenix-server.new"
   install -o root -g root -m 0755 "$TMP/x/phoenix" "$BIN/phoenix.new"
   new="$(as_phoenix "$BIN/phoenix-server.new" --version | awk '{print $2}')"
-  # Read whole first: grep -q leaving a pipe early would fail it under pipefail.
-  help="$(as_phoenix "$BIN/phoenix-server.new" -h 2>&1)" || true
-  if [[ "$help" != *-print-listen* ]]; then
-    rm -f "$BIN/phoenix-server.new" "$BIN/phoenix.new"
-    die "Phoenix $new is too old for this script (it needs v0.27.0 or later); nothing was changed"
-  fi
 
   if [[ "$first" == 1 ]]; then
     mv -f "$BIN/phoenix-server.new" "$BIN/phoenix-server"
