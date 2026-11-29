@@ -58,6 +58,9 @@ archives:
       - README.md
       - LICENSE
       - scripts/install-local.sh
+      # The single-machine server install (Linux with systemd; it says so on
+      # macOS). Plain scripts/install.sh stays the client-only installer.
+      - scripts/install-server.sh
 
 checksum:
   name_template: "checksums.txt"

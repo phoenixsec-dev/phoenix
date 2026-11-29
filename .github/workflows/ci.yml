@@ -68,9 +68,9 @@ jobs:
         run: go vet ./...
 
   # Real server and CLI, end to end, on throwaway data. Left out: 09 (needs a
-  # PostgreSQL container), 12 (needs a 1Password account) and 26 (installs on the
-  # machine it runs on). --no-skips: a scenario that cannot run fails the job
-  # instead of passing unseen.
+  # PostgreSQL container), 12 (needs a 1Password account), 26 (installs on the
+  # machine it runs on) and 31 (runs as root in e2e-install below). --no-skips:
+  # a scenario that cannot run fails the job instead of passing unseen.
   # About four minutes; one is scenario 21 waiting out the shortest legal
   # approval, one is scenario 25 waiting for a full disk's saves to be retried.
   e2e:
@@ -88,7 +88,31 @@ jobs:
           go-version: "1.25"
 
       - name: End-to-end scenarios
-        run: ./tests/e2e/run-all.sh --skip 09,12,26 --no-skips
+        run: ./tests/e2e/run-all.sh --skip 09,12,26,31 --no-skips
+
+  # Scenario 31: scripts/install-server.sh as root with systemd, the previous
+  # release upgraded to this one. It adds logins and a service to the machine,
+  # which is fine here: a GitHub runner is a VM thrown away after the job.
+  # About a minute.
+  e2e-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # Tags: the scenario installs the previous release built from its tag.
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.25"
+
+      - name: Single-machine install, as root
+        run: |
+          sudo git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          sudo env PHOENIX_E2E_ALLOW_ROOT=1 GO_BIN="$(command -v go)" \
+            ./tests/e2e/run-all.sh --scenarios 31 --no-skips
 
   # Builds the release Docker image for both platforms without pushing, so
   # a broken Dockerfile shows up on the PR instead of at release time.

@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# The recommended single-machine install, for real: scripts/install-server.sh
+# as root with systemd. It installs the previous release from a local release
+# folder (PHOENIX_BASE_URL), upgrades to this build, uninstalls and purges.
+# Only for a machine that can be thrown away (a CI runner, a VM). Run it there,
+# as root, with
+#   PHOENIX_E2E_ALLOW_ROOT=1 tests/e2e/run-all.sh --scenarios 31
+# It needs port 9090 free and no Phoenix installed. A real reboot is not part of
+# it: it checks the service is enabled, and survives a restart and a crash.
+set -euo pipefail
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+scenario_start 31 single-machine-install
+[[ "$(id -u)" == 0 && "${PHOENIX_E2E_ALLOW_ROOT:-}" == 1 ]] || skip "needs root and PHOENIX_E2E_ALLOW_ROOT=1 on a throwaway machine"
+[[ "$(uname -s)" == Linux ]] || skip "the installer is for Linux"
+for cmd in systemctl runuser script useradd git tar sha256sum curl jq python3 cmp; do require_cmd "$cmd"; done
+[[ -d /run/systemd/system ]] || skip "systemd is not running"
+
+INSTALLER="$REPO_ROOT/scripts/install-server.sh"
+CONFIG=/etc/phoenix/config.json DATA=/var/lib/phoenix URL=http://127.0.0.1:9090
+PLAIN=phx-e2e-plain DOCKERISH=phx-e2e-docker SUDOER=phx-e2e-sudo SUDOERS=/etc/sudoers.d/phx-e2e-31
+for path in /etc/phoenix "$DATA" /etc/systemd/system/phoenix.service /usr/local/bin/phoenix /usr/local/bin/phoenix-server "$SUDOERS"; do
+  [[ ! -e "$path" && ! -L "$path" ]] || die "$path is already here; this scenario needs a machine without Phoenix"
+done
+for login in phoenix "$PLAIN" "$DOCKERISH" "$SUDOER"; do
+  ! getent passwd "$login" >/dev/null || die "there is already a login $login"
+done
+! getent group phoenix >/dev/null || die "there is already a group phoenix"
+! curl -s -o /dev/null --max-time 2 "$URL/" || die "something already answers on 127.0.0.1:9090"
+
+# previous_release prints the newest final release tag that is not this tree.
+previous_release() {
+  local current tag
+  current="v$(sed -n 's/^var Version = "\(.*\)"$/\1/p' "$REPO_ROOT/internal/version/version.go")"
+  for tag in $(git -C "$REPO_ROOT" tag --list 'v[0-9]*' --sort=-v:refname); do
+    [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    [[ "$(printf '%s\n%s\n' "$tag" "$current" | sort -V | tail -1)" == "$current" ]] || continue
+    [[ "$(git -C "$REPO_ROOT" rev-parse "$tag^{tree}")" != "$(git -C "$REPO_ROOT" rev-parse 'HEAD^{tree}')" ]] || continue
+    echo "$tag"; return
+  done
+}
+PREV="${E2E_PREV_REF:-$(previous_release)}"
+[[ -n "$PREV" ]] || skip "no release tag in this clone (a shallow clone has none: git fetch --tags)"
+NEW=v0.0.0-e2e
+
+build_current
+RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/phoenix-e2e-s31.XXXXXX")"
+MADE_DOCKER_GROUP=""
+cleanup_root() {
+  local rc=$? u
+  if [[ -e /etc/systemd/system/phoenix.service ]]; then systemctl disable --now phoenix.service >/dev/null 2>&1 || true; fi
+  rm -rf /etc/systemd/system/phoenix.service /usr/local/bin/phoenix /usr/local/bin/phoenix-server /usr/local/bin/phoenix-server.new /usr/local/bin/phoenix.new /etc/phoenix "$DATA" "$SUDOERS"
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  for u in "$PLAIN" "$DOCKERISH" "$SUDOER" phoenix; do userdel "$u" >/dev/null 2>&1 || true; done
+  groupdel phoenix >/dev/null 2>&1 || true
+  [[ -z "$MADE_DOCKER_GROUP" ]] || groupdel docker >/dev/null 2>&1 || true
+  cleanup_scenario "$rc"
+}
+trap cleanup_root EXIT INT TERM
+
+# --- A release folder like GitHub's: the previous release and this build ---
+case "$(uname -m)" in x86_64 | amd64) ARCH=amd64 ;; aarch64 | arm64) ARCH=arm64 ;; *) skip "no build for $(uname -m)" ;; esac
+mkdir -p "$RUN_DIR/release" "$RUN_DIR/old-src" "$RUN_DIR/old" "$RUN_DIR/new"
+git -C "$REPO_ROOT" archive "$PREV" | tar -x -C "$RUN_DIR/old-src"
+(cd "$RUN_DIR/old-src" && CGO_ENABLED=0 "$GO_BIN" build -o "$RUN_DIR/old/" ./cmd/phoenix ./cmd/phoenix-server)
+(cd "$REPO_ROOT" && CGO_ENABLED=0 "$GO_BIN" build -o "$RUN_DIR/new/" ./cmd/phoenix ./cmd/phoenix-server)
+for v in old new; do
+  tag="$PREV"; [[ "$v" == old ]] || tag="$NEW"
+  mkdir -p "$RUN_DIR/$v/scripts"; cp "$INSTALLER" "$RUN_DIR/$v/scripts/"
+  tar -czf "$RUN_DIR/release/phoenix_${tag#v}_linux_$ARCH.tar.gz" -C "$RUN_DIR/$v" phoenix phoenix-server scripts
+done
+(cd "$RUN_DIR/release" && sha256sum ./*.tar.gz | sed 's# \./# #' >checksums.txt)
+export PHOENIX_BASE_URL="file://$RUN_DIR/release"
+
+# installer VERSION [ARGS]: runs it as a script would, without a terminal.
+installer() { local v="$1"; shift; PHOENIX_VERSION="$v" "$INSTALLER" "$@" </dev/null; }
+# redact: the installer's output without the admin token's line.
+redact() { sed '/ADMIN TOKEN/{n;s/.*/<admin token>/;}'; }
+# health: the server answers. Quiet: loops call it while it is still starting.
+health() { curl -fs --max-time 2 -o /dev/null "$URL/v1/health"; }
+admin() { PHOENIX_TOKEN="$ADMIN_TOKEN" /usr/local/bin/phoenix "$@"; }
+main_pid() { systemctl show -p MainPID --value phoenix; }
+
+# --- A first install needs a person at a terminal ---
+if out="$(installer "$PREV" 2>&1)"; then die "a first install ran without a terminal"; fi
+assert_contains "$out" "run it yourself in a terminal"
+[[ ! -e /etc/phoenix && ! -e "$DATA" ]] || die "the refused install left folders"
+ok "a first install without a terminal is refused, and leaves nothing"
+
+# --- Install the previous release; the person types the dashboard password ---
+DASH=synthetic-dash-pass-31
+cmd="$(printf 'PHOENIX_VERSION=%q PHOENIX_BASE_URL=%q %q' "$PREV" "$PHOENIX_BASE_URL" "$INSTALLER")"
+out="$(printf '%s\n%s\n\n' "$DASH" "$DASH" | script -qec "$cmd" /dev/null | tr -d '\r')" || { redact <<<"$out" >&2; die "install"; }
+ADMIN_TOKEN="$(token_from_init <(printf '%s\n' "$out"))"
+[[ -n "$ADMIN_TOKEN" ]] || { redact <<<"$out" >&2; die "no admin token on the terminal"; }
+assert_contains "$out" "installed and running as the phoenix service"
+assert_contains "$out" "Next, in your own terminal"
+assert_not_contains "$out" "DASHBOARD PASSWORD" "a typed password must not be shown"
+systemctl is-active --quiet phoenix || die "the service is not active"
+assert_eq "$(systemctl is-enabled phoenix)" enabled "starts at boot"
+health || die "health"
+assert_eq "$(stat -c '%U:%G %a' /etc/phoenix)" "root:phoenix 750" /etc/phoenix
+assert_eq "$(stat -c '%U:%G %a' "$CONFIG")" "root:phoenix 640" "$CONFIG"
+assert_eq "$(stat -c '%U:%G %a' "$DATA")" "phoenix:phoenix 700" "$DATA"
+assert_eq "$(stat -c '%U %a' "$DATA/master.key")" "phoenix 600" master.key
+assert_eq "$(stat -c '%U:%G %a' /usr/local/bin/phoenix-server)" "root:root 755" phoenix-server
+assert_eq "$(getent passwd phoenix | cut -d: -f7)" /usr/sbin/nologin "no login shell"
+[[ ! -e "$DATA/config.json" ]] || die "a second config in the data folder"
+VALUE="$(new_token)"
+printf '%s' "$VALUE" | admin set e2e/one -d synthetic --value-stdin >/dev/null
+assert_secret "$(admin get e2e/one)" "$VALUE" "read back"
+dashboard_login "$URL" "$DASH" "$RUN_DIR/jar" || die "the typed dashboard password does not sign in"
+if journalctl --version >/dev/null 2>&1; then
+  logs="$(journalctl -u phoenix --no-pager -o cat)"
+  assert_not_contains "$logs" "$ADMIN_TOKEN" "the admin token is in the journal"
+  assert_not_contains "$logs" "$DASH" "the dashboard password is in the journal"
+fi
+ok "installed $PREV: running, enabled, files closed, a first secret"
+
+# --- An ordinary login is kept out ---
+useradd --create-home --shell /bin/sh "$PLAIN"
+denied() { # WHAT COMMAND...
+  local what="$1" out; shift
+  if out="$(runuser -u "$PLAIN" -- env LC_ALL=C "$@" 2>&1)"; then die "$PLAIN could $what"; fi
+  assert_contains "$out" "ermission denied" "$PLAIN, $what: not refused for its rights"
+}
+denied "read the config" cat "$CONFIG"
+denied "list the data folder" ls "$DATA"
+for f in master.key store.json acl.json ca.key server.key audit.log; do denied "read $f" cat "$DATA/$f"; done
+pid="$(main_pid)"
+if runuser -u "$PLAIN" -- systemctl stop phoenix </dev/null >/dev/null 2>&1; then die "$PLAIN could stop the service"; fi
+assert_eq "$(main_pid)" "$pid" "the service after $PLAIN tried to stop it"
+ok "an ordinary login cannot read its files or stop it"
+
+# --- Hardening, recorded ---
+score="$(systemd-analyze security phoenix.service 2>&1 | sed -n 's/.*Overall exposure level for phoenix.service: \([0-9.]*\).*/\1/p')"
+log "systemd-analyze security: exposure $score"
+awk -v s="$score" 'BEGIN { exit !(s != "" && s + 0 <= 2.0) }' || die "the unit's exposure is '$score', want 2.0 or less"
+
+# --- Restart, crash, and HTTPS under the hardening ---
+python3 - "$CONFIG" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d['https_listener']['enabled'] = True
+with open(p, 'r+') as f: f.seek(0); f.truncate(); json.dump(d, f, indent=2)
+PY
+systemctl restart phoenix
+for _ in $(seq 1 50); do health && break; sleep 0.2; done
+assert_secret "$(admin get e2e/one)" "$VALUE" "after a restart"
+curl -fsS --cacert "$DATA/ca.crt" -o /dev/null https://localhost:9443/v1/health || die "HTTPS"
+pid="$(main_pid)"
+kill -9 "$pid"
+for _ in $(seq 1 50); do [[ "$(main_pid)" != "$pid" && "$(main_pid)" != 0 ]] && health && break; sleep 0.2; done
+health || die "not back after a crash"
+assert_secret "$(admin get e2e/one)" "$VALUE" "after a crash"
+ok "survives a restart and a crash; HTTPS works under the unit's limits"
+
+# --- An upgrade the new version cannot run is refused, and changes nothing ---
+pid="$(main_pid)"; before="$(sha256sum </usr/local/bin/phoenix-server)"
+cp -p "$CONFIG" "$RUN_DIR/config.good"
+python3 - "$CONFIG" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d['tls'] = {'enabled': False}
+with open(p, 'r+') as f: f.seek(0); f.truncate(); json.dump(d, f, indent=2)
+PY
+if out="$(installer "$NEW" 2>&1)"; then die "an upgrade went ahead on a config the new version refuses"; fi
+assert_contains "$out" "nothing was changed"
+assert_eq "$(sha256sum </usr/local/bin/phoenix-server)" "$before" "the program after a refused upgrade"
+assert_eq "$(main_pid)" "$pid" "the old server after a refused upgrade"
+[[ ! -e /usr/local/bin/phoenix-server.new ]] || die "the refused version was left behind"
+cp -p "$RUN_DIR/config.good" "$CONFIG"
+ok "a config the new version refuses stops the upgrade before the old server stops"
+
+# --- The label check ---
+useradd --shell /bin/sh "$DOCKERISH"
+if ! getent group docker >/dev/null; then groupadd --system docker; MADE_DOCKER_GROUP=1; fi
+usermod -aG docker "$DOCKERISH"
+rc=0; out="$("$INSTALLER" --check "$PLAIN")" || rc=$?
+assert_eq "$rc" 0 "--check $PLAIN"
+assert_contains "$out" "Wall: $PLAIN"
+assert_not_contains "$out" "LABEL" "a plain login is a wall"
+rc=0; out="$("$INSTALLER" --check "$DOCKERISH")" || rc=$?
+assert_eq "$rc" 3 "--check $DOCKERISH"
+assert_contains "$out" "LABEL, NOT A WALL"
+assert_contains "$out" "in the docker group"
+assert_contains "$out" "gpasswd -d $DOCKERISH docker"
+if command -v sudo >/dev/null && [[ -d /etc/sudoers.d ]]; then
+  useradd --shell /bin/sh "$SUDOER"
+  printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$SUDOER" >"$SUDOERS"; chmod 0440 "$SUDOERS"
+  rc=0; out="$("$INSTALLER" --check "$SUDOER")" || rc=$?
+  assert_eq "$rc" 3 "--check $SUDOER"
+  assert_contains "$out" "NOPASSWD"
+  ok "the check calls a docker-group login and a passwordless-sudo login labels, and a plain one a wall"
+else
+  ok "the check calls a docker-group login a label and a plain one a wall (no sudo here to test)"
+fi
+
+# --- Upgrade to this build; the installer warns its docker-group caller ---
+out="$(SUDO_USER="$DOCKERISH" installer "$NEW" 2>&1)" || { redact <<<"$out" >&2; die "upgrade"; }
+assert_contains "$out" "is upgraded"
+assert_contains "$out" "LABEL, NOT A WALL" "the installer must warn a docker-group caller"
+cmp -s /usr/local/bin/phoenix-server "$RUN_DIR/new/phoenix-server" || die "the upgrade did not install this build"
+health || die "health after the upgrade"
+assert_secret "$(admin get e2e/one)" "$VALUE" "after the upgrade"
+dashboard_login "$URL" "$DASH" "$RUN_DIR/jar2" || die "the dashboard password after the upgrade"
+assert_eq "$(stat -c '%U:%G %a' "$CONFIG")" "root:phoenix 640" "$CONFIG after the upgrade"
+ok "upgraded $PREV to this build: same secrets, token and password"
+
+# --- Uninstall keeps the data; installing again picks it up ---
+installer "$NEW" --uninstall >/dev/null
+! systemctl is-active --quiet phoenix || die "still running after --uninstall"
+for path in /etc/systemd/system/phoenix.service /usr/local/bin/phoenix-server /usr/local/bin/phoenix; do
+  [[ ! -e "$path" ]] || die "$path is still there after --uninstall"
+done
+for path in "$CONFIG" "$DATA/master.key" "$DATA/store.json" "$DATA/acl.json"; do
+  [[ -e "$path" ]] || die "--uninstall removed $path"
+done
+getent passwd phoenix >/dev/null || die "--uninstall removed the login"
+installer "$NEW" >/dev/null
+health || die "health after installing again"
+assert_secret "$(admin get e2e/one)" "$VALUE" "after uninstalling and installing again"
+ok "--uninstall keeps the data, and installing again uses it"
+
+# --- Purge asks, then removes everything ---
+if printf 'no\n' | "$INSTALLER" --purge >/dev/null 2>&1; then die "--purge went ahead without the confirmation"; fi
+[[ -e "$DATA/master.key" ]] || die "a refused --purge deleted data"
+systemctl is-active --quiet phoenix || die "a refused --purge stopped the service"
+printf 'delete everything\n' | "$INSTALLER" --purge >/dev/null
+for path in /etc/phoenix "$DATA" /etc/systemd/system/phoenix.service /usr/local/bin/phoenix-server; do
+  [[ ! -e "$path" ]] || die "$path is still there after --purge"
+done
+! getent passwd phoenix >/dev/null || die "the login is still there after --purge"
+! getent group phoenix >/dev/null || die "the group is still there after --purge"
+ok "--purge removes everything, only after the typed confirmation"
+ok "Scenario 31 PASS"

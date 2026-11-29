@@ -29,6 +29,16 @@ docker build -t phoenix:dryrun .
 scripts/quickstart-smoke.sh --docker phoenix:dryrun
 ```
 
+On a throwaway Linux VM with systemd (never your own machine: it adds a
+`phoenix` login and service), check the single-machine installer against the
+same snapshot. It asks for the dashboard password; then remove it again:
+
+```bash
+sudo env PHOENIX_VERSION="v$V" PHOENIX_BASE_URL=http://127.0.0.1:18765 bash scripts/install-server.sh
+curl -fsS http://127.0.0.1:9090/v1/health
+printf 'delete everything\n' | sudo bash scripts/install-server.sh --purge
+```
+
 Stop the `http.server` afterwards. The CI `docker` job also builds both
 platforms without pushing on every PR.
 
@@ -60,6 +70,7 @@ Then check the real installer end to end:
 ```bash
 PHOENIX_VERSION=vX.Y.Z INSTALL_DIR=/tmp/phx-bin sh scripts/install.sh
 /tmp/phx-bin/phoenix-server --version
+tar -tzf phoenix_X.Y.Z_linux_amd64.tar.gz | grep scripts/install-server.sh
 ```
 
 ## 4) Verify Docker Publish
