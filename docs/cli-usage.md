@@ -308,6 +308,24 @@ If `set-token` answers that it could not be saved (full disk), the same goes as 
 `create --force`: the old token has ended and the new one is not in force, except
 that your own old token goes on working.
 
+## Permissions and rules, live
+
+```bash
+# No token and no restart needed. At once with admin on "agents"/"policy";
+# with ask there it waits for a person on the dashboard's Requests page.
+phoenix agent permissions courier                                  # show
+phoenix agent permissions courier add "infra/key:read_value" --reason "deploys"
+phoenix agent permissions courier remove "infra/key"
+phoenix policy rules
+phoenix policy set "app/*" --source-ip 192.0.2.10 --require-sealed
+phoenix changes                    # waiting and applied
+phoenix changes status chr_...     # did a person answer?
+phoenix changes undo chg_...
+phoenix reload acl                 # after a hand edit, instead of a restart
+```
+
+See [Permission changes](permission-changes.md).
+
 ## Machines
 
 A machine that runs Phoenix's [local service](local-service.md) has a key of its own, and each of

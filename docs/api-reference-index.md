@@ -79,8 +79,34 @@ Query params:
 - `token` (required)
 - `permissions` (array of `{path, actions[]}`; validated server-side)
 
+With `?force=true`, a change to the permissions that would need a person (see
+[Permission changes](permission-changes.md)) is refused with 403; use the
+permissions route below.
+
 Deleting an agent, or updating it with a different token, ends its role sessions
 (see [Session identity](session-identity.md#ended-with-the-agents-token)).
+
+## Live permission and rule changes
+
+Admin routes (no session tokens). Who may: `admin` on `agents` / `policy` applies
+at once; `ask` there files the change for a person (202). Details:
+[Permission changes](permission-changes.md).
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/v1/agents/{name}/permissions` | `permissions` (rules a change works on) and `always` (from Always answers). Own always; others with admin or ask on `agents` |
+| POST | `/v1/agents/{name}/permissions` | `{"op": "add"\|"remove"\|"set", "permissions": [{path, actions}], "reason": "..."}`. For remove, no actions removes the rule on that path. 200 `applied` (with `change`) or `unchanged`; 202 `asked` (with `request`) |
+| GET | `/v1/policy/rules` | `rules` and the `file` they are saved to (admin or ask on `policy`) |
+| POST | `/v1/policy/rules` | `{"op": "set", "path": "app/*", "rule": {"source_ip": [...], "require_sealed": true, "allow_unseal": false}}` or `{"op": "remove", "path": ...}`. Same answers |
+| GET | `/v1/changes?n=50` | `changes` (applied, newest first) and `requests`. Without a right on agents or policy: only your own requests |
+| GET | `/v1/changes/requests/{id}` | One request (`chr_...`): `pending`, `approved` (with `change_id`), `denied`, `expired` or `failed` |
+| POST | `/v1/changes/{id}/undo` | Undo `chg_...`. 409 names what changed the same thing since |
+| POST | `/v1/reload` | `{"file": "acl"\|"policy"}`: load a hand-edited file after the start-up check |
+
+Refusals: 409 for a hand edit not loaded yet (names `phoenix reload`), for a
+subject that changed since, and for a server without a policy file; 400 for a
+change the next start would refuse or that leaves nobody able to change
+permissions.
 
 ## Key management
 

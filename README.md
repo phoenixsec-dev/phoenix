@@ -145,6 +145,7 @@ For the full first-run walkthrough, see [Getting Started](docs/getting-started.m
 | Session tokens and role-based access | [Session Identity](docs/session-identity.md) |
 | Operator dashboard (browser UI) | [Dashboard](docs/dashboard.md) |
 | Per-path policy and attestation | [Policy and Attestation](docs/policy-and-attestation.md) |
+| Changing permissions and rules without a restart | [Permission Changes](docs/permission-changes.md) |
 | Sealed responses and multi-agent | [Sealed Responses](docs/sealed-responses.md) / [Multi-Agent Setup](docs/multi-agent-setup.md) |
 | MCP, SDKs, OpenClaw, API | [Integrations](docs/integrations.md) |
 | Key rotation and emergency access | [Key Management](docs/key-management.md) |

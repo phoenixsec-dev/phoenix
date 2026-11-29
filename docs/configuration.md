@@ -35,7 +35,8 @@ phoenix-server --check-config --config /data/config.json
 | `audit.path` | Audit log file | `/data/audit.log` |
 | `audit.rotate_mb` | Rotate the audit log at this size; archives are kept forever. Negative = never rotate. See [Audit log rotation](#audit-log-rotation) | `50` |
 | `auth.bearer.enabled` | Bearer token auth; must stay `true` (it is the only way to log in) | `true` |
-| `policy.path` | Attestation policy file (optional) | — |
+| `policy.path` | Attestation policy file (optional). Rules in it can be changed live ([Permission changes](permission-changes.md)) | `--init`: `<dir>/policy.json`; else — |
+| `permission_changes.self_widen` | Whether an agent with `admin` on `agents` may give itself more at once (`"live"`) or a person approves that (`"ask"`). See [Permission changes](permission-changes.md) | `ask` |
 | `session.enabled` | Enable session identity | `false` |
 | `session.ttl` | Default session lifetime | `1h` |
 | `session.roles` | Named role definitions (see below) | — |
