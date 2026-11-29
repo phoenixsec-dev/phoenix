@@ -182,8 +182,10 @@ log can't be written, a live change is refused rather than made unlogged. The
 one exception is `--force` that really replaces an agent's existing token: it
 goes ahead without the attempt line, so a token being replaced never keeps
 working, and its other lines are written if they can be. If its save then fails
-too, another agent's old and new tokens both stop working until the save works;
-your own old token keeps working, so that you can try again. `--force` with the
+too, another agent's old and new tokens both stop working: once there is room,
+run the replacement again to put the new token in force (a restart before
+Phoenix has saved that the old token ended may bring the old token back). Your
+own old token keeps working, so that you can try again. `--force` with the
 same token, or an agent's first token, is refused like a live change:
 
 | Field | What |

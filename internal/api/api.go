@@ -1467,7 +1467,6 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 					}
 					return prior(a, cfg)
 				}
-				log.Printf("WARNING: --force on %q replaces a token without its attempt line: %v", req.Name, err)
 			}
 		}
 		// Try update first; if agent doesn't exist, fall through to add
@@ -1481,6 +1480,9 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 			s.auditAgentChange(r, info.Agent, "update-agent", req.Name, labels, "")
 			reply := map[string]any{"status": "ok", "agent": req.Name, "action": "updated", "identity": s.identityOf(req.Name)}
 			if cl != nil {
+				if !cl.attempted {
+					log.Printf("WARNING: --force replaced the token of %q without its .attempt audit line (the audit log could not be written)", req.Name)
+				}
 				c, warn := cl.finish(false)
 				reply["change_id"] = c.ID
 				if warn != "" {
