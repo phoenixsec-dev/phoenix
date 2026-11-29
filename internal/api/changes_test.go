@@ -554,8 +554,8 @@ func TestReloadRefusesTokenSetMeanwhile(t *testing.T) {
 		}
 		os.WriteFile(path, edited, 0600)
 	}
-	if code, body := e.do("POST", "/v1/reload", "admin-token", `{"file":"acl"}`); code == 200 {
-		t.Errorf("reload went through: %s", failBody(body))
+	if code, body := e.do("POST", "/v1/reload", "admin-token", `{"file":"acl"}`); code != http.StatusConflict || !strings.Contains(body, "changed while the file was loading") {
+		t.Errorf("reload: %d %s, want 409 naming the token change", code, failBody(body))
 	}
 	if name, err := e.srv.acl.Authenticate("old-token"); err == nil {
 		t.Errorf("the old token of %s works again", name)
