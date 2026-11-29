@@ -48,7 +48,7 @@ var (
 	ErrLastManager = errors.New("refused: afterwards no identity with a token could change permissions (admin on \"agents\"); give another one that right first")
 	// ErrNotSavedYet means earlier changes are still waiting to be saved, so the
 	// file on disk is not what is in force and cannot be reloaded over it.
-	ErrNotSavedYet = errors.New("there are access list changes Phoenix it could not save yet (a full disk?); free the disk and try again in a minute")
+	ErrNotSavedYet = errors.New("there are access list changes Phoenix could not save yet (a full disk?); free the disk and try again in a minute")
 	// ErrNothingToLoad means the file on disk is what is in force already.
 	ErrNothingToLoad = errors.New("the ACL file has not changed since Phoenix read it: nothing to load")
 )
