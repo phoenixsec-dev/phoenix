@@ -107,7 +107,7 @@ func TestConfigLinesDoWhatTheySay(t *testing.T) {
 					}
 					cfg := loadConfig(t, strings.Replace(string(edited), "<from phoenix-server --hash-password>", hash, 1))
 					// (A fixture whose certificate is made up is not checked: see checkEdits.)
-					if err := cfg.Validate(); err != nil && refused([]byte(content), "config.json") == "" {
+					if err := cfg.Validate(); err != nil && refused([]byte(content), "config.json", nil) == "" {
 						t.Errorf("%s: after %s %s: %v", f.Name, f.How, f.Line, err)
 					}
 					// A line for the row's own setting turns it the other way.

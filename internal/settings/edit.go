@@ -3,6 +3,7 @@ package settings
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 
@@ -21,10 +22,11 @@ const hashStandIn = "$2a$10$standinstandinstandinstandinstandinstandinstandinsta
 // checkEdits replaces the line of every feature whose edit the server would
 // refuse, or that can't be tried on this file, with what to do instead.
 func checkEdits(cfg *config.Config, groups []Group) {
-	// A file the check refuses already (a certificate gone since the start)
-	// would make every change look refused: then nothing is said.
-	if cfg.Raw() != nil && refused(cfg.Raw(), cfg.File()) != "" {
-		return
+	// A file the check refuses already (a certificate gone since the start):
+	// every change waits for that.
+	already := ""
+	if cfg.Raw() != nil {
+		already = refused(cfg.Raw(), cfg.File(), nil)
 	}
 	for _, g := range groups {
 		for i, f := range g.Features {
@@ -38,7 +40,11 @@ func checkEdits(cfg *config.Config, groups []Group) {
 				continue
 			}
 			edited = []byte(strings.ReplaceAll(string(edited), "<from phoenix-server --hash-password>", hashStandIn))
-			if setting := refused(edited, cfg.File()); setting != "" {
+			setting := already
+			if setting == "" {
+				setting = refused(edited, cfg.File(), cfg.Raw())
+			}
+			if setting != "" {
 				g.Features[i].How = fmt.Sprintf("First fix %s in the config file: with this change the server would refuse the config. phoenix-server --check-config says why.", setting)
 				g.Features[i].Line = ""
 			}
@@ -47,13 +53,18 @@ func checkEdits(cfg *config.Config, groups []Group) {
 }
 
 // settingName is the setting a startup error starts with ("session.ttl: ...").
-var settingName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*`)
+// Only the first two parts: a third can be a name the owner chose (a role, a
+// machine), which the list must not repeat.
+var settingName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?`)
 
 // refused runs the checks --check-config runs that need no secrets (Validate,
 // and the HTTPS certificate when it is on) and names the setting the server
 // would refuse, or "". Never the error itself: it can quote what was typed in
 // the file, and this list reaches agents.
-func refused(data []byte, file string) string {
+//
+// before is the file as it is: a certificate path the suggestion brought in
+// (one that is not in before) is a placeholder and is not loaded.
+func refused(data []byte, file string, before []byte) string {
 	c, err := config.Parse(data, file)
 	if err != nil {
 		return "the file's JSON"
@@ -65,7 +76,16 @@ func refused(data []byte, file string) string {
 		return "a setting"
 	}
 	hl := c.HTTPSListener
-	if hl.Enabled && !strings.HasPrefix(hl.Cert, "/path/to/") && !strings.HasPrefix(hl.Key, "/path/to/") {
+	brought := func(p string) bool {
+		return before != nil && strings.HasPrefix(p, "/path/to/") && !strings.Contains(string(before), p)
+	}
+	if hl.Enabled && !brought(hl.Cert) && !brought(hl.Key) {
+		// Only files: reading a pipe would hang the page.
+		for _, p := range []string{hl.Cert, hl.Key} {
+			if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
+				return "https_listener.cert and https_listener.key"
+			}
+		}
 		if _, _, err := ca.LoadServerPair(hl.Cert, hl.Key); err != nil {
 			return "https_listener.cert and https_listener.key"
 		}
@@ -78,6 +98,11 @@ func refused(data []byte, file string) string {
 func applyEdit(raw []byte, f Feature) (out []byte, ok bool) {
 	content := string(raw)
 	block, _, _ := strings.Cut(f.Key, ".")
+	// A block written twice (in any case): the decoder merges them, a person
+	// could edit either. Not tried.
+	if len(regexp.MustCompile(`(?i)"`+block+`"\s*:`).FindAllStringIndex(content, -1)) > 1 {
+		return nil, false
+	}
 	name := regexp.MustCompile(`"(\w+)":`).FindStringSubmatch(f.Line)
 	if name == nil {
 		return nil, false

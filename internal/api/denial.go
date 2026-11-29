@@ -241,7 +241,7 @@ func (s *Server) writeDataDenial(w http.ResponseWriter, r *http.Request, info *a
 	case "SESSION_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED", CodeSessionsOff, CodeLocalServiceOff:
 		// The session stopped being valid while this request ran.
 		s.auditDenied(r, info, action, path, ip, reason)
-		handleAuthError(w, &sessionAuthError{code: reason, err: errors.New("the session is no longer valid")})
+		handleAuthError(w, &sessionAuthError{code: reason, err: errors.New(endedText(reason))})
 	case reasonTokenReplaced:
 		// The token stopped being the agent's while this request ran.
 		s.auditDenied(r, info, action, path, ip, reason)
@@ -279,6 +279,17 @@ func (s *Server) writeDataDenial(w http.ResponseWriter, r *http.Request, info *a
 	}
 }
 
+// endedText says why a login that was fine when the request came in no longer is.
+func endedText(reason string) string {
+	switch reason {
+	case CodeSessionsOff:
+		return errSessionsOff.Error()
+	case CodeLocalServiceOff:
+		return "the local service is switched off on this server"
+	}
+	return "the session is no longer valid"
+}
+
 // resolveDenial maps a dataAccess reason to the per-ref code and the legacy
 // errors-map message used by /v1/resolve.
 func resolveDenial(reason string) (code, msg string) {
@@ -288,7 +299,7 @@ func resolveDenial(reason string) (code, msg string) {
 	case "session_action":
 		return CodeActionDenied, "action read_value not permitted by session role"
 	case "SESSION_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED", CodeSessionsOff, CodeLocalServiceOff:
-		return reason, "the session is no longer valid"
+		return reason, endedText(reason)
 	case grant.ReasonGrantExpired:
 		return CodeGrantExpired, "access denied: temporary grant has ended"
 	case grant.ReasonGrantUsedUp:

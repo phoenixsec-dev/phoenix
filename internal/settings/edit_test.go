@@ -1,0 +1,58 @@
+package settings
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+// A name the owner chose (a role) is never repeated in the list.
+func TestRefusalNamesNoChosenName(t *testing.T) {
+	l := Features(loadConfig(t, `{"session": {"enabled": false, "roles": {"fakemarker": {}}}}`), noSwitches(t), "")
+	b, _ := json.Marshal(l)
+	if strings.Contains(string(b), "fakemarker") || !strings.Contains(feature(t, l, "Agent sessions and roles").How, "session.roles") {
+		t.Errorf("%s", feature(t, l, "Agent sessions and roles").How)
+	}
+}
+
+// A block written twice in different case is not tried, and a pipe where a
+// certificate should be refuses at once instead of hanging the page.
+func TestEditsThatCantBeTried(t *testing.T) {
+	l := Features(loadConfig(t, `{"session": {"enabled": false}, "SESSION": {"enabled": false}}`), noSwitches(t), "")
+	if f := feature(t, l, "Agent sessions and roles"); f.Line != "" || !strings.Contains(f.How, "by hand") {
+		t.Errorf("twice: %q %q", f.How, f.Line)
+	}
+	dir := t.TempDir()
+	pipe := filepath.Join(dir, "cert")
+	if err := syscall.Mkfifo(pipe, 0600); err != nil {
+		t.Skip(err)
+	}
+	cfg := `{"https_listener": {"enabled": false, "listen": "127.0.0.1:1", "cert": "` + pipe + `", "key": "` + pipe + `"}}`
+	if f := feature(t, Features(loadConfig(t, cfg), noSwitches(t), ""), "HTTPS"); f.Line != "" || !strings.Contains(f.How, "https_listener.cert") {
+		t.Errorf("pipe: %q", f.How)
+	}
+	// A certificate gone since the start: every change waits for it.
+	gone := `{"https_listener": {"enabled": true, "listen": "127.0.0.1:1", "cert": "/nonexistent/c", "key": "/nonexistent/k"}, "session": {"enabled": false, "ttl": "soon"}}`
+	if f := feature(t, Features(loadConfig(t, gone), noSwitches(t), ""), "Agent sessions and roles"); f.Line != "" || !strings.Contains(f.How, "https_listener.cert") {
+		t.Errorf("gone: %q", f.How)
+	}
+}
+
+// Something that turned up at the settings path after the start is not
+// replaced, and nothing changes.
+func TestSaveLeavesAPipeAlone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.json")
+	s := Open(path)
+	if err := syscall.Mkfifo(path, 0600); err != nil {
+		t.Skip(err)
+	}
+	if err := s.Set(Always, false); err == nil || s.Off(Always) {
+		t.Errorf("saved over a pipe: %v", err)
+	}
+	if fi, _ := os.Lstat(path); fi.Mode()&os.ModeNamedPipe == 0 {
+		t.Error("the pipe is gone")
+	}
+}

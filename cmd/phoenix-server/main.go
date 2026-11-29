@@ -250,6 +250,14 @@ func main() {
 		log.Printf("  Policy: %s (%d rules)", cfg.Policy.Path, len(pe.Rules()))
 	}
 
+	// What the dashboard's Settings page switched off. It applies whether or not
+	// the dashboard is on now.
+	switches := settings.Open(cfg.SettingsStorePath())
+	logSwitches(switches)
+	shownConfig := realConfigPath(resolveConfigPath(*configPath))
+	features := func() settings.List { return settings.Features(cfg, switches, shownConfig) }
+	srv.SetSettings(switches, features)
+
 	// Initialize session identity if enabled
 	var sessionStore *session.Store
 	if cfg.Session.Enabled {
@@ -274,7 +282,7 @@ func main() {
 		}
 		srv.SetSessionRoles(cfg.Session.Roles)
 		defer sessionStore.Stop()
-		log.Printf("  Sessions: enabled (roles=%d, ttl=%s, saved in %s, %d loaded)",
+		log.Printf("  Sessions: %s (roles=%d, ttl=%s, saved in %s, %d loaded)", onUnless(switches.Off(settings.Sessions)),
 			len(cfg.Session.Roles), sessionTTL, cfg.SessionStorePath(), sessionStore.ActiveCount())
 		if sessionSigningKey == nil {
 			log.Printf("  WARNING: no master key (backend %s): role sessions use a random key and end at every restart; clients re-mint", cfg.Backend())
@@ -282,14 +290,6 @@ func main() {
 	} else {
 		log.Printf("  Sessions: disabled")
 	}
-
-	// What the dashboard's Settings page switched off. It applies whether or not
-	// the dashboard is on now.
-	switches := settings.Open(cfg.SettingsStorePath())
-	logSwitches(switches)
-	shownConfig := realConfigPath(resolveConfigPath(*configPath))
-	features := func() settings.List { return settings.Features(cfg, switches, shownConfig) }
-	srv.SetSettings(switches, features)
 
 	// Request-use grants. The store is always opened (it only creates
 	// grants.json on the first change), so listing and revoking keep working
@@ -319,7 +319,8 @@ func main() {
 			log.Fatalf("loading SSH CA key: %v", err)
 		default:
 			srv.SetSSHCA(ca, cfg.SSHCAHosts())
-			log.Printf("SSH certificates: enabled for %d host(s), new key=%v, CA %s", len(cfg.SSHCA.Hosts), created, sshca.PublicKey(ca))
+			log.Printf("SSH certificates: %s for %d host(s), new key=%v, CA %s", onUnless(switches.Off(settings.SSHLogins) || !srv.AccessRequestSettings().Enabled),
+				len(cfg.SSHCA.Hosts), created, sshca.PublicKey(ca))
 		}
 	}
 
@@ -970,6 +971,14 @@ func logNotifyToken(cfg *config.Config) {
 	}
 }
 
+// onUnless is "enabled", or what the Settings page made of it.
+func onUnless(off bool) string {
+	if off {
+		return "off on the Settings page"
+	}
+	return "enabled"
+}
+
 // logSwitches says at startup what the Settings page switched off, or that its
 // file cannot be used.
 func logSwitches(switches *settings.Store) {
@@ -991,7 +1000,7 @@ func logReveal(cfg *config.Config, switches *settings.Store) {
 		log.Printf("  Dashboard: showing secrets is off (dashboard.reveal)")
 		return
 	}
-	if switches.Off(settings.Reveal) {
+	if switches.Off(settings.Reveal) || switches.Off(settings.FindSecrets) {
 		log.Printf("  Dashboard: showing secrets is off (Settings page)")
 		return
 	}

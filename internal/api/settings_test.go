@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -330,7 +331,54 @@ func TestSwitchesReachRequestsUnderWay(t *testing.T) {
 		t.Error("an SSH request was filed")
 	}
 	g := &grant.Grant{ID: "gnt_x", MaxUses: 1}
-	if r := e.srv.useGrants(&authInfo{Agent: "deployer"}, "ip", grant.ActionSSHLogin, []string{"ssh/build-1"}, []*grant.Grant{g}, false); r[0] != reasonRequestsOff {
+	if r := e.srv.useGrants(&authInfo{Agent: "deployer"}, "ip", grant.ActionSSHLogin, []string{"ssh/build-1"}, []*grant.Grant{g}, false); r[0] != reasonSSHOff {
 		t.Errorf("use: %v", r)
+	}
+}
+
+// Any read by a session or a local service that is switched off while it runs
+// gets the refusal in place of its answer; a write already made is answered.
+func TestLastCheckBeforeTheAnswer(t *testing.T) {
+	e := newGrantEnv(t)
+	sw := e.switches(t)
+	e.addSessions(t)
+	tok := e.mintSession(t, "")
+	e.srv.backend = switchingBackend{e.srv.backend, func() { sw.Set(settings.Sessions, false) }}
+	for _, c := range [][3]string{{"GET", "/v1/secrets/dev/db", ""}, {"POST", "/v1/resolve", `{"refs":["phoenix://dev/db"]}`}, {"POST", "/v1/resolve?dry_run=true", `{"refs":["phoenix://dev/db"]}`}} {
+		sw.Set(settings.Sessions, true)
+		w := e.do(c[0], c[1], tok, c[2])
+		if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), CodeSessionsOff) || strings.Contains(w.Body.String(), "dev-db-value") || strings.Contains(w.Body.String(), `"ok"`) {
+			t.Errorf("%s %s: %d %s", c[0], c[1], w.Code, failBody(w.Body.String()))
+		}
+	}
+	// A read that never touches the backend: the answer is still checked.
+	sw.Set(settings.Sessions, true)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/v1/whoami", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req = withRequestCaller(req)
+	cw := e.srv.lastCheck(rec, req)
+	if _, err := e.srv.authenticateInfo(req); err != nil {
+		t.Fatal(err)
+	}
+	sw.Set(settings.Sessions, false)
+	cw.WriteHeader(http.StatusOK)
+	cw.Write([]byte(`{"role":"wide"}`))
+	if rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "wide") {
+		t.Errorf("whoami: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A machine's read switched off after the gate let it in gets the gate's own
+// refusal, which the local service recognizes.
+func TestLocalServiceSwitchedOffAfterTheGate(t *testing.T) {
+	e := newMachineEnv(t, false)
+	sw := settings.Open(filepath.Join(t.TempDir(), "s.json"))
+	e.srv.SetSettings(sw, nil)
+	e.srv.afterMachineAuth = func() { sw.Set(settings.LocalService, false) }
+	a := e.resolve("test/a")
+	e.want(a, http.StatusServiceUnavailable, CodeLocalServiceOff)
+	if a.hdr.Get(machineDenialHeader) == "" || strings.Contains(a.body, "synthetic-value") {
+		t.Error("not the gate's refusal, or the value went out")
 	}
 }

@@ -229,10 +229,14 @@ func grantAuditMetadata(r *http.Request, g *grant.Grant) map[string]string {
 func (s *Server) useGrants(info *authInfo, ip, action string, paths []string, gs []*grant.Grant, allOrNone bool) []string {
 	reasons := make([]string, len(paths))
 	defer s.switches.Hold()()
-	if !s.grantsOn() || (action == grant.ActionSSHLogin && !s.sshOn()) {
+	if off := !s.grantsOn(); off || (action == grant.ActionSSHLogin && !s.sshOn()) {
+		reason := reasonRequestsOff
+		if !off {
+			reason = reasonSSHOff
+		}
 		for i, g := range gs {
 			if g != nil {
-				reasons[i] = reasonRequestsOff
+				reasons[i] = reason
 			}
 		}
 		return reasons
@@ -263,6 +267,9 @@ const reasonUseNotSaved = "grant_use_not_saved"
 // reasonRequestsOff is useGrants' reason when access requests were switched off
 // after the grant was matched.
 const reasonRequestsOff = "requests_off"
+
+// reasonSSHOff is the same for SSH logins alone.
+const reasonSSHOff = "ssh_off"
 
 // spend calls the store only when there is something to spend, so a
 // server without a grant store never needs one.
@@ -759,6 +766,10 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 		Current: func() bool { return s.sessionCredentialCurrent(info.Agent, info.SessionFP) },
 	})
 	if !on { // switched off while the body was on its way
+		if sshLogin && s.grantsOn() {
+			reject(CodeNotRequestable, "SSH logins are switched off on this server", http.StatusForbidden)
+			return
+		}
 		writeAccessError(w, CodeRequestsDisabled, "access requests are turned off on this server", http.StatusNotImplemented)
 		return
 	}

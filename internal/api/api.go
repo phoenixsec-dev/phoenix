@@ -350,6 +350,7 @@ func (s *Server) SetDashboard(h http.Handler) {
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = withRequestCaller(r)
+	w = s.lastCheck(w, r)
 	if hasMachineScheme(r) {
 		s.serveMachine(w, r)
 		return
@@ -492,6 +493,9 @@ func (s *Server) authenticateInfo(r *http.Request) (*authInfo, error) {
 			labels = a.Labels
 		}
 		identifyCaller(r, info, labels)
+		if rc, ok := r.Context().Value(callerKey{}).(*requestCaller); ok {
+			rc.session = true
+		}
 		return info, nil
 	}
 
@@ -882,17 +886,14 @@ func (s *Server) writeLoginEnded(w http.ResponseWriter, r *http.Request, info *a
 		return false
 	}
 	s.auditDenied(r, info, "request", r.Method+" "+r.URL.Path, clientIP(r), reason)
+	if reason == CodeLocalServiceOff {
+		s.refuseLocalServiceOff(w, r)
+		return true
+	}
 	if reason == reasonTokenReplaced {
 		handleAuthError(w, acl.ErrUnauthorized)
 	} else {
-		msg := "the session is no longer valid"
-		switch reason {
-		case CodeSessionsOff:
-			msg = errSessionsOff.Error()
-		case CodeLocalServiceOff:
-			msg = "the local service is switched off on this server"
-		}
-		handleAuthError(w, &sessionAuthError{code: reason, err: errors.New(msg)})
+		handleAuthError(w, &sessionAuthError{code: reason, err: errors.New(endedText(reason))})
 	}
 	return true
 }

@@ -299,6 +299,11 @@ func (s *Store) saveOrUndo(next *state) error {
 	if len(data) >= maxFileSize {
 		return errors.New("too much to save") // the next start would not read it
 	}
+	// Saving replaces whatever is at the path. Something else that turned up
+	// there since the start (a pipe, a socket) stays.
+	if fi, err := os.Lstat(s.path); err == nil && !fi.Mode().IsRegular() {
+		return errors.New("something that is not a settings file is at its path")
+	}
 	err = fsutil.WriteFileAtomicStrictOps(s.path, append(data, '\n'), 0600, s.ops)
 	if err != nil && !errors.Is(err, fsutil.ErrDirSyncFailed) {
 		return err

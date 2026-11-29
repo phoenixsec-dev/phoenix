@@ -152,6 +152,10 @@ func (s *Server) denySSHSign(w http.ResponseWriter, r *http.Request, info *authI
 		s.auditDeniedMetadata(info, "ssh.sign", path, ip, reason, callerAuditMetadata(r))
 		writeAccessError(w, CodeRequestsDegraded, "your approval could not be used right now; no certificate was issued", http.StatusServiceUnavailable)
 		return
+	case reasonSSHOff:
+		s.auditDeniedMetadata(info, "ssh.sign", path, ip, reason, callerAuditMetadata(r))
+		writeAccessError(w, CodeNotFound, "no such SSH host on this server", http.StatusNotFound)
+		return
 	case reasonRequestsOff:
 		s.auditDeniedMetadata(info, "ssh.sign", path, ip, reason, callerAuditMetadata(r))
 		writeAccessError(w, CodeRequestsDisabled, "access requests are turned off on this server", http.StatusNotImplemented)

@@ -411,9 +411,9 @@ dashboard password cannot get past what the config allows.
 | Request, look and settings alerts | has a `notify_url` (look alerts: `notify_on_reveal` not `false`) | No message. Turning one off sends a last one first |
 | Secret names in request alerts | has `notify_include_paths: true` | The names are left out |
 | Link in alerts | has a `notify_dashboard_url` | The link is left out |
-| Agent sessions and roles | has `session.enabled: true` | No new sessions; session tokens are refused until it is on again |
+| Agent sessions and roles | has `session.enabled: true` | No new sessions; session tokens get `SESSIONS_OFF` until it is on again, also for a read already under way |
 | SSH logins | has `ssh_ca.enabled: true` | Nothing is signed; open logins end within about 30 seconds |
-| Local service | always | Every machine's local service gets `LOCAL_SERVICE_OFF` |
+| Local service | always | Every machine's local service gets `LOCAL_SERVICE_OFF` (its callers see `NOT_SET_UP`), also for a read already under way |
 | Reverse proxies | lists `trusted_proxies` | `X-Forwarded-For` is ignored; every visitor counts as the proxy |
 
 No switch: the audit log (always written), the dashboard and HTTPS (switching

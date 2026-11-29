@@ -168,6 +168,10 @@ func (s *Server) serveMachine(w http.ResponseWriter, r *http.Request) {
 	}
 	s.machineRL.recordSuccess(ip)
 	if op.ID == localops.Config {
+		if s.switches.Off(settings.LocalService) { // switched off while the key was checked
+			refuse(http.StatusServiceUnavailable, CodeLocalServiceOff, "the local service is switched off on this server")
+			return
+		}
 		s.writeMachineConfig(w, m, state)
 		return
 	}

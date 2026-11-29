@@ -15,10 +15,11 @@ import (
 
 // The Settings page: every feature, whether it is on, and how to change it.
 //
-// The config file allows; this page switches within it. It can switch off what
-// the config allows and undo that, and nothing else, so a stolen dashboard
-// password cannot widen what the owner allowed. Every change needs a recently
-// typed password, an audit line first, and alerts the owner.
+// The config file allows; this page switches within it. A switch only moves its
+// feature to the safe side and back, so a stolen dashboard password cannot widen
+// what the owner allowed. Every change needs a recently typed password and an
+// audit line first. It alerts the owner unless settings alerts are off; an alert
+// being turned off always sends its own last one.
 
 // maxSettingForm caps a POST here.
 const maxSettingForm = 4 << 10
