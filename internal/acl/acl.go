@@ -55,6 +55,7 @@ var (
 		ActionWrite:     true,
 		ActionDelete:    true,
 		ActionAdmin:     true,
+		ActionAsk:       true,
 	}
 )
 
@@ -75,7 +76,7 @@ func ValidatePermissions(perms []Permission) error {
 				return fmt.Errorf("path %q: %s", p.Path, removedReadMsg)
 			}
 			if !ValidActions[a] {
-				return fmt.Errorf("invalid action %q for path %q (valid: list, read_value, write, delete, admin)", a, p.Path)
+				return fmt.Errorf("invalid action %q for path %q (valid: list, read_value, write, delete, admin, ask)", a, p.Path)
 			}
 		}
 	}
@@ -133,6 +134,10 @@ type ACL struct {
 
 	unsavedSerials bool            // a serial was given out since the last good save
 	unsavedTokens  map[string]bool // identities whose lost token may still be in the file (machine.go)
+
+	// diskSum is what the file held when Phoenix last read or wrote it
+	// (fileSum), so a hand edit since then is noticed (permissions.go).
+	diskSum string
 }
 
 // New creates a new ACL from a config file.
@@ -165,22 +170,28 @@ func (a *ACL) load(mustExist bool) error {
 	if err != nil {
 		return fmt.Errorf("reading ACL file: %w", err)
 	}
+	config, err := parseACL(data)
+	if err != nil {
+		return err
+	}
+	a.config, a.diskSum = config, fileSum(data)
+	return nil
+}
 
+// parseACL is how the server reads an ACL file at start. A live change and a
+// reload run it too, so neither can leave a file the next start refuses.
+func parseACL(data []byte) (*ACLConfig, error) {
 	var config ACLConfig
 	if err := json.Unmarshal(data, &config); err != nil {
-		return fmt.Errorf("parsing ACL file: %w", err)
+		return nil, fmt.Errorf("parsing ACL file: %w", err)
 	}
-
 	if config.Agents == nil {
 		config.Agents = make(map[string]Agent)
 	}
-
 	if err := refuseRemovedRead(&config); err != nil {
-		return err
+		return nil, err
 	}
-
-	a.config = &config
-	return nil
+	return &config, nil
 }
 
 // Save writes the ACL config to disk.
@@ -212,8 +223,12 @@ func (a *ACL) saveLocked() error {
 	}
 
 	if err := a.writeFile(a.path, data, 0600); err != nil {
+		if errors.Is(err, fsutil.ErrDirSyncFailed) { // the file has it
+			a.diskSum = fileSum(data)
+		}
 		return fmt.Errorf("writing ACL file: %w", err)
 	}
+	a.diskSum = fileSum(data)
 	a.unsaved, a.dirty = nil, false
 	a.unsavedSerials, a.unsavedTokens = false, nil
 

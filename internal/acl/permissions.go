@@ -1,0 +1,444 @@
+package acl
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/phoenixsec/phoenix/internal/fsutil"
+)
+
+// Live permission changes: an admin (or a person approving an agent's request)
+// changes one identity's rules while the server runs. The token, the serial,
+// the labels and the sessions stay as they are. Rules that came from an
+// "always" answer are left alone: the Requests page owns those.
+//
+// Every change is checked as the next start would check the file (parseACL),
+// refuses to overwrite a hand edit Phoenix has not loaded, and keeps at least
+// one identity that can still change permissions.
+
+// ActionAsk lets an identity ask for a change to "agents" (permissions) or
+// "policy" (rules for secrets). A person approves it on the dashboard. admin
+// on the same path makes the change at once instead.
+const ActionAsk Action = "ask"
+
+// PathAgents and PathPolicy are the rule paths that hold the rights to change
+// permissions and policy rules.
+const (
+	PathAgents = "agents"
+	PathPolicy = "policy"
+)
+
+var (
+	// ErrEditedOnDisk means the ACL file changed on disk since Phoenix read or
+	// wrote it, most likely by hand. A live change would overwrite that edit.
+	ErrEditedOnDisk = errors.New("the ACL file was changed on disk since Phoenix read it (a hand edit?), so Phoenix did not overwrite it. Load it with: phoenix reload acl (it is checked first), or undo the edit, then try again")
+	// ErrChangedSince means the rules are no longer what the change was made
+	// against: someone else changed them in between.
+	ErrChangedSince = errors.New("the permissions changed since this change was worked out")
+	// ErrLastManager means the change would leave nobody with a token who can
+	// change permissions (admin on "agents").
+	ErrLastManager = errors.New("refused: afterwards no identity with a token could change permissions (admin on \"agents\"); give another one that right first")
+	// ErrNotSavedYet means earlier changes are still waiting to be saved, so the
+	// file on disk is not what is in force and cannot be reloaded over it.
+	ErrNotSavedYet = errors.New("Phoenix has access list changes it could not save yet (a full disk?); free the disk and try again in a minute")
+	// ErrNothingToLoad means the file on disk is what is in force already.
+	ErrNothingToLoad = errors.New("the ACL file has not changed since Phoenix read it: nothing to load")
+)
+
+// fileSum identifies a file's content.
+func fileSum(data []byte) string {
+	s := sha256.Sum256(data)
+	return hex.EncodeToString(s[:])
+}
+
+// editedLocked reports ErrEditedOnDisk when the file is not what Phoenix last
+// read or wrote. Caller holds the mutex.
+func (a *ACL) editedLocked() error {
+	if a.path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(a.path)
+	switch {
+	case errors.Is(err, os.ErrNotExist) && a.diskSum == "":
+		return nil // never written yet
+	case err != nil:
+		return fmt.Errorf("reading ACL file: %w", err)
+	case fileSum(data) != a.diskSum:
+		return ErrEditedOnDisk
+	}
+	return nil
+}
+
+// EditedOnDisk reports ErrEditedOnDisk when the ACL file was changed since
+// Phoenix read or wrote it, nil when not.
+func (a *ACL) EditedOnDisk() error {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.editedLocked()
+}
+
+// splitAlways separates rules made by "always" answers from the others.
+func splitAlways(perms []Permission) (editable, always []Permission) {
+	editable, always = []Permission{}, []Permission{}
+	for _, p := range perms {
+		if p.Always != nil {
+			always = append(always, p)
+		} else {
+			editable = append(editable, p)
+		}
+	}
+	return editable, always
+}
+
+// Permissions returns an identity's rules: those a change may touch, and
+// those an "always" answer made, which only the Requests page removes.
+func (a *ACL) Permissions(name string) (editable, always []Permission, err error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	agent, ok := a.config.Agents[name]
+	if !ok {
+		return nil, nil, ErrAgentNotFound
+	}
+	editable, always = splitAlways(clonePerms(agent.Permissions))
+	return editable, always, nil
+}
+
+// clonePerms copies rules so nobody shares their slices.
+func clonePerms(perms []Permission) []Permission {
+	out := make([]Permission, len(perms))
+	for i, p := range perms {
+		out[i] = Permission{Path: p.Path, Actions: slices.Clone(p.Actions), Always: p.Always}
+	}
+	return out
+}
+
+// SamePermissions reports whether two rule lists say the same thing, ignoring
+// order and repeats.
+func SamePermissions(x, y []Permission) bool {
+	return slices.Equal(pairs(x), pairs(y))
+}
+
+// pairs lists every "path\x00action" a rule list names, sorted, no repeats.
+func pairs(perms []Permission) []string {
+	var out []string
+	for _, p := range perms {
+		for _, act := range p.Actions {
+			out = append(out, p.Path+"\x00"+string(act))
+		}
+	}
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+
+// Widens reports whether after names any path and action that before did not
+// already allow in so many words. It errs towards yes: a rule on another
+// pattern that happens to cover the same secrets still counts as wider, so the
+// answer can only send a change to a person when it need not, never the other
+// way round.
+func Widens(before, after []Permission) bool {
+	had := map[string]bool{}
+	for _, k := range pairs(before) {
+		had[k] = true
+	}
+	covered := func(path string, act Action) bool {
+		for _, p := range []string{path, "*", "**"} {
+			if had[p+"\x00"+string(act)] || had[p+"\x00"+string(ActionAdmin)] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, p := range after {
+		for _, act := range p.Actions {
+			if !covered(p.Path, act) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CanManage reports whether an agent with these rules may change permissions
+// live (admin on "agents").
+func CanManage(perms []Permission) bool {
+	return Agent{Permissions: perms}.authorize(PathAgents, ActionAdmin) == nil
+}
+
+// managers counts identities with a token that may change permissions live.
+func managers(cfg *ACLConfig) int {
+	n := 0
+	for _, agent := range cfg.Agents {
+		if agent.TokenHash != "" && CanManage(agent.Permissions) {
+			n++
+		}
+	}
+	return n
+}
+
+// checkCandidate runs the start-up parse on cfg as it would be saved, and
+// refuses one that leaves nobody who can change permissions when before had
+// somebody.
+func checkCandidate(before, cfg *ACLConfig) error {
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshaling ACL: %w", err)
+	}
+	if _, err := parseACL(data); err != nil {
+		return fmt.Errorf("the server would refuse this access list at its next start: %w", err)
+	}
+	if managers(before) > 0 && managers(cfg) == 0 {
+		return ErrLastManager
+	}
+	return nil
+}
+
+// withAgent is a shallow copy of cfg with one identity replaced.
+func withAgent(cfg *ACLConfig, name string, agent Agent) *ACLConfig {
+	out := &ACLConfig{Agents: make(map[string]Agent, len(cfg.Agents))}
+	for k, v := range cfg.Agents {
+		out.Agents[k] = v
+	}
+	out.Agents[name] = agent
+	return out
+}
+
+// ErrNotSaved wraps a save that failed after a permission change. InForce says
+// whether the change still applies now (true only for a change that took
+// access away, which is never undone) or was taken back.
+type ErrNotSaved struct {
+	InForce bool
+	Err     error
+}
+
+func (e *ErrNotSaved) Error() string {
+	if e.InForce {
+		return "the change is in force but could not be saved yet; Phoenix keeps trying: " + e.Err.Error()
+	}
+	return "the change could not be saved, so it was taken back and nothing changed: " + e.Err.Error()
+}
+
+func (e *ErrNotSaved) Unwrap() error { return e.Err }
+
+// SetPermissions replaces the rules of name that a change may touch with
+// after, if they are still before. The token, sessions, labels, seal key and
+// "always" rules stay.
+//
+// A change answered with an error may take access away, but never gives any:
+// when the save fails, a change that only removes stays in force (and is saved
+// later, see RetrySaves); anything else is taken back (ErrNotSaved).
+func (a *ACL) SetPermissions(name string, before, after []Permission) error {
+	if err := ValidatePermissions(after); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	old, ok := a.config.Agents[name]
+	if !ok {
+		return ErrAgentNotFound
+	}
+	editable, always := splitAlways(old.Permissions)
+	if !SamePermissions(editable, before) {
+		return ErrChangedSince
+	}
+	if err := a.editedLocked(); err != nil {
+		return err
+	}
+	updated := old
+	updated.Permissions = append(clonePerms(always), clonePerms(after)...)
+	if err := checkCandidate(a.config, withAgent(a.config, name, updated)); err != nil {
+		return err
+	}
+	a.config.Agents[name] = updated
+	if a.path == "" {
+		return nil
+	}
+	err := a.saveLocked()
+	if err == nil {
+		return nil
+	}
+	if !Widens(editable, after) {
+		// Only takes away: keep it; RetrySaves writes it.
+		log.Printf("WARNING: permissions of %q changed but not saved yet, will retry: %v", name, err)
+		return &ErrNotSaved{InForce: true, Err: err}
+	}
+	old.Serial = a.config.Agents[name].Serial // the save may have given it one
+	a.config.Agents[name] = old
+	if errors.Is(err, fsutil.ErrDirSyncFailed) { // the file has the change
+		if uerr := a.saveLocked(); uerr != nil && !errors.Is(uerr, fsutil.ErrDirSyncFailed) {
+			log.Printf("WARNING: %s still holds a change that was refused, will retry: %v", a.path, uerr)
+		}
+	}
+	return &ErrNotSaved{Err: err}
+}
+
+// Snapshot is a copy of the access list as it is now, for comparing before and
+// after a reload. It holds token hashes: never show or log it whole.
+func (a *ACL) Snapshot() *ACLConfig {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return deepCopy(a.config)
+}
+
+// deepCopy copies a config through JSON, so nothing is shared.
+func deepCopy(cfg *ACLConfig) *ACLConfig {
+	data, _ := json.Marshal(cfg) // plain data: cannot fail
+	var out ACLConfig
+	_ = json.Unmarshal(data, &out)
+	if out.Agents == nil {
+		out.Agents = map[string]Agent{}
+	}
+	return &out
+}
+
+// ReadFileForReload reads the file on disk and checks it as the next start
+// would. It returns the file's sum, to be passed to Reload, so that what was
+// checked (and perhaps approved) is exactly what gets loaded.
+func (a *ACL) ReadFileForReload() (cfg *ACLConfig, sum string, err error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.readForReloadLocked()
+}
+
+func (a *ACL) readForReloadLocked() (*ACLConfig, string, error) {
+	if a.path == "" {
+		return nil, "", errors.New("this access list has no file")
+	}
+	if a.dirty || len(a.unsaved) > 0 || a.unsavedSerials || len(a.unsavedTokens) > 0 {
+		return nil, "", ErrNotSavedYet
+	}
+	data, err := os.ReadFile(a.path)
+	if err != nil {
+		return nil, "", fmt.Errorf("reading ACL file: %w", err)
+	}
+	sum := fileSum(data)
+	if sum == a.diskSum {
+		return nil, "", ErrNothingToLoad
+	}
+	cfg, err := parseACL(data)
+	if err != nil {
+		return nil, "", fmt.Errorf("the file would not load at a start either, so it was not loaded: %w", err)
+	}
+	if managers(a.config) > 0 && managers(cfg) == 0 {
+		return nil, "", ErrLastManager
+	}
+	return cfg, sum, nil
+}
+
+// ErrFileMoved means the file changed again between being checked and being
+// loaded.
+var ErrFileMoved = errors.New("the ACL file changed again since it was checked; check it again")
+
+// Reload puts the file on disk in force, if it is still the one with sum. The
+// old and new lists are returned for the log. Sessions and grants of a token
+// the file changed stop working by themselves: they are bound to the token.
+func (a *ACL) Reload(sum string) (old, loaded *ACLConfig, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	cfg, got, err := a.readForReloadLocked()
+	if err != nil {
+		return nil, nil, err
+	}
+	if got != sum {
+		return nil, nil, ErrFileMoved
+	}
+	old = deepCopy(a.config)
+	a.config, a.diskSum = cfg, got
+	return old, deepCopy(cfg), nil
+}
+
+// DescribeReload says in words what a reload changes, without token hashes:
+// identities added and removed, rules and tokens changed.
+func DescribeReload(old, loaded *ACLConfig) string {
+	var parts []string
+	names := map[string]bool{}
+	for n := range old.Agents {
+		names[n] = true
+	}
+	for n := range loaded.Agents {
+		names[n] = true
+	}
+	sorted := make([]string, 0, len(names))
+	for n := range names {
+		sorted = append(sorted, n)
+	}
+	sort.Strings(sorted)
+	for _, n := range sorted {
+		o, had := old.Agents[n]
+		l, has := loaded.Agents[n]
+		switch {
+		case !had:
+			parts = append(parts, "added "+n)
+		case !has:
+			parts = append(parts, "removed "+n)
+		default:
+			var what []string
+			if d := DescribePermissions(o.Permissions, l.Permissions); d != "" {
+				what = append(what, d)
+			}
+			if o.TokenHash != l.TokenHash {
+				what = append(what, "new token")
+			}
+			if o.SealPublicKey != l.SealPublicKey {
+				what = append(what, "seal key changed")
+			}
+			if len(what) > 0 {
+				parts = append(parts, n+": "+strings.Join(what, ", "))
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return "no identity changed (only formatting or labels)"
+	}
+	return strings.Join(parts, "; ")
+}
+
+// DescribePermissions says what changes from before to after, such as
+// "added read_value on infra/**; removed write on app/*". "" when nothing.
+func DescribePermissions(before, after []Permission) string {
+	b, a := pairs(before), pairs(after)
+	var added, removed []string
+	for _, k := range a {
+		if _, ok := slices.BinarySearch(b, k); !ok {
+			added = append(added, k)
+		}
+	}
+	for _, k := range b {
+		if _, ok := slices.BinarySearch(a, k); !ok {
+			removed = append(removed, k)
+		}
+	}
+	var parts []string
+	if len(added) > 0 {
+		parts = append(parts, "added "+joinPairs(added))
+	}
+	if len(removed) > 0 {
+		parts = append(parts, "removed "+joinPairs(removed))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// joinPairs writes "path\x00action" pairs as "read_value, write on app/*".
+func joinPairs(ps []string) string {
+	byPath := map[string][]string{}
+	var order []string
+	for _, k := range ps {
+		path, act, _ := strings.Cut(k, "\x00")
+		if _, ok := byPath[path]; !ok {
+			order = append(order, path)
+		}
+		byPath[path] = append(byPath[path], act)
+	}
+	out := make([]string, len(order))
+	for i, path := range order {
+		out[i] = strings.Join(byPath[path], ", ") + " on " + path
+	}
+	return strings.Join(out, ", ")
+}
