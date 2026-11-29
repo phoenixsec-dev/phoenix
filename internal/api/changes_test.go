@@ -586,7 +586,7 @@ func TestForceDropsAlwaysRulesRecorded(t *testing.T) {
 		t.Fatalf("force: %d %s", code, body)
 	}
 	hist := e.srv.changes.store.History(1)
-	if len(hist) != 1 || hist[0].How != change.HowForce || !strings.Contains(hist[0].Summary, "Always") {
+	if len(hist) != 1 || hist[0].How != change.HowForce || !strings.Contains(hist[0].Summary, "Always answers on app/a") {
 		t.Fatalf("not recorded: %+v", hist)
 	}
 }

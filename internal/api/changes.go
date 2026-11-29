@@ -151,9 +151,10 @@ func (s *Server) refuseNoRight(w http.ResponseWriter, r *http.Request, info *aut
 // the permission change to log and record (nil when the rules stay the same or
 // the identity is new), the condition the replacement must still meet under
 // the ACL lock (see acl.ReplaceAgentIf), or why it is refused. The rules change
-// only as a live change would: at once only where route says so, never
-// dropping rules from Always answers, and never leaving nobody who can change
-// permissions. Caller holds s.changes.mu and the settings Hold.
+// only as a live change would: at once only where route says so, and never
+// leaving nobody who can change permissions. Rules from Always answers are
+// dropped, as --force always did; that counts as a rule change, recorded and
+// logged. Caller holds s.changes.mu and the settings Hold.
 func (s *Server) forcedChange(info *authInfo, name string, perms []acl.Permission) (p *change.Proposal, cond func(acl.Agent, *acl.ACLConfig) error, existed bool, refused string) {
 	if perms == nil {
 		perms = []acl.Permission{} // recorded as a list, never null
@@ -217,7 +218,13 @@ func (s *Server) forcedChange(info *authInfo, name string, perms []acl.Permissio
 		what = append(what, d)
 	}
 	if len(always) > 0 {
-		what = append(what, "dropped its rules from Always answers ("+acl.DescribePermissions(always, nil)+")")
+		// Every path by name, staged ones (no actions yet) included: the
+		// record's before and after hold only the ordinary rules.
+		var paths []string
+		for _, a := range always {
+			paths = append(paths, a.Path)
+		}
+		what = append(what, "dropped its rules from Always answers on "+strings.Join(paths, ", "))
 	}
 	return &change.Proposal{Kind: change.Permissions, Target: name, Before: mustJSON(editable), After: mustJSON(perms),
 		Summary: name + ": " + strings.Join(what, "; ") + " (with a new token, by --force)",
