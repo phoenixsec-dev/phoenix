@@ -202,9 +202,13 @@ file, sessions file, machines file, settings file and the store's `.pre-rotate`
 snapshot, and logs one line per file. Only exact names go (the number as
 `os.CreateTemp` writes it) and only plain files: a folder or symlink with such a
 name is someone else's and stays. It skips a folder while `--init` runs there.
-One that cannot be removed is logged and left; the start goes on. Because of
-this, the config check refuses a config that names any file `<file>.tmp-<number>`
-after one of these files or the master key.
+A file the config names (any path in it, in use or not) is never removed, by
+whatever name it is reached. One that cannot be removed is logged and left; the
+start goes on. The config check also refuses a config that names a file
+`<file>.tmp-<number>` where `<file>` is one the server writes (store, master key,
+ACL, audit log, grants, machines, settings, sessions, the SSH CA key when on) or a
+backup it writes next to one (`.pre-rotate`, `.emergency-key`, `.prev`,
+`.prev.new`).
 
 Temp files next to the master key (`master.key.tmp-*`, `master.key.prev.new.tmp-*`)
 and `<store>.emergency-key.tmp-*` are never removed: one may hold the only copy of

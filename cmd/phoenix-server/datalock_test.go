@@ -15,6 +15,17 @@ import (
 	"github.com/phoenixsec/phoenix/internal/store"
 )
 
+// needLocking skips a test where file locks do not work: the server then
+// never removes leftover temp files.
+func needLocking(t *testing.T) {
+	t.Helper()
+	l, err := fsutil.Lock(filepath.Join(t.TempDir(), "probe"))
+	if err != nil {
+		t.Skipf("no file locks here: %v", err)
+	}
+	l.Release()
+}
+
 // lockTestConfig is a config whose files all live in dir.
 func lockTestConfig(dir string) *config.Config {
 	cfg := config.DefaultConfig()
@@ -183,6 +194,7 @@ func TestMissingVolumeIsNotCreated(t *testing.T) {
 // and nothing else. Those next to the master key may hold a key: they stay,
 // with a warning.
 func TestStartRemovesLeftoverTemps(t *testing.T) {
+	needLocking(t)
 	cfg := lockTestConfig(t.TempDir())
 	cfg.Session.Enabled = true
 	files := []string{cfg.Store.Path, cfg.ACL.Path, cfg.GrantStorePath(), cfg.MachineStorePath(),
@@ -237,6 +249,7 @@ func TestStartRemovesLeftoverTemps(t *testing.T) {
 // A server refused by any lock removes nothing, not even next to files whose
 // lock it got first: the other server may be writing them.
 func TestRefusedServerKeepsTempInFlight(t *testing.T) {
+	needLocking(t)
 	first := lockTestConfig(t.TempDir())
 	held, err := lockDataFiles(first, t.Logf)
 	if err != nil {
@@ -264,6 +277,7 @@ func TestRefusedServerKeepsTempInFlight(t *testing.T) {
 // --init writes under its own lock, not the data locks: while it runs in a
 // folder, a server starting there leaves that folder's temp files alone.
 func TestSweepWaitsForInit(t *testing.T) {
+	needLocking(t)
 	dir := t.TempDir()
 	cfg := lockTestConfig(dir)
 	initLock, err := fsutil.Lock(filepath.Join(dir, "init"))
@@ -296,6 +310,7 @@ func TestSweepWaitsForInit(t *testing.T) {
 // Where --init never ran, the sweep makes no init.lock: that name may be one
 // the config uses for a file still to come.
 func TestSweepMakesNoInitLock(t *testing.T) {
+	needLocking(t)
 	cfg := lockTestConfig(t.TempDir())
 	held, err := lockDataFiles(cfg, t.Logf)
 	if err != nil {
@@ -311,6 +326,7 @@ func TestSweepMakesNoInitLock(t *testing.T) {
 // is a link is not followed: it may lead to another server's store, which
 // that server may be writing.
 func TestSweepFollowsOnlyTheConfiguredLink(t *testing.T) {
+	needLocking(t)
 	data, volume, other := t.TempDir(), t.TempDir(), t.TempDir()
 	cfg := lockTestConfig(data)
 	if err := os.Symlink(filepath.Join(volume, "store.json"), cfg.Store.Path); err != nil {
@@ -335,5 +351,57 @@ func TestSweepFollowsOnlyTheConfiguredLink(t *testing.T) {
 	}
 	if _, err := os.Stat(othersTemp); err != nil {
 		t.Errorf("another store's temp file removed: %v", err)
+	}
+}
+
+// A file the config names stays, by whatever name the sweep finds it: the
+// store's own target named like its temp file, and the target of a sessions
+// file while sessions are off.
+func TestSweepKeepsNamedFiles(t *testing.T) {
+	needLocking(t)
+	dir := t.TempDir()
+	cfg := lockTestConfig(dir)
+	cfg.Session.Enabled = false
+	storeTarget, sessionsTarget := cfg.Store.Path+".tmp-7", cfg.ACL.Path+".tmp-8"
+	for _, f := range []string{storeTarget, sessionsTarget} {
+		if err := os.WriteFile(f, []byte("fake"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(storeTarget, cfg.Store.Path); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	if err := os.Symlink(sessionsTarget, cfg.SessionStorePath()); err != nil {
+		t.Fatal(err)
+	}
+	held, err := lockDataFiles(cfg, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.release()
+	for _, f := range []string{storeTarget, sessionsTarget} {
+		if _, err := os.Stat(f); err != nil {
+			t.Errorf("%s removed: %v", f, err)
+		}
+	}
+}
+
+// With the 1Password backend the master key path is unused, yet a file there
+// is still never swept.
+func TestSweepKeepsUnusedKeyFile(t *testing.T) {
+	needLocking(t)
+	cfg := lockTestConfig(t.TempDir())
+	cfg.Store.Backend = "1password"
+	cfg.Store.MasterKey = cfg.ACL.Path + ".tmp-9"
+	if err := os.WriteFile(cfg.Store.MasterKey, []byte("fake"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	held, err := lockDataFiles(cfg, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.release()
+	if _, err := os.Stat(cfg.Store.MasterKey); err != nil {
+		t.Errorf("unused key file removed: %v", err)
 	}
 }

@@ -8,22 +8,18 @@ import (
 	"strings"
 )
 
-// RemoveTemps deletes the temp files WriteFileAtomic and WriteFileNew left
-// next to path when a process died mid-write: "<path>.tmp-<n>", the
-// os.CreateTemp name they use. They hold a copy of the data and are clutter,
-// but they end up in backups and snapshots.
+// RemoveTemps deletes temp files that WriteFileAtomic and WriteFileNew left
+// when a process died mid-write: names, as listed by FindTemps. They hold a
+// copy of the data and are clutter, but they end up in backups and snapshots.
 //
-// Call it only while holding path's Lock: a temp file of a write in flight
-// looks the same as a leftover. It looks only next to path as written, never
-// where a link leads. Only regular files go: CreateTemp never makes anything
-// else, so a symlink or folder with such a name is someone else's and is left
-// alone. Each removal is logged by name. A name that cannot be removed is
-// logged and left: this never fails.
-//
-// The config check (internal/config) refuses a config that names a file
-// "<data file>.tmp-<n>", so none of these is a file Phoenix uses.
-func RemoveTemps(path string, logf func(string, ...any)) {
-	for _, name := range FindTemps(path, logf) {
+// Call it only while holding the lock of the file they belong to: a temp file
+// of a write in flight looks the same as a leftover. Only regular files go:
+// CreateTemp never makes anything else, so a symlink or folder with such a
+// name is someone else's and is left alone. inUse is asked right before each
+// removal, with what is there; a file it claims stays. Each removal is logged
+// by name. A name that cannot be removed is logged and left: this never fails.
+func RemoveTemps(names []string, inUse func(os.FileInfo) bool, logf func(string, ...any)) {
+	for _, name := range names {
 		fi, err := os.Lstat(name)
 		if errors.Is(err, os.ErrNotExist) {
 			continue // gone already
@@ -34,6 +30,10 @@ func RemoveTemps(path string, logf func(string, ...any)) {
 		}
 		if !fi.Mode().IsRegular() {
 			logf("WARNING: %s is named like a leftover temp file but is not a plain file; left alone", name)
+			continue
+		}
+		if inUse != nil && inUse(fi) {
+			logf("WARNING: %s is named like a leftover temp file but is a file Phoenix uses; left alone", name)
 			continue
 		}
 		if err := unlinkFile(name); err != nil {

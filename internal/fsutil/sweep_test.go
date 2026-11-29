@@ -63,7 +63,7 @@ func TestRemoveTempsOnlyLeftovers(t *testing.T) {
 		kept = append(kept, filepath.Join(dir, "store.json.tmp-42"))
 	}
 
-	RemoveTemps(filepath.Join(dir, "store.json"), t.Logf)
+	RemoveTemps(FindTemps(filepath.Join(dir, "store.json"), t.Logf), nil, t.Logf)
 
 	if _, err := os.Lstat(leftover); !os.IsNotExist(err) {
 		t.Errorf("%s still there: %v", leftover, err)
@@ -93,12 +93,33 @@ func TestRemoveTempsDotDotAfterLink(t *testing.T) {
 		}
 	}
 
-	RemoveTemps(top+"/link/../store.json", t.Logf)
+	RemoveTemps(FindTemps(top+"/link/../store.json", t.Logf), nil, t.Logf)
 
 	if _, err := os.Lstat(near); !os.IsNotExist(err) {
 		t.Errorf("leftover next to the real file still there: %v", err)
 	}
 	if _, err := os.Stat(far); err != nil {
 		t.Errorf("file in the folder holding the link removed: %v", err)
+	}
+}
+
+// A file inUse claims stays, however it is named.
+func TestRemoveTempsKeepsFilesInUse(t *testing.T) {
+	needUnlink(t)
+	dir := t.TempDir()
+	used := filepath.Join(dir, "store.json.tmp-7")
+	if err := os.WriteFile(used, []byte("fake"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	usedInfo, err := os.Stat(used)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inUse := func(fi os.FileInfo) bool { return os.SameFile(fi, usedInfo) }
+
+	RemoveTemps(FindTemps(filepath.Join(dir, "store.json"), t.Logf), inUse, t.Logf)
+
+	if _, err := os.Stat(used); err != nil {
+		t.Errorf("file in use removed: %v", err)
 	}
 }
