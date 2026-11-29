@@ -307,16 +307,23 @@ func TestSweepWaitsForInit(t *testing.T) {
 	}
 }
 
-// Where --init never ran, the sweep makes no init.lock: that name may be one
-// the config uses for a file still to come.
+// Where --init never ran, the sweep makes no init.lock (that name may be one
+// the config uses for a file still to come), and still removes leftovers.
 func TestSweepMakesNoInitLock(t *testing.T) {
 	needLocking(t)
 	cfg := lockTestConfig(t.TempDir())
+	leftover := cfg.ACL.Path + ".tmp-4"
+	if err := os.WriteFile(leftover, []byte("fake"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	held, err := lockDataFiles(cfg, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer held.release()
+	if _, err := os.Lstat(leftover); !os.IsNotExist(err) {
+		t.Errorf("leftover still there: %v", err)
+	}
 	if _, err := os.Lstat(filepath.Join(filepath.Dir(cfg.Store.Path), "init.lock")); !os.IsNotExist(err) {
 		t.Errorf("init.lock was made: %v", err)
 	}

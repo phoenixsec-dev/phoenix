@@ -8,8 +8,8 @@
   start, once it holds each file's lock, with one log line per file. Ones next to
   the master key may hold a key, so they stay and get a `WARNING` instead. A
   config that names a file like a temp file of one the server writes
-  (`store.json.tmp-7`) is now refused by the config check; run
-  `phoenix-server --check-config` before upgrading. See "One server per set of files" in
+  (`store.json.tmp-7`) is now refused by the config check; run the new
+  `phoenix-server --check-config` on your config before upgrading. See "One server per set of files" in
   `docs/configuration.md`.
 
 ## v0.26.0 (2026-11-29)
