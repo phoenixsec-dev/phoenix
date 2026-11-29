@@ -179,8 +179,12 @@ The newest 500 changes are kept for undo.
 
 Each change is one line, after an `.attempt` line written first: when the audit
 log can't be written, a live change is refused rather than made unlogged. The
-one exception is `--force`, which still replaces the token on a full disk (so the
-old token ends) and is logged as it always was:
+one exception is `--force` that really replaces an agent's existing token: it
+goes ahead without the attempt line, so a token being replaced never keeps
+working, and its other lines are written if they can be. If its save then fails
+too, another agent's old and new tokens both stop working until the save works;
+your own old token keeps working, so that you can try again. `--force` with the
+same token, or an agent's first token, is refused like a live change:
 
 | Field | What |
 |---|---|

@@ -652,6 +652,8 @@ func changeReason(err error) string {
 		return "too_many_requests"
 	case errors.Is(err, errAuditDown):
 		return "audit_down"
+	case errors.Is(err, acl.ErrReplacedNotSaved), errors.Is(err, acl.ErrOwnNotSaved):
+		return "not_saved"
 	}
 	var ns *acl.ErrNotSaved
 	var ps *policy.ErrNotSaved
@@ -765,6 +767,7 @@ type changeLog struct {
 	by, ip, how, requestID, approvedBy, undoOf string
 	actor                                      string // who the lines name
 	md                                         map[string]string
+	attempted                                  bool // the .attempt line was written
 }
 
 // newChangeLog starts the log of change p. by made it or asked for it;
@@ -798,9 +801,10 @@ func (s *Server) newChangeLog(r *http.Request, p change.Proposal, by, ip, how, r
 func (cc *changeLog) attempt() error {
 	action := auditAction(cc.p.Kind)
 	if err := cc.s.writeAudit(cc.r, audit.Entry{Agent: cc.actor, Action: action + ".attempt", Path: cc.p.Target, Status: "allowed", IP: cc.ip, Metadata: cc.md}); err != nil {
-		log.Printf("ERROR: audit log write failed, %s of %s refused: %v", action, cc.p.Target, err)
+		log.Printf("ERROR: audit log write failed, .attempt line of %s of %s not written: %v", action, cc.p.Target, err)
 		return errAuditDown
 	}
+	cc.attempted = true
 	return nil
 }
 
@@ -831,7 +835,11 @@ func (cc *changeLog) finish(inForceUnsaved bool) (c change.Change, warn string) 
 	action := auditAction(p.Kind)
 	if err := s.writeAudit(cc.r, audit.Entry{Agent: cc.actor, Action: action, Path: p.Target, Status: "allowed", IP: cc.ip, Metadata: cc.md}); err != nil {
 		log.Printf("WARNING: audit log write failed for %s %s (%s): %v", action, c.ID, p.Summary, err)
-		warn = strings.TrimSpace(warn + " The audit line saying it is done could not be written; the attempt line before it has the change.")
+		if cc.attempted {
+			warn = strings.TrimSpace(warn + " The audit line saying it is done could not be written; the attempt line before it has the change.")
+		} else {
+			warn = strings.TrimSpace(warn + " No audit line for it could be written (is the disk full?); the server log has it.")
+		}
 	}
 	s.notifyChangeApplied(c)
 	return c, warn

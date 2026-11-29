@@ -590,3 +590,40 @@ func TestForceDropsAlwaysRulesRecorded(t *testing.T) {
 		t.Fatalf("not recorded: %+v", hist)
 	}
 }
+
+// With only the audit log unwritable, --force goes ahead without its attempt
+// line only when it really replaces a token: with the same token (or a first
+// one) there is nothing to end, so wider rules are refused like a live change.
+func TestForceWithoutAuditOnlyForANewToken(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	e.srv.audit.Close() // the audit log can't be written; the ACL can
+	wider := []acl.Permission{{Path: "app/*", Actions: []acl.Action{acl.ActionList, acl.ActionReadValue}}}
+	code, _, body := e.call("ops", "POST", "/v1/agents?force=true", map[string]any{"name": "worker", "token": "worker-token", "permissions": wider})
+	if code != 500 || e.can("worker", "app/x", acl.ActionReadValue) {
+		t.Errorf("same token, audit down: %d %s", code, body)
+	}
+	code, _, body = e.call("ops", "POST", "/v1/agents?force=true", map[string]any{"name": "worker", "token": "worker-token-2", "permissions": wider})
+	if code != 200 || !strings.Contains(body, "No audit line") {
+		t.Errorf("new token, audit down: %d %s", code, body)
+	}
+	if _, err := e.srv.acl.Authenticate("worker-token"); err == nil {
+		t.Error("the replaced token still works")
+	}
+}
+
+// A staged Always rule (no actions yet) is named in the --force record too.
+func TestForceNamesStagedAlwaysPaths(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	origin := acl.AlwaysOrigin{RequestID: "req_" + strings.Repeat("b", 32), By: "dashboard@x", At: time.Now()}
+	if err := e.srv.acl.StageAlways("worker", origin, []string{"app/staged"}, "", func(acl.Agent) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	code, _, body := e.call("ops", "POST", "/v1/agents?force=true", map[string]any{"name": "worker", "token": "worker-token-3",
+		"permissions": []acl.Permission{{Path: "app/*", Actions: []acl.Action{acl.ActionList}}}})
+	if code != 200 {
+		t.Fatalf("force: %d %s", code, body)
+	}
+	if hist := e.srv.changes.store.History(1); len(hist) != 1 || !strings.Contains(hist[0].Summary, "app/staged") {
+		t.Errorf("staged path not named: %+v", hist)
+	}
+}

@@ -1453,12 +1453,21 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		var cl *changeLog
 		if forced != nil {
 			cl = s.newChangeLog(r, *forced, info.Agent, clientIP(r), change.HowForce, "", "", "")
-			// Unlike a live change, a token replacement goes ahead when the
-			// audit log can't be written (a full disk): it ends the old
+			// Unlike a live change, a real token replacement goes ahead when
+			// the audit log can't be written (a full disk): it ends the old
 			// token, and refusing would leave a token being replaced working.
-			// The log of the result is written as it always was.
+			// Only that: with the same token, or a first one, there is no old
+			// token to end, so it is refused like a live change. Checked again
+			// under the ACL lock, with the rest of cond.
 			if err := cl.attempt(); err != nil {
-				log.Printf("WARNING: --force on %q goes ahead without its attempt line: %v", req.Name, err)
+				newHash, prior := crypto.HashToken(req.Token), cond
+				cond = func(a acl.Agent, cfg *acl.ACLConfig) error {
+					if a.TokenHash == "" || a.TokenHash == newHash {
+						return errAuditDown
+					}
+					return prior(a, cfg)
+				}
+				log.Printf("WARNING: --force on %q replaces a token without its attempt line: %v", req.Name, err)
 			}
 		}
 		// Try update first; if agent doesn't exist, fall through to add
@@ -1483,6 +1492,10 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, acl.ErrChangedSince) || errors.Is(err, acl.ErrLastManager) || errors.Is(err, acl.ErrEditedOnDisk) {
 			jsonError(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if errors.Is(err, errAuditDown) {
+			jsonError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		if errors.Is(err, acl.ErrReplacedNotSaved) {
