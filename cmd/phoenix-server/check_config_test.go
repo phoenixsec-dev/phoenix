@@ -134,7 +134,7 @@ func TestCheckConfigMachinesGoneMeanwhile(t *testing.T) {
 func TestListenAddress(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	for body, want := range map[string]string{
-		`{"server": {"listen": "127.0.0.1:9191"}, "https_listener": {"listen": "0.0.0.0:9443"}}`: "127.0.0.1:9191",
+		`{"\u0073erver": {"\u006cisten": "127.0.0.1:9191"}, "https_listener": {"listen": "0.0.0.0:9443"}}`: "127.0.0.1:9191",
 		`{"Server": {"LISTEN": "0.0.0.0:9292"}}`:                                                 "0.0.0.0:9292",
 		`{"server": {}}`:                                                                         "127.0.0.1:9090",
 	} {
