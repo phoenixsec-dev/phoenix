@@ -90,6 +90,15 @@ func TestDataPathCollisionsAreRefused(t *testing.T) {
 		"store over the settings":           func(c *Config) { c.Store.Path = in("dashboard-settings.json") },
 		"key over the settings lock":        func(c *Config) { c.Store.MasterKey = in("dashboard-settings.json.lock") },
 		"SSH key over the config":           func(c *Config) { c.SSHCA.KeyPath = in("config.json") },
+		// A server start removes "<file>.tmp-<n>" next to the files it writes.
+		"ACL as the store's temp file":   func(c *Config) { c.ACL.Path = c.Store.Path + ".tmp-7" },
+		"key as the store's temp file":   func(c *Config) { c.Store.MasterKey = c.Store.Path + ".tmp-1" },
+		"config as the ACL's temp file":  func(c *Config) { c.file = c.ACL.Path + ".tmp-3" },
+		"SSH key as the store's temp":    func(c *Config) { c.SSHCA.KeyPath = c.Store.Path + ".tmp-5" },
+		"unused SSH key as a temp":       func(c *Config) { c.SSHCA.Enabled, c.SSHCA.KeyPath = false, c.Store.Path+".tmp-5" },
+		"ACL as the key's temp file":     func(c *Config) { c.ACL.Path = c.Store.MasterKey + ".tmp-9" },
+		"policy as a snapshot's temp":    func(c *Config) { c.Policy.Path = c.Store.Path + ".pre-rotate.tmp-4" },
+		"ACL as an emergency key's temp": func(c *Config) { c.ACL.Path = c.Store.Path + ".emergency-key.tmp-2" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := dataPathsConfig(t, dir)

@@ -196,6 +196,27 @@ is the only one that opens its store.
 The lock ends with the process, however it ends; a leftover `.lock` file blocks
 nothing. On a filesystem without locks the server starts and logs a `WARNING`.
 
+**Leftover temp files.** Each file is saved by writing `<file>.tmp-<number>` and
+renaming it into place. A server killed mid-write leaves that temp file behind.
+Once it holds the locks, the server removes those next to the store, ACL, grants
+file, sessions file, machines file, settings file and the store's `.pre-rotate`
+snapshot, and logs one line per file. Only exact names go (the number as
+`os.CreateTemp` writes it) and only plain files: a folder or symlink with such a
+name is someone else's and stays. It skips a folder while `--init` runs there.
+A file the config names (any path in it, in use or not) is never removed, by
+whatever name it is reached. One that cannot be removed is logged and left; the
+start goes on. The config check also refuses a config that names a file
+`<file>.tmp-<number>` where `<file>` is one the server writes (store and master key
+with the file backend, ACL, audit log, grants, machines, settings, sessions while
+on, the SSH CA key while on) or a backup it writes next to one (`.pre-rotate`,
+`.emergency-key`, `.prev`, `.prev.new`). Paths for a feature that is off are not
+checked, but are still never removed.
+
+Temp files next to the master key (`master.key.tmp-*`, `master.key.prev.new.tmp-*`)
+and `<store>.emergency-key.tmp-*` are never removed: one may hold the only copy of
+a new key from a rotation that was cut off. The server logs a `WARNING` naming
+each. Check what it holds before you delete it.
+
 **Upgrading and going back:** only v0.25.0 and newer lock. An older server neither
 makes nor checks a lock, so the two can run on the same files without an error and
 undo each other's writes. The same goes for an older server's `rotate-master` or
