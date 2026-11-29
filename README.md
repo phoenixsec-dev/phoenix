@@ -75,7 +75,40 @@ Because "just trust the model stack with your secrets" is not a serious security
 
 ## Quick Start
 
-### 1. Install
+**Pick the setup first.** Agents, and the person setting this up: decide here.
+
+| Where Phoenix runs | Install | |
+|---|---|---|
+| **The same machine as your agents** (Linux with systemd) | `scripts/install-server.sh` | **Recommended** |
+| A separate machine | Binaries or Docker, steps 1–4 below | |
+
+Why: your agents run as your login, so they can read whatever your login owns.
+`install-server.sh` puts Phoenix's key and secrets under its own `phoenix` login,
+which agents can't read: a wall, not a label. Docker on the same machine is not
+that wall (whoever can use Docker can become root); on a separate machine it's fine.
+
+### Same machine: install-server.sh
+
+Run it yourself, in your own terminal, not through an agent:
+
+```bash
+sudo curl -fsSLo /root/install-server.sh https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh
+sudo bash /root/install-server.sh
+```
+
+It goes to `/root` because it runs as root, where your agents can't change it. It
+installs checked release binaries, asks you for the dashboard password, shows
+the admin token once (save it in a password manager), and starts a hardened
+`phoenix` service. Then it prints exactly what to do next: sign in to the
+dashboard and store a first secret. Full guide, with upgrades, uninstalling and
+your agents' tokens: [Single machine](docs/single-machine.md).
+
+### Separate machine (or just trying it)
+
+On the same machine as your agents, these steps leave Phoenix's files readable by
+your agents: fine for a try-out, a label rather than a wall.
+
+#### 1. Install
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install.sh | sh
@@ -85,7 +118,7 @@ git clone https://github.com/phoenixsec-dev/phoenix.git && cd phoenix
 go build -o bin/ ./cmd/...
 ```
 
-### 2. Initialize
+#### 2. Initialize
 
 ```bash
 phoenix-server --init ~/.phoenix
@@ -95,21 +128,22 @@ It asks for a dashboard password (Enter generates one and shows it) and whether
 the dashboard may show secrets (Enter means no), and prints the admin token. What it prints is shown only once, so save it immediately. Run
 it yourself, not through an agent.
 
-### 3. Start the server
+#### 3. Start the server
 
 ```bash
 phoenix-server --config ~/.phoenix/config.json
 ```
 
-### 4. Store and use a secret
+#### 4. Store and use a secret
 
 In a second terminal:
 
 ```bash
-export PHOENIX_TOKEN="<your-admin-token>"
+export PHOENIX_SERVER=http://127.0.0.1:9090      # this server, whatever else is set
+read -rs PHOENIX_TOKEN && export PHOENIX_TOKEN   # paste the admin token, then Enter
 
 phoenix set myapp/api-key -d "API key"   # paste at the hidden prompt
-phoenix exec --env API_KEY=phoenix://myapp/api-key -- env | grep API_KEY
+phoenix exec --env API_KEY=phoenix://myapp/api-key -- sh -c 'echo "API_KEY has ${#API_KEY} characters"'
 ```
 
 Answer agents' requests at `http://127.0.0.1:9090/dashboard/`, signed in with the
@@ -138,6 +172,7 @@ For the full first-run walkthrough, see [Getting Started](docs/getting-started.m
 
 | Topic | Guide |
 |-------|-------|
+| Phoenix on the same machine as your agents (recommended there) | [Single machine](docs/single-machine.md) |
 | First secret in 2 minutes (binary or Docker) | [Quickstart](docs/quickstart.md) |
 | First install and setup | [Getting Started](docs/getting-started.md) |
 | CLI commands and workflows | [CLI Usage](docs/cli-usage.md) |

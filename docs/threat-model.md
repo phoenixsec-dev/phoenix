@@ -78,6 +78,31 @@ inside the envelope.
    (when used) The socket a caller came in on says which identity it is. See "Local
    service" below.
 
+## Setups: wall or label
+
+Phoenix's rules hold only for a caller that has to go through its API. A caller
+that can read the master key and the store has every secret, whatever the rules
+say. So the setup decides what each boundary is:
+
+- **Wall:** the agent cannot get past it, whatever it does.
+- **Label:** it tells honest agents apart and the audit log names them, but an
+  agent that tries can step over it.
+
+| Setup | Agents vs. Phoenix's files | Agent vs. agent |
+|---|---|---|
+| [`install-server.sh`](single-machine.md) on the agents' machine; becoming root needs a password the agents don't know | **Wall.** The files belong to the `phoenix` login | Label if they share a login (each can read the others' token files); wall under separate logins |
+| The same, but the agents' login has passwordless `sudo`, or is in `docker`, `lxd` or `incus-admin` | **Label.** That login can become root. The installer and `install-server.sh --check <login>` say so | Label |
+| Anything you run as the agents' own login (your shell, browser, the admin CLI) | **Label.** Agents can read the environment of that login's processes; use the admin token from `sudo -i` | Label |
+| Phoenix's port while the service is stopped | **Label.** Any program can listen on 9090 and pose as the dashboard. The installer checks every listening socket on the port is Phoenix's; later, compare the `pid=` of every `sudo ss -ltnp 'sport = :9090'` line with `systemctl show -p MainPID --value phoenix` (never the name) | — |
+| `phoenix-server --init ~/.phoenix` run as the agents' own login | **Label.** The agents' login owns the key and the store | Label |
+| Docker on the agents' machine | **Label** when the agents' login can use Docker (Docker is root), or has the container's user number (1000 by default, often the first login). Docker alone isn't a wall | As above |
+| Phoenix on a separate machine (binaries or Docker), agents with no login there | **Wall.** Agents reach it only over the network, with their token | Label under one login; wall under separate logins |
+| Agents under separate logins or in containers, using the [local service](local-service.md) sockets | As for where Phoenix runs | **Wall** for different user numbers (see [Local service](#local-service)) |
+
+Whatever the setup, the admin token and the dashboard password are walls only as
+long as no agent can read them: keep them out of files, shells and environments
+the agents share.
+
 ## Threats Phoenix addresses
 
 - **Prompt-injection-induced secret exfiltration**
@@ -344,6 +369,10 @@ For the full sealed responses design, wire format, policy controls
 
 ## Recommended operational controls
 
+- On the machine your agents run on, install with
+  [`install-server.sh`](single-machine.md), and keep the agents' login out of
+  passwordless `sudo` and the `docker` group (see
+  [Setups: wall or label](#setups-wall-or-label)).
 - Keep the listener on loopback unless other machines need access; the
   moment other machines need access, turn on `https_listener`.
 - Use `source_ip` + `require_sealed` for high-value paths.
