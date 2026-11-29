@@ -1381,6 +1381,9 @@ type createAgentRequest struct {
 	acl.LabelChange
 }
 
+// errAdminGone: the caller lost admin on "agents" while its request ran.
+var errAdminGone = errors.New("admin required")
+
 func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	info, err := s.authenticate(r)
 	if err != nil {
@@ -1535,21 +1538,29 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		// Agent doesn't exist — fall through to AddAgent below
 	}
 
-	if !force { // the force branch holds these already
-		// Under the change lock and checked again, as in that branch: the
-		// caller's admin right may have been taken away while the body was read.
-		s.changes.mu.Lock()
-		defer s.changes.mu.Unlock()
-		if err := s.authorize(info, "agents", acl.ActionAdmin); err != nil {
-			jsonError(w, "access denied: admin required", http.StatusForbidden)
-			return
-		}
-	}
 	add := func() error { return s.acl.AddAgentLabeled(req.Name, req.Token, req.Permissions, labels) }
 	if req.NoToken {
 		add = func() error { return s.acl.AddTokenlessAgent(req.Name, req.Permissions, labels) }
 	}
+	if !force { // the force branch holds the change lock already
+		// Checked again under the change lock, as in that branch: the caller's
+		// admin right may have been taken away while the body was read. The
+		// lock is held for the check and the add only, not the replies.
+		added := add
+		add = func() error {
+			s.changes.mu.Lock()
+			defer s.changes.mu.Unlock()
+			if err := s.authorize(info, "agents", acl.ActionAdmin); err != nil {
+				return errAdminGone
+			}
+			return added()
+		}
+	}
 	if err := add(); err != nil {
+		if errors.Is(err, errAdminGone) {
+			jsonError(w, "access denied: admin required", http.StatusForbidden)
+			return
+		}
 		if errors.Is(err, acl.ErrAgentExists) {
 			jsonError(w, "agent already exists (use ?force=true to overwrite)", http.StatusConflict)
 			return
