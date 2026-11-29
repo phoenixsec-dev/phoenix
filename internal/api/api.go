@@ -1533,6 +1533,16 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		// Agent doesn't exist — fall through to AddAgent below
 	}
 
+	if !force { // the force branch holds these already
+		// Under the change lock and checked again, as in that branch: the
+		// caller's admin right may have been taken away while the body was read.
+		s.changes.mu.Lock()
+		defer s.changes.mu.Unlock()
+		if err := s.authorize(info, "agents", acl.ActionAdmin); err != nil {
+			jsonError(w, "access denied: admin required", http.StatusForbidden)
+			return
+		}
+	}
 	add := func() error { return s.acl.AddAgentLabeled(req.Name, req.Token, req.Permissions, labels) }
 	if req.NoToken {
 		add = func() error { return s.acl.AddTokenlessAgent(req.Name, req.Permissions, labels) }

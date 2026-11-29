@@ -636,3 +636,34 @@ func TestCreateAgentUnknownFieldRefused(t *testing.T) {
 		t.Error("an identity was made from a refused body")
 	}
 }
+
+// Plain agent create checks the caller's admin right again after the body is
+// read: one taken away meanwhile makes nothing, with a token or without.
+func TestCreateAgentRecheckedAfterBody(t *testing.T) {
+	for _, body := range []string{`{"name":"new","token":"new-token","permissions":[]}`, `{"name":"new","no_token":true,"permissions":[]}`} {
+		srv, _ := setupTestServer(t)
+		if err := srv.acl.AddAgent("ops", "ops-token", []acl.Permission{{Path: "agents", Actions: []acl.Action{acl.ActionAdmin}}}); err != nil {
+			t.Fatal(err)
+		}
+		rest := strings.NewReader(body)
+		taken := false
+		req := httptest.NewRequest("POST", "/v1/agents", readerFunc(func(p []byte) (int, error) {
+			if !taken { // while the body is read, another admin takes the right away
+				taken = true
+				if err := srv.acl.UpdateAgent("ops", "ops-token", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return rest.Read(p)
+		}))
+		req.Header.Set("Authorization", "Bearer ops-token")
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s: %d %s", body, w.Code, w.Body.String())
+		}
+		if _, err := srv.acl.GetAgent("new"); err == nil {
+			t.Errorf("%s: the identity was made", body)
+		}
+	}
+}
