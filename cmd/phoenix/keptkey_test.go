@@ -202,7 +202,7 @@ func TestMakeKeptKeyOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if k, err := makeKeptKey(path); err != nil {
+			if k, err := makeKeptKey(path, "test"); err != nil {
 				t.Error(err)
 			} else {
 				got[i] = publicOf(k)
@@ -218,7 +218,7 @@ func TestMakeKeptKeyOnce(t *testing.T) {
 	if err := os.WriteFile(path, []byte("damaged"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := makeKeptKey(path); err == nil {
+	if _, err := makeKeptKey(path, "test"); err == nil {
 		t.Fatal("a damaged key file was replaced")
 	}
 }
@@ -312,18 +312,18 @@ func TestFailedLookupIsNotPlain(t *testing.T) {
 // A key file or folder of another account is refused.
 func TestKeptKeyMustBeOurs(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "keys", "courier"+keptKeyEnd)
-	if _, err := makeKeptKey(path); err != nil {
+	if _, err := makeKeptKey(path, "test"); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { trustedOwner = fsutil.TrustedOwner }()
 	for _, foreign := range []string{path, filepath.Dir(path)} {
 		trustedOwner = func(fi os.FileInfo) bool { return fi.Name() != filepath.Base(foreign) }
-		if _, err := loadKeptKey(path); err == nil || !strings.Contains(err.Error(), "another account") {
+		if _, err := loadKeptKey(path, "test"); err == nil || !strings.Contains(err.Error(), "another account") {
 			t.Errorf("used a key from another account's %s", filepath.Base(foreign))
 		}
 	}
 	trustedOwner = func(os.FileInfo) bool { return false }
-	if _, err := makeKeptKey(filepath.Join(filepath.Dir(path), "harbor"+keptKeyEnd)); err == nil {
+	if _, err := makeKeptKey(filepath.Join(filepath.Dir(path), "harbor"+keptKeyEnd), "harbor"); err == nil {
 		t.Error("kept a key in another account's folder")
 	}
 }
@@ -336,11 +336,12 @@ func TestKeyIsDurableBeforeItIsSent(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "a", "b")
 	t.Setenv("PHOENIX_KEY_DIR", dir)
-	defer func() { syncDir = fsutil.SyncDir }()
+	defer func() { syncFile = (*os.File).Sync }()
 	var mu sync.Mutex
 	var synced []string
 	var fail bool
-	syncDir = func(d string) error {
+	syncFile = func(f *os.File) error {
+		d := f.Name()
 		mu.Lock()
 		defer mu.Unlock()
 		if fail && d == root {
@@ -365,7 +366,8 @@ func TestKeyIsDurableBeforeItIsSent(t *testing.T) {
 	path := filepath.Join(dir, "other"+keptKeyEnd)
 	entered, release := make(chan bool), make(chan bool)
 	var once sync.Once
-	syncDir = func(d string) error {
+	syncFile = func(f *os.File) error {
+		d := f.Name()
 		err := error(nil)
 		first := false
 		once.Do(func() { first = true })
@@ -381,12 +383,12 @@ func TestKeyIsDurableBeforeItIsSent(t *testing.T) {
 	}
 	done := make(chan error)
 	go func() {
-		_, err := ensureKeptKey(path)
+		_, err := ensureKeptKey(path, "test")
 		done <- err
 	}()
 	<-entered
 	synced = nil
-	if _, err := ensureKeptKey(path); err != nil || !all() {
+	if _, err := ensureKeptKey(path, "test"); err != nil || !all() {
 		t.Errorf("second run: %v, synced %v", err, synced)
 	}
 	close(release)
@@ -395,38 +397,100 @@ func TestKeyIsDurableBeforeItIsSent(t *testing.T) {
 	}
 }
 
-// A folder of ours that cannot be synced keeps the key back. The first that is
-// not ours matters too, unless it cannot be opened.
+// A folder that cannot be synced keeps the key back, whoever owns it. Only the
+// first that is not ours may be passed over, and only when it cannot be opened.
 func TestFailedFolderSyncKeepsTheKeyBack(t *testing.T) {
-	defer func() { syncDir = fsutil.SyncDir }()
+	defer func() { syncFile = (*os.File).Sync }()
 	root := t.TempDir()
 	path := filepath.Join(root, "a", "agent"+keptKeyEnd)
 	last := ""
-	syncDir = func(d string) error {
-		last = d
+	syncFile = func(f *os.File) error {
+		last = f.Name()
 		return nil
 	}
-	if _, err := ensureKeptKey(path); err != nil {
+	if _, err := ensureKeptKey(path, "test"); err != nil {
 		t.Fatal(err)
 	}
-	fi, err := os.Stat(last)
-	if err != nil || (fsutil.Owned(fi) && last != "/") {
+	if fi, err := os.Stat(last); err != nil || (fsutil.Owned(fi) && last != "/") {
 		t.Fatalf("stopped at %s", last)
 	}
 	for _, at := range []string{filepath.Dir(path), root, last} {
 		for _, fail := range []error{os.ErrPermission, syscall.EINVAL, errors.ErrUnsupported} {
-			syncDir = func(d string) error {
-				if d == at {
+			syncFile = func(f *os.File) error {
+				if f.Name() == at {
 					return fail
 				}
 				return nil
 			}
-			_, err := ensureKeptKey(path)
-			skip := at == last && !fsutil.Owned(fi) && fail == os.ErrPermission
-			if skip != (err == nil) {
-				t.Errorf("%v on %s: %v", fail, at, err)
+			if _, err := ensureKeptKey(path, "test"); err == nil {
+				t.Errorf("%v syncing %s: the key went out", fail, at)
 			}
 		}
+	}
+}
+
+// The folder a new one is made in is synced through the handle opened before,
+// so taking its permissions away meanwhile changes nothing; and a failure there
+// leaves nothing behind.
+func TestNewFolderIsSyncedWhereItWasMade(t *testing.T) {
+	defer func() { syncFile = (*os.File).Sync }()
+	root := t.TempDir()
+	dir := filepath.Join(root, "a", "b")
+	var synced []string
+	syncFile = func(f *os.File) error {
+		if f.Name() == root {
+			os.Chmod(root, 0o300) // too late to matter: it is open
+			defer os.Chmod(root, 0o700)
+		}
+		synced = append(synced, f.Name())
+		return nil
+	}
+	if err := makeKeyDir(dir); err != nil || !slices.Contains(synced, root) {
+		t.Fatalf("%v, synced %v", err, synced)
+	}
+	os.RemoveAll(filepath.Join(root, "a"))
+	syncFile = func(f *os.File) error { return os.ErrPermission }
+	if err := makeKeyDir(dir); err == nil {
+		t.Fatal("a failed sync of the new folder's parent passed")
+	}
+	if _, err := os.Stat(filepath.Join(root, "a")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("left a folder that may not survive")
+	}
+}
+
+// Only a file the CLI kept for this very agent is used. A key somebody saved at
+// that path in the plain format, or another agent's, is refused, and nothing
+// is sent with the request. PHOENIX_SEAL_KEY reads both formats.
+func TestKeptKeyNamesItsAgent(t *testing.T) {
+	s := useKeyServer(t)
+	path, _ := keptKeyPath("courier")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	kp, _ := crypto.GenerateSealKeyPair()
+	for _, content := range [][]byte{
+		[]byte(crypto.EncodeSealKey(&kp.PrivateKey)),    // as keypair generate --output writes it
+		crypto.KeptKeyFile("Courier", &kp.PrivateKey),   // another agent's
+		crypto.KeptKeyFile("courier\n", &kp.PrivateKey), // close is not the same
+	} {
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if s.ask(t) != "" {
+			t.Fatal("brought a key that is not this agent's kept key")
+		}
+		if _, err := loadKeptKey(path, "courier"); err == nil {
+			t.Fatal("loaded it")
+		}
+	}
+	os.Remove(path)
+	pub := s.ask(t)
+	if pub == "" {
+		t.Fatal("made no key")
+	}
+	t.Setenv("PHOENIX_SEAL_KEY", path)
+	if k, err := loadSealKey(); err != nil || publicOf(k) != pub {
+		t.Fatalf("PHOENIX_SEAL_KEY on a kept file: %v", err)
 	}
 }
 
@@ -442,7 +506,7 @@ func TestNoKeyFolderInAFolderThatCannotBeOpened(t *testing.T) {
 	}
 	defer os.Chmod(closed, 0o700)
 	path := filepath.Join(closed, "a", "b", "agent"+keptKeyEnd)
-	if _, err := ensureKeptKey(path); err == nil || !strings.Contains(err.Error(), "yourself") {
+	if _, err := ensureKeptKey(path, "test"); err == nil || !strings.Contains(err.Error(), "yourself") {
 		t.Fatalf("got %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(closed, "a")); !errors.Is(err, os.ErrNotExist) {
@@ -451,7 +515,7 @@ func TestNoKeyFolderInAFolderThatCannotBeOpened(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := makeKeptKey(path); err != nil {
+	if _, err := makeKeptKey(path, "test"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -483,7 +547,7 @@ func TestKeptKeyNamesMeetNoOthers(t *testing.T) {
 // checked is refused by its own owner.
 func TestKeptKeyCheckedOnTheOpenFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "keys", "courier"+keptKeyEnd)
-	if _, err := makeKeptKey(path); err != nil {
+	if _, err := makeKeptKey(path, "test"); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { trustedOwner = fsutil.TrustedOwner }()
@@ -500,7 +564,7 @@ func TestKeptKeyCheckedOnTheOpenFile(t *testing.T) {
 		}
 		return !os.SameFile(fi, foreign)
 	}
-	if _, err := loadKeptKey(path); err == nil {
+	if _, err := loadKeptKey(path, "test"); err == nil {
 		t.Fatal("read a file other than the one checked")
 	}
 }

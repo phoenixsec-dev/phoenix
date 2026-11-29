@@ -61,11 +61,13 @@ func keptKeyPath(agent string) (string, error) {
 	return filepath.Join(dir, agent+keptKeyEnd), nil
 }
 
-// loadKeptKey reads a kept key. The file and its folder must be ours (or
+// loadKeptKey reads agent's kept key. The file and its folder must be ours (or
 // root's), and the folder not writable by others: they could put their own key
 // there. The file's owner is checked on the open file, so it cannot be swapped
-// after the check.
-func loadKeptKey(path string) (*[32]byte, error) {
+// after the check, and the file must say it is agent's: anything else at that
+// path (a file keypair generate wrote, or another agent's where file names
+// ignore case) is refused.
+func loadKeptKey(path, agent string) (*[32]byte, error) {
 	if err := checkKeyDir(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {
 		return nil, crypto.ErrSealKeyFileNotFound
 	} else if err != nil {
@@ -74,12 +76,23 @@ func loadKeptKey(path string) (*[32]byte, error) {
 		}
 		return nil, err
 	}
-	return crypto.LoadSealPrivateKeyIf(path, func(fi os.FileInfo) error {
+	data, err := crypto.ReadSealKeyFile(path, func(fi os.FileInfo) error {
 		if !trustedOwner(fi) {
 			return fmt.Errorf("%s belongs to another account", path)
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	owner, key, err := crypto.ParseKeptKey(data)
+	if err == nil && owner != agent {
+		err = fmt.Errorf("it is the key of %q", owner)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s is not this agent's kept key (%v); move it away, or point PHOENIX_SEAL_KEY at it", path, err)
+	}
+	return key, nil
 }
 
 // checkKeyDir refuses a key folder that other accounts could put a key in.
@@ -101,11 +114,11 @@ func checkKeyDir(dir string) error {
 // another run made one first, that one is used: a key file is never replaced
 // here. It returns only once the key would survive a power cut, because its
 // public half is sent next.
-func ensureKeptKey(path string) (*[32]byte, error) {
+func ensureKeptKey(path, agent string) (*[32]byte, error) {
 	dir := filepath.Dir(path)
-	priv, err := loadKeptKey(path)
+	priv, err := loadKeptKey(path, agent)
 	if errors.Is(err, crypto.ErrSealKeyFileNotFound) {
-		priv, err = makeKeptKey(path)
+		priv, err = makeKeptKey(path, agent)
 	}
 	if err != nil {
 		return nil, err
@@ -118,8 +131,9 @@ func ensureKeptKey(path string) (*[32]byte, error) {
 	return priv, nil
 }
 
-// makeKeptKey writes a new key to path, or returns the one that got there first.
-func makeKeptKey(path string) (*[32]byte, error) {
+// makeKeptKey writes a new key for agent to path, or returns the one that got
+// there first.
+func makeKeptKey(path, agent string) (*[32]byte, error) {
 	if err := makeKeyDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
@@ -131,47 +145,65 @@ func makeKeptKey(path string) (*[32]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = fsutil.WriteFileNew(path, []byte(crypto.EncodeSealKey(&kp.PrivateKey)), 0o600)
+	err = fsutil.WriteFileNew(path, crypto.KeptKeyFile(agent, &kp.PrivateKey), 0o600)
 	if err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, err
 	}
-	return loadKeptKey(path)
+	return loadKeptKey(path, agent)
 }
 
 // Test seams.
 var (
-	syncDir      = fsutil.SyncDir
+	syncFile     = (*os.File).Sync
 	trustedOwner = fsutil.TrustedOwner
 )
 
-// makeKeyDir makes dir and what is missing above it, but nothing in a folder
-// that cannot be opened: what is made there could not be synced (syncOwnDirs).
+// makeKeyDir makes dir and what is missing above it. The folder it makes the
+// first new one in must open, and it is synced through that same handle, so the
+// new folder survives a power cut whatever happens to that folder's permissions
+// later. Nothing is made where that cannot be done.
 func makeKeyDir(dir string) error {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return err
 	}
-	for up := dir; ; up = filepath.Dir(up) {
-		if _, err := os.Stat(up); errors.Is(err, os.ErrNotExist) && up != filepath.Dir(up) {
-			continue
-		} else if err != nil {
+	var made []string // deepest first
+	up := dir
+	for {
+		_, err := os.Stat(up)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) || up == filepath.Dir(up) {
 			return err
 		}
-		if up == dir {
-			return nil
-		}
-		f, err := os.Open(up)
-		if err != nil {
-			return fmt.Errorf("make the folder %s yourself: %w", dir, err)
-		}
-		f.Close()
-		return os.MkdirAll(dir, 0o700)
+		made = append(made, up)
+		up = filepath.Dir(up)
 	}
+	if len(made) == 0 {
+		return nil
+	}
+	parent, err := os.Open(up)
+	if err != nil {
+		return fmt.Errorf("make the folder %s yourself: %w", dir, err)
+	}
+	defer parent.Close()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := syncFile(parent); err != nil {
+		for _, d := range made {
+			os.Remove(d) // only if empty, so the next try makes and syncs it again
+		}
+		return fmt.Errorf("making sure %s is saved: %w", dir, err)
+	}
+	return nil
 }
 
 // syncOwnDirs syncs dir and the folders above it up to the first that is not
-// this account's: a run like this one may have made any of them. That one may be
-// impossible to open, and then nothing in it was made here (makeKeyDir).
+// this account's: a run like this one may have made any of them. Only that last
+// one may be skipped, and only when it cannot be opened: then nothing in it was
+// made here (makeKeyDir), and what was is synced already.
 func syncOwnDirs(dir string) error {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -183,7 +215,16 @@ func syncOwnDirs(dir string) error {
 			return err
 		}
 		notOurs := !fsutil.Owned(fi)
-		if err := syncDir(dir); err != nil && !(notOurs && errors.Is(err, os.ErrPermission)) {
+		d, err := os.Open(dir)
+		if err != nil {
+			if notOurs && errors.Is(err, os.ErrPermission) {
+				return nil
+			}
+			return err
+		}
+		err = syncFile(d)
+		d.Close()
+		if err != nil {
 			return err
 		}
 		up := filepath.Dir(dir)
@@ -281,7 +322,7 @@ func ownSealKey() (*[32]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	priv, err := loadKeptKey(path)
+	priv, err := loadKeptKey(path, me.Agent)
 	if errors.Is(err, crypto.ErrSealKeyFileNotFound) {
 		return nil, nil
 	}
@@ -337,7 +378,7 @@ func keyForRequest() (askKey, error) {
 	if *me.Access.Fingerprint != "" {
 		load = loadKeptKey
 	}
-	priv, err := load(path)
+	priv, err := load(path, me.Agent)
 	if errors.Is(err, crypto.ErrSealKeyFileNotFound) {
 		return askKey{note: "this agent's seal key is registered but not at " + path + " and PHOENIX_SEAL_KEY is not set; " +
 			"phoenix exec needs it to use what is approved"}, nil
