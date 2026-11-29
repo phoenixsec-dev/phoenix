@@ -610,10 +610,13 @@ func checkInitConfigPath(dir, configPath string) error {
 	if configPath == "" {
 		return nil
 	}
-	// "link/.." is not "." to the kernel, and the checks below would clean it away.
-	for _, part := range strings.Split(filepath.ToSlash(configPath), "/") {
-		if part == ".." {
-			return fmt.Errorf("--config %s: give the path without \"..\"", configPath)
+	// "link/.." is not "." to the kernel, and the checks below would clean it
+	// away: in the data directory's path as much as in the config's.
+	for _, p := range []struct{ flag, path string }{{"--config", configPath}, {"--init", dir}} {
+		for _, part := range strings.Split(filepath.ToSlash(p.path), "/") {
+			if part == ".." {
+				return fmt.Errorf("%s %s: give the path without \"..\"", p.flag, p.path)
+			}
 		}
 	}
 	parent, err := filepath.Abs(filepath.Dir(configPath))

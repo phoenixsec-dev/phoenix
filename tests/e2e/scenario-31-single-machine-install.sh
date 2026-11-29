@@ -264,6 +264,22 @@ assert_eq "$(sha256sum </usr/local/bin/phoenix-server)" "$before" "the server af
 cp -p "$RUN_DIR/cli.good" /usr/local/bin/phoenix
 ok "a second run waits its turn, and install.sh does not replace the service's server"
 
+# --- Another program on the same port, other address: never taken for Phoenix ---
+python3 -c 'import http.server, socket
+class S(http.server.HTTPServer): address_family = socket.AF_INET6
+S(("::1", 9090), http.server.SimpleHTTPRequestHandler).serve_forever()' >/dev/null 2>&1 &
+CHILDREN+=("$!"); sleep 1
+if kill -0 "${CHILDREN[0]}" 2>/dev/null; then
+  if out="$(installer "$NEW" 2>&1)"; then die "an upgrade succeeded while another program listened on [::1]:9090"; fi
+  assert_contains "$out" "another program, not Phoenix, listens on port 9090"
+  kill "${CHILDREN[0]}"; wait "${CHILDREN[0]}" 2>/dev/null || true; CHILDREN=()
+  installer "$NEW" >/dev/null || die "the upgrade once the port is Phoenix's alone"
+  assert_secret "$(admin get e2e/one)" "$VALUE" "after the port was Phoenix's again"
+  ok "a second listener on Phoenix's port makes the installer fail, not report success"
+else
+  CHILDREN=(); log "no IPv6 loopback here: the second-listener check was left out"
+fi
+
 # --- Uninstall keeps the data; installing again picks it up ---
 installer "$NEW" --uninstall >/dev/null
 ! systemctl is-active --quiet phoenix || die "still running after --uninstall"

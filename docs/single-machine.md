@@ -120,9 +120,9 @@ something work; open an issue instead.
 
 Port 9090 is not reserved for Phoenix. While the service is stopped, any program
 on the machine could take it and show a page that looks like the dashboard. The
-installer checks that the listening socket is Phoenix's (with `ss`) before it
-says Phoenix runs; afterwards, `systemctl status phoenix` should say `active
-(running)` before you sign in.
+installer checks that every listening socket on the port is Phoenix's (with
+`ss`) before it says Phoenix runs. Later, before you sign in after a restart:
+`sudo ss -ltnp 'sport = :9090'` should name only `phoenix-server`.
 
 ## Wall or label
 
@@ -246,9 +246,11 @@ sudo runuser -u phoenix -- /usr/local/bin/phoenix-server --protect-key --config 
 sudo systemctl restart phoenix
 ```
 
-Check your secrets are there (`phoenix list` with the admin token, from `sudo -i`
-with `PHOENIX_SERVER` set to your config's `server.listen`, by default
-`http://127.0.0.1:9090`), then delete `~/.phoenix`: while it exists, your agents can still read the old copy
+Check your secrets are there (`phoenix list` with the admin token, from `sudo -i`),
+with `PHOENIX_SERVER` set to the URL of your config's `server.listen`: for
+`"127.0.0.1:9191"` that is `http://127.0.0.1:9191`, and for `"0.0.0.0:9191"` also
+`http://127.0.0.1:9191` (the default is `http://127.0.0.1:9090`). Then delete
+`~/.phoenix`: while it exists, your agents can still read the old copy
 of every secret.
 
 ## Uninstall

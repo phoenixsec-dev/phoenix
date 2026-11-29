@@ -109,14 +109,25 @@ record_trusted() {
 # recorded KEY[=VALUE]: the trusted record has the line KEY=yes (or KEY=VALUE).
 recorded() { record_trusted && grep -qx "$1$([[ "$1" == *=* ]] || printf '=yes')" "$RECORD"; }
 
+# record_get KEY prints KEY's value from the trusted record, if any.
+record_get() {
+  if record_trusted; then sed -n "s/^$1=\([0-9][0-9]*\)\$/\1/p" "$RECORD" | head -n1; fi
+}
+
 # write_record notes that this script installed here, and whether it made the
 # login and group (MADE_LOGIN, MADE_GROUP), keeping what an earlier run noted.
 write_record() {
   local login=no group=no
   if recorded login_created || [[ "${MADE_LOGIN:-}" == 1 ]]; then login=yes; fi
   if recorded group_created || [[ "${MADE_GROUP:-}" == 1 ]]; then group=yes; fi
+  local uid gid
   [[ ! -e "$RECORD" || -f "$RECORD" ]] || die "$RECORD is not a plain file; remove it"
-  printf 'installed=yes\nlogin_created=%s\nlogin_uid=%s\ngroup_created=%s\n' "$login" "$(id -u "$NAME")" "$group" >"$TMP/record"
+  # The numbers from when this script made them: a login made again later under
+  # the same name is not this script's to delete.
+  uid="$(record_get login_uid)"; gid="$(record_get group_gid)"
+  [[ -n "$uid" || "${MADE_LOGIN:-}" != 1 ]] || uid="$(id -u "$NAME")"
+  [[ -n "$gid" || "${MADE_GROUP:-}" != 1 ]] || gid="$(getent group "$NAME" | cut -d: -f3)"
+  printf 'installed=yes\nlogin_created=%s\nlogin_uid=%s\ngroup_created=%s\ngroup_gid=%s\n' "$login" "$uid" "$group" "$gid" >"$TMP/record"
   install -o root -g root -m 0600 -T "$TMP/record" "$RECORD"
 }
 
@@ -138,14 +149,23 @@ no_mounts() {
   [[ -z "$mounts" ]] || die "these are mounted inside Phoenix's folders: ${mounts//$'\n'/ }; unmount them first. Nothing was deleted"
 }
 
+# unit_gone stops unless systemd itself says there is no phoenix service and
+# nothing of that name runs, as --uninstall leaves it. An error asking counts
+# as no.
+unit_gone() {
+  local state
+  [[ ! -e "$UNIT" ]] || die "$UNIT is not from this script; nothing was deleted"
+  state="$(systemctl show -p LoadState -p ActiveState --value "$NAME.service")" || die "systemd could not be asked about $NAME.service; nothing was deleted"
+  [[ "$state" == $'not-found\ninactive' ]] || die "a $NAME service this script did not install is known to systemd (${state//$'\n'/, }); nothing was deleted"
+}
+
 # purge removes everything this script made, after a typed confirmation.
 purge() {
   local answer="" rc=0
   ours || recorded installed || die "nothing here was installed by this script (no $UNIT or $RECORD from it); nothing was deleted"
   if ! ours; then
     # Only the record says this was ours: the unit must be gone, as --uninstall leaves it.
-    [[ ! -e "$UNIT" ]] || die "$UNIT is not from this script; nothing was deleted"
-    ! systemctl is-active --quiet "$NAME.service" || die "a $NAME service is running that this script did not install; nothing was deleted"
+    unit_gone
   fi
   for path in "$CONFIG_DIR" "$DATA"; do
     [[ ! -L "$path" ]] || die "$path is a link, not a folder; remove it yourself"
@@ -156,14 +176,18 @@ purge() {
   read -r answer || true
   [[ "$answer" == "delete everything" ]] || die "nothing was deleted"
   no_mounts # again: the prompt may have waited a long time
+  ours || unit_gone
   local login=no group=no
-  if recorded login_created && id "$NAME" >/dev/null 2>&1 && recorded "login_uid=$(id -u "$NAME")"; then login=yes; fi
-  if recorded group_created; then group=yes; fi
+  local uid gid
+  uid="$(record_get login_uid)"; gid="$(record_get group_gid)"
+  if recorded login_created && [[ -n "$uid" ]] && id "$NAME" >/dev/null 2>&1 && [[ "$(id -u "$NAME")" == "$uid" ]]; then login=yes; fi
+  if recorded group_created && [[ -n "$gid" ]] && [[ "$(getent group "$NAME" | cut -d: -f3)" == "$gid" ]]; then group=yes; fi
+  [[ "$login" == yes || "$group" != yes ]] || group=no # the login's group stays with the login
   uninstall || rc=$?
   [[ "$rc" != 2 ]] || die "stopping or removing the service failed (above); nothing else was deleted"
   rm -rf --one-file-system -- "$CONFIG_DIR" "$DATA"
   if [[ "$login" == yes ]] && id "$NAME" >/dev/null 2>&1; then userdel "$NAME"; fi
-  if [[ "$group" == yes ]] && getent group "$NAME" >/dev/null; then groupdel "$NAME"; fi
+  if [[ "$group" == yes ]] && getent group "$NAME" >/dev/null; then groupdel "$NAME" || true; fi
   [[ "$login" == yes ]] || printf 'Left the %s login: this script did not make it.\n' "$NAME"
   printf 'Phoenix is gone from this machine, with its data.\n'
 }
@@ -298,6 +322,7 @@ health_url() {
   [[ -n "$listen" ]] || listen=127.0.0.1:9090
   case "$listen" in
     0.0.0.0:*) listen="127.0.0.1:${listen#0.0.0.0:}" ;;
+    localhost:*) listen="127.0.0.1:${listen#localhost:}" ;; # one address, the one checked
     "[::]:"*) listen="[::1]:${listen#\[::\]:}" ;;
     :*) listen="127.0.0.1$listen" ;;
   esac
@@ -351,6 +376,19 @@ keep_backup() {
   fi
 }
 
+# sockets_owned PID PORT: something listens on PORT, and every listening socket
+# on it is one of PID's (by socket inode, not by name). Otherwise another
+# program may be what answered.
+sockets_owned() {
+  local inos ino mine
+  inos="$(ss -Hltne "sport = :$2" | grep -o ' ino:[0-9]*' | cut -d: -f2)"
+  [[ -n "$inos" ]] || return 1
+  mine="$(find "/proc/$1/fd" -maxdepth 1 -lname 'socket:*' -printf '%l\n')"
+  for ino in $inos; do
+    [[ $'\n'"$mine"$'\n' == *$'\n'"socket:[$ino]"$'\n'* ]] || return 1
+  done
+}
+
 # wait_healthy waits up to 30 seconds for the service to answer, then checks
 # the answer was its own: a second later the same process still runs, never
 # restarted. A server that could not get its address exits at once.
@@ -364,11 +402,8 @@ wait_healthy() {
       sleep 1
       systemctl is-active --quiet "$NAME.service" && [[ "$(systemctl show -p MainPID --value "$NAME.service")" == "$pid" ]] &&
         [[ "$(systemctl show -p NRestarts --value "$NAME.service")" == "$restarts" ]] || return 1
-      # Where ss is there, the listening socket itself must be Phoenix's.
-      if command -v ss >/dev/null; then
-        port="${url##*:}"; port="${port%%/*}"
-        ss -Hltnp "sport = :$port" | grep -q "pid=$pid," || { printf 'install-server: another program, not Phoenix, answers on port %s\n' "$port" >&2; return 1; }
-      fi
+      port="${url##*:}"; port="${port%%/*}"
+      sockets_owned "$pid" "$port" || { printf 'install-server: another program, not Phoenix, listens on port %s\n' "$port" >&2; return 1; }
       return 0
     fi
     [[ "$i" -lt 60 ]] && sleep 0.5
@@ -416,7 +451,9 @@ first_init() {
 # change the config.
 publish_config() {
   chown root:"$NAME" "$CONFIG_DIR" && chmod 0750 "$CONFIG_DIR" || return 1
-  as_phoenix cat "$1" >"$TMP/config" || return 1
+  # A plain file of at most 1 MiB, never a link, a pipe or a device.
+  # shellcheck disable=SC2016 # $1 is expanded by that sh, on purpose
+  as_phoenix timeout 10 sh -c '[ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %s "$1")" -le 1048576 ] && head -c 1048576 "$1"' sh "$1" >"$TMP/config" || return 1
   install -o root -g "$NAME" -m 0640 -T "$TMP/config" "$CONFIG_DIR/.config.new" || return 1
   mv -fT "$CONFIG_DIR/.config.new" "$CONFIG"
 }
@@ -424,7 +461,7 @@ publish_config() {
 # install_or_upgrade is the default mode.
 install_or_upgrade() {
   local version first=1 old="" path new
-  need curl; need tar; need sha256sum; need runuser; need useradd; need install
+  need curl; need tar; need sha256sum; need runuser; need useradd; need install; need ss; need timeout
   [[ -d /run/systemd/system ]] || die "systemd is not running here; see $GUIDE for other setups"
   lock
   [[ ! -e "$CONFIG" && ! -L "$CONFIG" ]] || first=0

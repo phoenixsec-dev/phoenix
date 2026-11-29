@@ -292,9 +292,15 @@ func TestInitConfigPathRefused(t *testing.T) {
 	if err := refuseExisting(fresh, filepath.Join(fresh, "config.json")); err != nil {
 		t.Errorf("--init NEW --config NEW/config.json: %v", err)
 	}
-	// ".." after a link leads elsewhere than it reads.
-	if err := refuseExisting(dir, filepath.Join(link, "..", "data", "audit.log")); err == nil {
-		t.Error("a --config with .. was not refused")
+	// ".." after a link leads elsewhere than it reads; built by hand, because
+	// filepath.Join would clean it away before the check sees it.
+	for _, c := range []struct{ dir, cfg string }{
+		{dir, link + "/../data/audit.log"},
+		{link + "/../data", filepath.Join(root, "etc-config.json")},
+	} {
+		if err := refuseExisting(c.dir, c.cfg); err == nil || !strings.Contains(err.Error(), "..") {
+			t.Errorf("--init %s --config %s = %v, want a refusal of ..", c.dir, c.cfg, err)
+		}
 	}
 }
 
