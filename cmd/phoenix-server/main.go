@@ -4,6 +4,7 @@
 //
 //	phoenix-server [--config /data/config.json]
 //	phoenix-server --init /data [--https]  (first-time setup)
+//	phoenix-server --init /var/lib/phoenix --config /etc/phoenix/config.json
 //	phoenix-server --reissue-cert --san <ip-or-host> [--san ...] --config /data/config.json
 package main
 
@@ -25,6 +26,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/api"
 	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/ca"
+	"github.com/phoenixsec/phoenix/internal/change"
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/dashboard"
@@ -51,7 +53,7 @@ func (s *sanList) Set(v string) error {
 }
 
 func main() {
-	configPath := flag.String("config", "", "Path to config file (default: /data/config.json)")
+	configPath := flag.String("config", "", "Path to config file (default: /data/config.json). With --init: where to write the new config (default: <init dir>/config.json)")
 	initDir := flag.String("init", "", "Initialize a new Phoenix data directory")
 	initHTTPS := flag.Bool("https", false, "With --init: turn on the HTTPS address (0.0.0.0:9443) in the new config")
 	showVersion := flag.Bool("version", false, "Print version and exit")
@@ -60,6 +62,7 @@ func main() {
 	protectKey := flag.Bool("protect-key", false, "Add, change, or remove passphrase on existing master key")
 	hashPassword := flag.Bool("hash-password", false, "Generate a bcrypt hash for dashboard password_hash config")
 	checkConfig := flag.Bool("check-config", false, "Check the config file, the policy file and HTTPS certificate it names, then exit without starting")
+	printListen := flag.Bool("print-listen", false, "Print server.listen from the config, as the server reads it, then exit (for install scripts)")
 	reissueCert := flag.Bool("reissue-cert", false, "Re-issue the server TLS certificate with new SANs")
 	var sans sanList
 	flag.Var(&sans, "san", "Subject Alternative Name for --reissue-cert (repeatable: IPs and hostnames)")
@@ -110,7 +113,7 @@ func main() {
 
 	if *initDir != "" {
 		// Checked before any question is asked; runInit checks again.
-		if err := refuseExisting(*initDir); err != nil {
+		if err := refuseExisting(*initDir, *configPath); err != nil {
 			log.Fatalf("init failed: %v", err)
 		}
 		passphrase, err := initPassphrase(*passphraseStdin)
@@ -121,7 +124,8 @@ func main() {
 		if err != nil {
 			log.Fatalf("init failed: %v", err)
 		}
-		opts := initOptions{Passphrase: passphrase, DashboardPassword: password, ShowPassword: generated, HTTPS: *initHTTPS, Reveal: initReveal()}
+		opts := initOptions{Passphrase: passphrase, DashboardPassword: password, ShowPassword: generated, HTTPS: *initHTTPS, Reveal: initReveal(), ConfigPath: *configPath,
+			Service: os.Getenv("PHOENIX_INIT_SERVICE")}
 		if err := runInit(*initDir, opts); err != nil {
 			log.Fatalf("init failed: %v", err)
 		}
@@ -136,6 +140,16 @@ func main() {
 		if err := runProtectKey(cfg.Store.MasterKey); err != nil {
 			log.Fatalf("protect-key failed: %v", err)
 		}
+		return
+	}
+
+	if *printListen {
+		listen, err := listenAddress(*configPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "reading the config: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println(listen)
 		return
 	}
 
@@ -304,6 +318,18 @@ func main() {
 	defer stopGrants()
 	go grantStore.Run(grantCtx, 30*time.Second)
 	go a.RetrySaves(grantCtx, 30*time.Second)
+	// Live permission and rule changes: what waits for a person, and what
+	// can be undone.
+	changes, err := change.Open(cfg.ChangesStorePath())
+	if err != nil {
+		log.Fatalf("opening the change record: %v", err)
+	}
+	srv.SetChanges(changes, cfg.PermissionChanges)
+	go changes.RetrySaves(grantCtx, 30*time.Second)
+	if pe != nil {
+		go pe.RetrySaves(grantCtx, 30*time.Second)
+	}
+	logChanges(cfg, switches, pe)
 	logAccessRequests(cfg, a, switches, srv.AccessRequestSettings())
 	logNotifyToken(cfg)
 	// Machines that run the local service. Always on: where --init did not make
@@ -337,6 +363,7 @@ func main() {
 			Policy:       pe,
 			Grants:       grantStore,
 			Access:       srv,
+			Changes:      srv,
 			Machines:     machines,
 			Notify:       srv,
 			Settings:     switches,
@@ -502,6 +529,17 @@ func realConfigPath(path string) string {
 	return path
 }
 
+// listenAddress is --print-listen: server.listen read the way the server
+// reads it (Go's JSON rules, escapes and any key case, and its default), so
+// scripts never parse the config themselves.
+func listenAddress(configFlag string) (string, error) {
+	cfg, err := loadConfig(configFlag)
+	if err != nil {
+		return "", err
+	}
+	return cfg.Server.Listen, nil
+}
+
 // runCheckConfig is --check-config: it runs the same checks startup does on
 // the config file, the policy file, the ACL file and the HTTPS certificate,
 // without opening the store or binding any port, so an operator can check a
@@ -535,6 +573,9 @@ func runCheckConfig(path string) error {
 		} else {
 			fmt.Printf("acl OK: %s (%d agents)\n", cfg.ACL.Path, len(a.ListAgents()))
 		}
+	}
+	if _, err := change.Open(cfg.ChangesStorePath()); err != nil {
+		errs = append(errs, err)
 	}
 	if m, err := machine.Open(machine.Options{Path: cfg.MachineStorePath(), MustExist: there.machines}); err != nil {
 		errs = append(errs, err)
@@ -580,14 +621,78 @@ type initOptions struct {
 	ShowPassword      bool   // print it once (it was generated)
 	HTTPS             bool   // write https_listener switched on
 	Reveal            bool   // let the dashboard show secret values
+	ConfigPath        string // where the config goes; empty = <dir>/config.json
+	// Service is the systemd unit that will run this server, set by
+	// scripts/install-server.sh (PHOENIX_INIT_SERVICE). The closing lines then
+	// say it starts there, instead of how to start a server by hand: a second
+	// server on the same files would be refused.
+	Service string
+}
+
+// initConfigPath is where --init writes the config: configPath if given (the
+// install script keeps it in /etc/phoenix, apart from the data), else
+// config.json in the data directory.
+func initConfigPath(dir, configPath string) string {
+	if configPath != "" {
+		return configPath
+	}
+	return filepath.Join(dir, "config.json")
+}
+
+// checkInitConfigPath refuses a --config given with --init that would land on
+// a file --init makes (in the data directory only config.json is the
+// config's), or whose folder does not exist: found out only after the key and
+// token are made, a run again would refuse the half-made directory. The data
+// directory itself may not exist yet; --init makes it. The final write never
+// replaces a file either (writeNewConfig), whatever name reaches it.
+func checkInitConfigPath(dir, configPath string) error {
+	if configPath == "" {
+		return nil
+	}
+	// "link/.." is not "." to the kernel, and the checks below would clean it
+	// away: in the data directory's path as much as in the config's.
+	for _, p := range []struct{ flag, path string }{{"--config", configPath}, {"--init", dir}} {
+		for _, part := range strings.Split(filepath.ToSlash(p.path), "/") {
+			if part == ".." {
+				return fmt.Errorf("%s %s: give the path without \"..\"", p.flag, p.path)
+			}
+		}
+	}
+	parent, err := filepath.Abs(filepath.Dir(configPath))
+	if err != nil {
+		return err
+	}
+	data, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	same := parent == data
+	if pfi, err := os.Stat(parent); err == nil && pfi.IsDir() {
+		if dfi, err := os.Stat(dir); err == nil && os.SameFile(pfi, dfi) {
+			same = true // a link or a second mount of the same folder
+		}
+	} else if !same {
+		return fmt.Errorf("--config %s: its folder %s must exist first", configPath, parent)
+	}
+	if same && filepath.Base(configPath) != "config.json" {
+		return fmt.Errorf("--config %s is in the data directory, where --init writes its own files; put the config elsewhere, or name it config.json", configPath)
+	}
+	return nil
 }
 
 // refuseExisting stops --init on a directory that already has any file it would
 // write, or a store: a key, store, machine records, CA or config there is one
-// nobody can make again. Lstat, so a link that leads nowhere counts.
-func refuseExisting(dir string) error {
-	for _, name := range []string{"master.key", "store.json", "acl.json", "machines.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key"} {
-		path := filepath.Join(dir, name)
+// nobody can make again. Lstat, so a link that leads nowhere counts. configPath
+// is the --config given with --init, if any.
+func refuseExisting(dir, configPath string) error {
+	if err := checkInitConfigPath(dir, configPath); err != nil {
+		return err
+	}
+	paths := []string{initConfigPath(dir, configPath)}
+	for _, name := range []string{"master.key", "store.json", "acl.json", "machines.json", "policy.json", "changes.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key"} {
+		paths = append(paths, filepath.Join(dir, name))
+	}
+	for _, path := range paths {
 		if _, err := os.Lstat(path); err == nil {
 			return fmt.Errorf("%s already exists — refusing to overwrite. --init is for a new directory; "+
 				"to start over, move the old files away first", path)
@@ -596,6 +701,23 @@ func refuseExisting(dir string) error {
 		}
 	}
 	return nil
+}
+
+// logChanges says at start how agents' permission and rule changes work.
+func logChanges(cfg *config.Config, switches *settings.Store, pe *policy.Engine) {
+	self := "ask (a person approves)"
+	if cfg.PermissionChanges.SelfWidenLive() && !switches.Off(settings.SelfWidenLive) {
+		self = "live"
+	}
+	live := "at once for admin on agents/policy"
+	if switches.Off(settings.LiveChanges) {
+		live = "every change waits for a person (switched on the Settings page)"
+	}
+	rules := "no policy file, so rules can't be changed live (set policy.path)"
+	if pe != nil {
+		rules = "saved to " + pe.Path()
+	}
+	log.Printf("  Changes: %s; an agent widening its own: %s; rules %s; record %s", live, self, rules, cfg.ChangesStorePath())
 }
 
 // runInit is --init: it fills dir with everything a first start needs (master
@@ -621,7 +743,7 @@ func runInit(dir string, opts initOptions) error {
 		log.Printf("WARNING: cannot lock %s: %v", dir, err)
 	}
 
-	if err := refuseExisting(dir); err != nil {
+	if err := refuseExisting(dir, opts.ConfigPath); err != nil {
 		return err
 	}
 
@@ -674,6 +796,12 @@ func runInit(dir string, opts initOptions) error {
 	if err := machine.CreateEmpty(filepath.Join(dir, "machines.json")); err != nil {
 		return fmt.Errorf("creating machines file: %w", err)
 	}
+	// An empty rule file, so rules for secrets can be changed live from the
+	// first start (phoenix policy set).
+	policyPath := config.NewInstallPolicyPath(dir)
+	if err := fsutil.WriteFileAtomic(policyPath, []byte("{\n  \"attestation\": {}\n}\n"), 0600); err != nil {
+		return fmt.Errorf("creating policy file: %w", err)
+	}
 	fmt.Printf("\n*** ADMIN TOKEN (save this — it won't be shown again): ***\n%s\n\n", adminToken)
 
 	// Generate internal CA
@@ -702,7 +830,7 @@ func runInit(dir string, opts initOptions) error {
 	fmt.Printf("Generated server certificate: %s\n", serverCertPath)
 
 	// Write config with actual paths
-	cfgPath := filepath.Join(dir, "config.json")
+	cfgPath := initConfigPath(dir, opts.ConfigPath)
 	cfg := config.DefaultConfig()
 	cfg.Store.Path = filepath.Join(dir, "store.json")
 	cfg.Store.MasterKey = keyPath
@@ -722,6 +850,8 @@ func runInit(dir string, opts initOptions) error {
 	// New installs get request-use grants switched on (plan Q1); configs
 	// written before this release have no block and stay off.
 	cfg.AccessRequests = config.NewInstallAccessRequests()
+	cfg.Policy.Path = policyPath
+	cfg.PermissionChanges = config.NewInstallPermissionChanges()
 	// On, so there is somebody who can answer those requests.
 	cfg.Dashboard.Enabled = true
 	cfg.Dashboard.PasswordHash = passwordHash
@@ -733,7 +863,8 @@ func runInit(dir string, opts initOptions) error {
 	if err != nil {
 		return fmt.Errorf("marshaling config: %w", err)
 	}
-	if err := fsutil.WriteFileAtomic(cfgPath, cfgData, 0600); err != nil {
+	// Never over a file: --config may name one --init just made.
+	if err := fsutil.WriteFileNew(cfgPath, cfgData, 0600); err != nil {
 		return fmt.Errorf("writing config: %w", err)
 	}
 	fmt.Printf("Created config: %s\n", cfgPath)
@@ -742,8 +873,14 @@ func runInit(dir string, opts initOptions) error {
 		fmt.Printf("\n*** DASHBOARD PASSWORD (save this — it won't be shown again): ***\n%s\n", opts.DashboardPassword)
 	}
 
-	fmt.Println("\nPhoenix initialized. Start the server with:")
-	fmt.Printf("  phoenix-server --config %s\n", cfgPath)
+	restart := "restart"
+	if opts.Service != "" {
+		fmt.Printf("\nPhoenix initialized. It runs as the %s service; the installer starts it next.\n", opts.Service)
+		restart = "run: sudo systemctl restart " + opts.Service
+	} else {
+		fmt.Println("\nPhoenix initialized. Start the server with:")
+		fmt.Printf("  phoenix-server --config %s\n", cfgPath)
+	}
 	dashURL := "http://" + cfg.Server.Listen
 	if opts.HTTPS {
 		dashURL = "https://127.0.0.1:9443"
@@ -752,7 +889,7 @@ func runInit(dir string, opts initOptions) error {
 	if opts.Reveal {
 		fmt.Printf("The dashboard can show and copy secrets. To turn that off, set \"reveal\": false inside \"dashboard\" in %s.\n", cfgPath)
 	} else {
-		fmt.Printf("The dashboard can find and add secrets, not show them. To turn that on, set \"reveal\": true inside \"dashboard\" in %s and restart.\n", cfgPath)
+		fmt.Printf("The dashboard can find and add secrets, not show them. To turn that on, set \"reveal\": true inside \"dashboard\" in %s and %s.\n", cfgPath, restart)
 	}
 	fmt.Println("Keep the dashboard password and the admin token away from agents.")
 
@@ -917,6 +1054,7 @@ func openGrantStore(cfg *config.Config, a *acl.ACL, al *audit.Logger) (*grant.St
 			_, err := a.GetAgent(name)
 			return err == nil
 		},
+		TokenCurrent:    api.NewTokenCheck(a),
 		RequestTTL:      set.RequestTTL,
 		DefaultGrantTTL: set.DefaultGrantTTL,
 		MaxGrantTTL:     set.MaxGrantTTL,

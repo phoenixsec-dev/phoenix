@@ -44,8 +44,8 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	// unrecoverable. The filesystem still flushes the rename on its own, but
 	// until it does a power cut can bring back the old content (still a whole
 	// file, never a torn one).
-	log.Printf("WARNING: %s was replaced but syncing directory %s failed: %v — "+
-		"the change may not survive a power loss", path, filepath.Dir(path), errors.Unwrap(err))
+	log.Printf("WARNING: %s was replaced but %v — "+
+		"the change may not survive a power loss", path, err)
 	return nil
 }
 
@@ -105,7 +105,7 @@ func writeAtomic(path string, data []byte, perm os.FileMode, ops AtomicOps) (ren
 		sd = syncDir
 	}
 
-	dir := filepath.Dir(path)
+	dir, path := realParent(path)
 	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return false, fmt.Errorf("creating temp file: %w", err)

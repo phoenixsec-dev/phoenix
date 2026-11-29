@@ -62,6 +62,15 @@ func (r alwaysRules) Drop(requestID string) error { return r.acl.DropStaged(requ
 
 func (r alwaysRules) Staged() []string { return r.acl.StagedRequests() }
 
+// NewTokenCheck gives the grant store (grant.Options.TokenCurrent) its check
+// that the token which asked is still the agent's, made again at commit time.
+func NewTokenCheck(a *acl.ACL) func(grant.Request) bool {
+	return func(rq grant.Request) bool {
+		ag, err := a.GetAgent(rq.Agent)
+		return err == nil && tokenAsked(rq, ag)
+	}
+}
+
 // RequestTokenCurrent reports whether the agent still has the token that made
 // rq, so that answering yes could reach it.
 func (s *Server) RequestTokenCurrent(rq grant.Request) bool {
@@ -79,6 +88,9 @@ func (s *Server) RemoveAlwaysAs(agent, path, requestID, by, ip string) error {
 	switch {
 	case errors.Is(err, acl.ErrAgentNotFound), err == nil && !found:
 		return &ApprovalError{CodeNotFound, "that access was already removed", http.StatusNotFound}
+	case errors.Is(err, acl.ErrEditedOnDisk):
+		s.logAudit(s.audit.LogDeniedWithMetadata(by, "always.remove", path, ip, "edited_on_disk", md))
+		return &ApprovalError{CodeACLEdited, "not saved: acl.json was edited by hand. Load it with phoenix reload acl (the file then decides), and remove it again if it is still there", http.StatusConflict}
 	case err != nil:
 		s.logAudit(s.audit.LogDeniedWithMetadata(by, "always.remove", path, ip, "store_write_failed", md))
 		return &grant.Error{Code: grant.CodeRevokeNotDurable,

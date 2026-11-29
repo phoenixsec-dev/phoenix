@@ -61,7 +61,7 @@
             <td>{{or .Authority "-"}}</td>
             <td>{{if .Attested}}yes{{else if .Declared}}no (declared){{else}}no{{end}}</td>
             <td class="mono">{{.Action}}</td>
-            <td class="mono path-full">{{.Path}}</td>
+            <td class="mono path-full">{{.Path}}{{with index .Metadata "summary"}}<div class="audit-change">{{.}}</div>{{end}}{{with index .Metadata "change_id"}}<div class="audit-change">{{.}}</div>{{end}}{{with index .Metadata "approved_by"}}<div class="audit-change">approved by {{.}}</div>{{end}}</td>
             <td><span class="status-dot status-{{.Status}}"></span> {{.Status}}</td>
             <td class="mono">{{.IP}}</td>
             <td class="mono">{{truncate .SessionID 12}}</td>

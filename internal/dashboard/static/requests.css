@@ -3,7 +3,7 @@
 [hidden] { display: none !important; }
 
 .rq-waiting { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 16px; align-items: start; }
-.rq-card { background: var(--bg-card, #232328); border: 1px solid var(--border, #333338); border-left: 4px solid var(--accent-solid, #E85D26); border-radius: 8px; padding: 16px; min-width: 0; position: relative; }
+.rq-card, .ch-card { background: var(--bg-card, #232328); border: 1px solid var(--border, #333338); border-left: 4px solid var(--accent-solid, #E85D26); border-radius: 8px; padding: 16px; min-width: 0; position: relative; }
 .rq-card.rq-focus { outline: 2px solid var(--accent-solid, #E85D26); }
 .rq-question { font-size: 1.1em; line-height: 1.35; overflow-wrap: anywhere; margin-bottom: 6px; }
 .rq-root { color: var(--orange, #d29922); margin-bottom: 6px; }
@@ -21,7 +21,7 @@
 .rq-no { background: var(--red, #da3633); color: #fff; }
 .rq-yes { background: var(--green, #2ea043); color: #fff; }
 .rq-always { background: transparent; color: var(--green, #2ea043); border: 1px solid var(--green, #2ea043); }
-.rq-card button:disabled { opacity: 0.4; cursor: default; }
+.rq-card button:disabled, .ch-card button:disabled { opacity: 0.4; cursor: default; }
 .rq-more { margin-top: 10px; font-size: 0.85em; }
 .rq-more summary { cursor: pointer; color: var(--text-secondary, #888); padding: 8px 0; }
 .rq-limits { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
@@ -57,3 +57,13 @@
     .rq-buttons .btn { flex-basis: calc(50% - 4px); }
     .rq-popups { left: 8px; right: 8px; width: auto; bottom: 76px; max-height: calc(100vh - 92px); }
 }
+
+/* Permission change cards (changes.go) */
+.ch-summary { margin: .5rem 0; }
+.ch-reload { margin: .5rem 0; }
+.ch-diff { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; margin: .5rem 0; }
+.ch-diff > div { min-width: 0; }
+.ch-buttons { display: flex; gap: .5rem; }
+.ch-buttons form { flex: 1; display: flex; }
+.ch-buttons form .btn { flex: 1; }
+@media (max-width: 520px) { .ch-diff { grid-template-columns: 1fr; } }

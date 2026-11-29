@@ -45,6 +45,10 @@ const (
 	SSHLogins     Switch = "ssh_logins"      // SSH login certificates
 	LocalService  Switch = "local_service"   // machines that run the local service
 	TrustProxies  Switch = "trust_proxies"   // believing the listed reverse proxies
+
+	LiveChanges      Switch = "live_changes"      // agents' permission and rule changes apply at once; off = a person approves each
+	SelfWidenLive    Switch = "self_widen_live"   // an agent widens its own permissions at once, where the config allows it
+	PermissionAlerts Switch = "permission_alerts" // an alert for each permission or rule change
 )
 
 // kind is how a switch works.
@@ -63,6 +67,7 @@ var known = map[Switch]kind{
 	RequestAlerts: {alert: true}, RevealAlerts: {alert: true}, ChangeAlerts: {alert: true},
 	AlertNames: {damaged: true}, AlertLink: {},
 	Sessions: {damaged: true}, SSHLogins: {damaged: true}, LocalService: {damaged: true}, TrustProxies: {damaged: true},
+	LiveChanges: {damaged: true}, SelfWidenLive: {damaged: true}, PermissionAlerts: {safeOn: true, damaged: true, alert: true},
 }
 
 // Known reports whether sw is a switch of this version.

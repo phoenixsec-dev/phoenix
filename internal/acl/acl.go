@@ -55,6 +55,7 @@ var (
 		ActionWrite:     true,
 		ActionDelete:    true,
 		ActionAdmin:     true,
+		ActionAsk:       true,
 	}
 )
 
@@ -75,7 +76,7 @@ func ValidatePermissions(perms []Permission) error {
 				return fmt.Errorf("path %q: %s", p.Path, removedReadMsg)
 			}
 			if !ValidActions[a] {
-				return fmt.Errorf("invalid action %q for path %q (valid: list, read_value, write, delete, admin)", a, p.Path)
+				return fmt.Errorf("invalid action %q for path %q (valid: list, read_value, write, delete, admin, ask)", a, p.Path)
 			}
 		}
 	}
@@ -130,9 +131,16 @@ type ACL struct {
 	writeFile func(path string, data []byte, perm os.FileMode) error
 	unsaved   []AlwaysRule // taken back but not saved yet (always.go)
 	dirty     bool         // the last save failed; RetrySaves tries again
+	// refusedOnDisk wakes RetrySaves when the file holds a change that was
+	// refused and taking it back could not be saved (saveOrUndo).
+	refusedOnDisk chan struct{}
 
 	unsavedSerials bool            // a serial was given out since the last good save
 	unsavedTokens  map[string]bool // identities whose lost token may still be in the file (machine.go)
+
+	// diskSum is what the file held when Phoenix last read or wrote it
+	// (fileSum), so a hand edit since then is noticed (permissions.go).
+	diskSum string
 }
 
 // New creates a new ACL from a config file.
@@ -144,7 +152,8 @@ func NewExisting(path string) (*ACL, error) { return open(path, true) }
 
 func open(path string, mustExist bool) (*ACL, error) {
 	// The real file, so that saving does not replace a symlink to it.
-	a := &ACL{path: fsutil.RealPath(path), linked: fsutil.RealPath(path) != path, writeFile: fsutil.WriteFileAtomicStrict}
+	a := &ACL{path: fsutil.RealPath(path), linked: fsutil.RealPath(path) != path, writeFile: fsutil.WriteFileAtomicStrict,
+		refusedOnDisk: make(chan struct{}, 1)}
 	if err := a.load(mustExist); err != nil {
 		return nil, err
 	}
@@ -165,22 +174,58 @@ func (a *ACL) load(mustExist bool) error {
 	if err != nil {
 		return fmt.Errorf("reading ACL file: %w", err)
 	}
+	config, err := parseACL(data)
+	if err != nil {
+		return err
+	}
+	a.config, a.diskSum = config, fileSum(data)
+	return nil
+}
 
+// parseACL is how the server reads an ACL file at start. A live change and a
+// reload run it too, so neither can leave a file the next start refuses.
+func parseACL(data []byte) (*ACLConfig, error) {
 	var config ACLConfig
 	if err := json.Unmarshal(data, &config); err != nil {
-		return fmt.Errorf("parsing ACL file: %w", err)
+		return nil, fmt.Errorf("parsing ACL file: %w", err)
 	}
-
 	if config.Agents == nil {
 		config.Agents = make(map[string]Agent)
 	}
-
 	if err := refuseRemovedRead(&config); err != nil {
-		return err
+		return nil, err
 	}
+	if err := refuseSharedTokens(&config); err != nil {
+		return nil, err
+	}
+	return &config, nil
+}
 
-	a.config = &config
-	return nil
+// refuseSharedTokens refuses a file in which two identities have the same
+// token hash: that one token would log in as either, whichever the lookup
+// finds first. It names the identities, never the hash.
+func refuseSharedTokens(config *ACLConfig) error {
+	byHash := map[string][]string{}
+	for name, agent := range config.Agents {
+		if agent.TokenHash != "" {
+			byHash[agent.TokenHash] = append(byHash[agent.TokenHash], name)
+		}
+	}
+	var groups []string
+	for _, names := range byHash {
+		if len(names) > 1 {
+			sort.Strings(names)
+			groups = append(groups, strings.Join(names, ", "))
+		}
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	sort.Strings(groups)
+	return fmt.Errorf("ACL file gives the same token to more than one identity, so that token would log in as any of them. "+
+		"Treat that token as known: set \"token_hash\" to \"\" on every one of them (if that leaves no manager, give one a fresh token first; "+
+		"docs/authentication.md, \"One token per identity\"), start the server or run phoenix reload acl, then give them new tokens with phoenix agent set-token: %s",
+		strings.Join(groups, "; "))
 }
 
 // Save writes the ACL config to disk.
@@ -198,8 +243,14 @@ func (a *ACL) saveLocked() error {
 		return errors.New("no file path set for ACL")
 	}
 
-	a.fillSerialsLocked()
+	// Whatever is in memory now is to be saved, also if this try is refused:
+	// RetrySaves tries again (a removal must not be lost to a passing error).
 	a.dirty = true
+	// Never over a hand edit Phoenix has not loaded (phoenix reload acl).
+	if err := a.editedLocked(); err != nil { // strict: a file it can't read is not overwritten either
+		return err
+	}
+	a.fillSerialsLocked()
 	data, err := json.MarshalIndent(a.config, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling ACL: %w", err)
@@ -212,16 +263,27 @@ func (a *ACL) saveLocked() error {
 	}
 
 	if err := a.writeFile(a.path, data, 0600); err != nil {
+		if errors.Is(err, fsutil.ErrDirSyncFailed) { // the file has it
+			a.diskSum = fileSum(data)
+		}
 		return fmt.Errorf("writing ACL file: %w", err)
 	}
+	a.diskSum = fileSum(data)
 	a.unsaved, a.dirty = nil, false
 	a.unsavedSerials, a.unsavedTokens = false, nil
 
 	return nil
 }
 
+// refusedRetry is how often RetrySaves tries again while the file holds a
+// refused change: a restart then would load it, so it does not wait for the
+// normal interval.
+var refusedRetry = time.Second
+
 // RetrySaves saves again, every interval until ctx ends, what could not be
 // saved: access taken away on a full disk must not come back at a restart.
+// When the file holds a change that was refused, it tries every refusedRetry
+// until that is saved.
 func (a *ACL) RetrySaves(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -231,20 +293,31 @@ func (a *ACL) RetrySaves(ctx context.Context, interval time.Duration) {
 			return
 		case <-t.C:
 			a.retrySave()
+		case <-a.refusedOnDisk:
+			for a.retrySave() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(refusedRetry):
+				}
+			}
 		}
 	}
 }
 
-// retrySave is one try of RetrySaves.
-func (a *ACL) retrySave() {
+// retrySave is one try of RetrySaves. It reports whether something is still
+// not saved.
+func (a *ACL) retrySave() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.dirty {
-		return
+		return false
 	}
 	if err := a.saveLocked(); err != nil {
 		log.Printf("WARNING: access list changes are still not saved, will retry: %v", err)
+		return true
 	}
+	return false
 }
 
 // Authenticate verifies a bearer token and returns the agent name.
@@ -309,10 +382,18 @@ func (a *ACL) AddAgentLabeled(name, token string, permissions []Permission, labe
 	if _, exists := a.config.Agents[name]; exists {
 		return ErrAgentExists
 	}
+	// Before anything changes here, so a refusal leaves nothing behind.
+	if err := a.handEditedLocked(); err != nil {
+		return err
+	}
+	hash := crypto.HashToken(token)
+	if a.tokenTakenLocked(name, hash) {
+		return ErrTokenInUse
+	}
 
 	a.config.Agents[name] = Agent{
 		Name:         name,
-		TokenHash:    crypto.HashToken(token),
+		TokenHash:    hash,
 		CredentialID: newRandomID(),
 		Serial:       newRandomID(),
 		Labels:       labels.applyTo(Labels{}),
@@ -338,7 +419,11 @@ func (a *ACL) saveOrUndo(undo func()) error {
 	undo()
 	if errors.Is(err, fsutil.ErrDirSyncFailed) { // the file has the change
 		if uerr := a.saveLocked(); uerr != nil && !errors.Is(uerr, fsutil.ErrDirSyncFailed) {
-			log.Printf("WARNING: %s still holds a change that was refused, will retry: %v", a.path, uerr)
+			log.Printf("WARNING: %s still holds a change that was refused, will retry every %s: %v", a.path, refusedRetry, uerr)
+			select { // a restart now would load it: RetrySaves tries at once
+			case a.refusedOnDisk <- struct{}{}:
+			default:
+			}
 		}
 	}
 	return err
@@ -361,17 +446,25 @@ func (a *ACL) UpdateAgent(name, token string, permissions []Permission) error {
 
 // UpdateAgentLabeled is UpdateAgent that also changes the labels it is given.
 func (a *ACL) UpdateAgentLabeled(name, token string, permissions []Permission, labels LabelChange) error {
-	return a.updateAgent(name, token, permissions, labels, false)
+	return a.updateAgent(name, token, permissions, labels, false, nil)
 }
 
 // UpdateOwnAgent is UpdateAgentLabeled for an agent replacing its own token. If
 // that cannot be saved the old token goes on working: without it nobody might
 // be left who can try again.
 func (a *ACL) UpdateOwnAgent(name, token string, permissions []Permission, labels LabelChange) error {
-	return a.updateAgent(name, token, permissions, labels, true)
+	return a.updateAgent(name, token, permissions, labels, true, nil)
 }
 
-func (a *ACL) updateAgent(name, token string, permissions []Permission, labels LabelChange, own bool) error {
+// ReplaceAgentIf is UpdateAgentLabeled (or UpdateOwnAgent when own) that first
+// runs cond on the identity as it is, under the same lock as the replacement,
+// and changes nothing when cond refuses. POST /v1/agents?force=true uses it so
+// that what it checked is what it replaces.
+func (a *ACL) ReplaceAgentIf(name, token string, permissions []Permission, labels LabelChange, own bool, cond func(existing Agent, cfg *ACLConfig) error) error {
+	return a.updateAgent(name, token, permissions, labels, own, cond)
+}
+
+func (a *ACL) updateAgent(name, token string, permissions []Permission, labels LabelChange, own bool, cond func(Agent, *ACLConfig) error) error {
 	labels, err := labels.Normalized(name)
 	if err != nil {
 		return err
@@ -383,8 +476,21 @@ func (a *ACL) updateAgent(name, token string, permissions []Permission, labels L
 	if !exists {
 		return ErrAgentNotFound
 	}
-
+	// Before the token changes: refused over a hand edit, the old token must
+	// go on working.
+	if err := a.handEditedLocked(); err != nil {
+		return err
+	}
 	hash, credentialID := crypto.HashToken(token), existing.CredentialID
+	if a.tokenTakenLocked(name, hash) {
+		return ErrTokenInUse
+	}
+	if cond != nil {
+		if err := cond(existing, a.config); err != nil {
+			return err
+		}
+	}
+
 	if hash != existing.TokenHash {
 		credentialID = newRandomID()
 	}
@@ -430,6 +536,9 @@ func (a *ACL) RemoveAgent(name string) error {
 
 	if _, ok := a.config.Agents[name]; !ok {
 		return ErrAgentNotFound
+	}
+	if err := a.handEditedLocked(); err != nil {
+		return err
 	}
 
 	delete(a.config.Agents, name)

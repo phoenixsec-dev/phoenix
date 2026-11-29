@@ -106,6 +106,7 @@ func Features(cfg *config.Config, st *Store, configPath string) List {
 		Groups: []Group{
 			{"Secrets", b.secrets()},
 			{"Requests", b.requests()},
+			{"Permission changes", b.changes()},
 			{"Alerts", b.alerts()},
 			{"Machines and SSH", b.machines()},
 			{"Network", b.network()},
@@ -253,7 +254,10 @@ func (b lister) secrets() []Feature {
 	} else {
 		rules.Why = "No policy file is set. Put in your own file's path."
 	}
-	rules = noSwitch(rules, "only the config file adds or removes rules.")
+	if rules.On {
+		rules.Why = "Admins and agents with the right change them live: phoenix policy set."
+	}
+	rules = noSwitch(rules, "only the config file says which file holds them.")
 
 	backend := b.config(Feature{Name: "1Password", What: "Reads secrets from a 1Password vault instead of Phoenix's own file.", On: readOnly}, "store.backend", "1password")
 	if readOnly {
@@ -359,6 +363,8 @@ func (b lister) alerts() []Feature {
 		look.Why = "Nothing to report while showing secrets is off."
 	}
 
+	perm := b.page(needs(Feature{Name: "Permission change alerts", What: "A message to your phone for each change to an agent's permissions or a rule for secrets.", From: FromDefault}), PermissionAlerts, send)
+
 	changes := b.page(needs(Feature{Name: "Settings alerts", What: "A message to your phone for each change on this page. Turning it off sends one last one.", On: send, From: FromDefault}), ChangeAlerts, send)
 
 	names := b.config(Feature{Name: "Secret names in request alerts", What: "Adds the names the agent asked for. Look alerts always name the secret.", On: s.NotifyIncludePaths}, "access_requests.notify_include_paths", !s.NotifyIncludePaths)
@@ -383,7 +389,35 @@ func (b lister) alerts() []Feature {
 
 	browser := Feature{Name: "Browser notifications", What: "A browser tells you about new requests while the dashboard is open in it.", From: "each browser", PerBrowser: true,
 		Why: "Only the browser knows. It allows them only over HTTPS.", How: "Turned on in each browser, with the button on the Requests page."}
-	return []Feature{rq, look, changes, names, link, token, browser}
+	return []Feature{rq, look, perm, changes, names, link, token, browser}
+}
+
+// changes is how agents change permissions and policy rules while the server
+// runs (docs/permission-changes.md).
+func (b lister) changes() []Feature {
+	live := b.page(builtIn("Changes by agents apply at once", "Agents with admin on \"agents\" or \"policy\" change permissions and rules without a restart. Off: each change waits for you on the Requests page."), LiveChanges, true)
+	live.Why = "Agents with ask instead of admin always wait for you."
+
+	p := b.cfg.PermissionChanges
+	selfOn := p.SelfWidenLive()
+	want := SelfWidenText(!selfOn)
+	self := b.config(Feature{Name: "Agents give themselves more at once", What: "An agent that changes permissions at once may also widen its own. Off: you approve that on the Requests page.", On: selfOn}, "permission_changes.self_widen", want)
+	if !selfOn {
+		self.Why = "Only the config file can allow it, so a stolen password can't."
+	}
+	self = b.page(self, SelfWidenLive, selfOn)
+	if !live.On {
+		self = missing(self, "Every change waits for you now.")
+	}
+	return []Feature{live, self}
+}
+
+// SelfWidenText is the config value for self_widen.
+func SelfWidenText(live bool) string {
+	if live {
+		return config.SelfWidenLive
+	}
+	return config.SelfWidenAsk
 }
 
 func (b lister) machines() []Feature {

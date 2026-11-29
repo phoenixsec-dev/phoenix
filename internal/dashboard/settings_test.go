@@ -91,7 +91,7 @@ func TestSwitchesOnThePage(t *testing.T) {
 	e := newSettingsEnv(t, nil)
 	page := e.do("GET", "/dashboard/settings", nil).Body.String()
 	all := e.switches()
-	if n := strings.Count(page, `role="switch"`); n != len(all) || n != 17 {
+	if n := strings.Count(page, `role="switch"`); n != len(all) || n != 19 {
 		t.Fatalf("%d switches, want %d", n, len(all))
 	}
 	if strings.Contains(page, "fake-topic") || !strings.Contains(page, "Audit log") || !strings.Contains(page, "/etc/phoenix/config.json") {
@@ -204,10 +204,13 @@ func TestAlertAboutAChange(t *testing.T) {
 			}
 			continue
 		}
-		if movedDuring == settings.IsAlert(sw) {
+		// Only an alert being turned off says goodbye first. Permission alerts
+		// are safe on, so turning them on is an ordinary change.
+		goodbye := settings.IsAlert(sw) && to == "off"
+		if movedDuring == goodbye {
 			t.Errorf("%s: already switched when the alert went out: %v", sw, movedDuring)
 		}
-		if settings.IsAlert(sw) && !strings.Contains(e.n.changes[len(e.n.changes)-1].Text, "last alert") {
+		if goodbye && !strings.Contains(e.n.changes[len(e.n.changes)-1].Text, "last alert") {
 			t.Errorf("%s: the last alert does not say so", sw)
 		}
 	}

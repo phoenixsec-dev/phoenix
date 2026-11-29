@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -190,6 +191,117 @@ func TestInitNextToOtherFiles(t *testing.T) {
 	}
 	if err := runCheckConfig(filepath.Join(dir, "config.json")); err != nil {
 		t.Errorf("the config --init wrote: %v", err)
+	}
+}
+
+// --init --config writes the config there and nothing in the data directory
+// by that name; a config already there stops it, as one in the directory does.
+func TestInitConfigElsewhere(t *testing.T) {
+	dir, etc := filepath.Join(t.TempDir(), "data"), t.TempDir()
+	cfgPath := filepath.Join(etc, "config.json")
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	stdout := os.Stdout
+	os.Stdout = null
+	defer func() { os.Stdout = stdout }()
+	opts := initOptions{DashboardPassword: "synthetic-dash-password", ConfigPath: cfgPath}
+	if err := runInit(dir, opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "config.json")); !os.IsNotExist(err) {
+		t.Errorf("a config.json in the data directory too: %v", err)
+	}
+	if err := runCheckConfig(cfgPath); err != nil {
+		t.Errorf("the config --init wrote: %v", err)
+	}
+	fresh := filepath.Join(t.TempDir(), "data")
+	if err := runInit(fresh, opts); err == nil || !strings.Contains(err.Error(), cfgPath) {
+		t.Errorf("runInit over an existing config = %v, want a refusal naming it", err)
+	}
+	if _, err := os.Lstat(filepath.Join(fresh, "master.key")); !os.IsNotExist(err) {
+		t.Errorf("the refused --init made a key: %v", err)
+	}
+}
+
+// Under the installer the closing lines name the service, never a second
+// server to start by hand.
+func TestInitForService(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = w
+	err = runInit(t.TempDir(), initOptions{DashboardPassword: "synthetic-dash-password", Service: "phoenix"})
+	os.Stdout = stdout
+	w.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := io.ReadAll(r)
+	text := string(out)
+	if strings.Contains(text, "Start the server with") || !strings.Contains(text, "runs as the phoenix service") ||
+		!strings.Contains(text, "sudo systemctl restart phoenix") {
+		t.Error("the closing lines do not point at the service")
+	}
+}
+
+// A --config that would land on a file --init makes, or in a folder that is
+// not there, is refused before any key is made.
+func TestInitConfigPathRefused(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "data")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "alias")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	stdout := os.Stdout
+	os.Stdout = null // a regression would print an admin token
+	defer func() { os.Stdout = stdout }()
+	for _, cfg := range []string{
+		filepath.Join(dir, "master.key"),
+		filepath.Join(dir, "audit.log"),
+		filepath.Join(link, "acl.json"),
+		filepath.Join(root, "missing", "config.json"),
+	} {
+		opts := initOptions{DashboardPassword: "synthetic-dash-password", ConfigPath: cfg}
+		if err := runInit(dir, opts); err == nil {
+			t.Errorf("--config %s was not refused", cfg)
+		}
+		if ents, _ := os.ReadDir(dir); len(ents) > 1 { // the init lock may be there
+			t.Fatalf("--config %s: init made files before refusing", cfg)
+		}
+	}
+	if err := checkInitConfigPath(dir, filepath.Join(dir, "config.json")); err != nil {
+		t.Errorf("config.json in the data directory: %v", err)
+	}
+	// A data directory --init is about to make, with its config.json named: the
+	// check main runs before any question must let it through.
+	fresh := filepath.Join(root, "fresh")
+	if err := refuseExisting(fresh, filepath.Join(fresh, "config.json")); err != nil {
+		t.Errorf("--init NEW --config NEW/config.json: %v", err)
+	}
+	// ".." after a link leads elsewhere than it reads; built by hand, because
+	// filepath.Join would clean it away before the check sees it.
+	for _, c := range []struct{ dir, cfg, flag string }{
+		{dir, link + "/../data/audit.log", "--config"},
+		{link + "/../data", filepath.Join(root, "etc-config.json"), "--init"},
+	} {
+		err := refuseExisting(c.dir, c.cfg)
+		if err == nil || !strings.HasPrefix(err.Error(), c.flag) || !strings.Contains(err.Error(), `give the path without ".."`) {
+			t.Errorf("--init %s --config %s = %v, want %s refused for ..", c.dir, c.cfg, err, c.flag)
+		}
 	}
 }
 

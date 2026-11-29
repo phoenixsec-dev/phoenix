@@ -36,6 +36,10 @@ Example Claude MCP config:
 > `phoenix exec`. On a host whose home folder is read-only, set `PHOENIX_KEY_DIR`
 > for both; see [The agent's key](access-requests.md#the-agents-key).
 
+> `phoenix_permissions`, `phoenix_policy_rule`, `phoenix_changes` and
+> `phoenix_reload` change permissions and rules for secrets without a restart,
+> with the agent's own token; see [Permission changes](permission-changes.md).
+
 ## Claude Code skill
 
 Phoenix includes a reusable skill at `phoenix-skill/SKILL.md` for command-driven

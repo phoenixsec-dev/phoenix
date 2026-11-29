@@ -1,5 +1,235 @@
 # Release Notes
 
+## v0.27.0 (2026-11-29)
+
+In short: change agents' permissions and the policy rules live, without a
+restart. Each agent either applies its changes at once or asks a person on the
+Requests page, and every change is logged and can be undone. Also a recommended
+install for running Phoenix on the same machine as your agents (a hardened
+systemd service under its own login), leftover temp files removed at start, and
+security fixes, among them one token that could log in as two identities.
+
+**Before upgrading:** run the new `phoenix-server --check-config` on your config.
+It now refuses a config that names a file like one of the server's temp files.
+**The server refuses to start if two identities in `acl.json` share a token.**
+That only happens through a hand edit; [Authentication](docs/authentication.md)
+says how to fix such a file. `phoenix agent create --force` can no longer take
+away the last admin's own right; it still drops Always rules, and now logs that.
+Scripts that read `phoenix set`'s `Received ...` line get a fingerprint instead
+of characters of the value. Two servers can no longer share one policy file.
+Update the server first, then the CLI wherever agents run. **Going back to
+v0.26.0:** it runs on the new files. Permission changes already made stay in
+effect; the change history and the ask right are ignored.
+
+### New: change permissions and rules without a restart
+
+An agent's permissions and the rules for secrets now change while Phoenix runs,
+through the API, the CLI and MCP. No token of the agent, no file edit, no
+restart. See [Permission changes](docs/permission-changes.md).
+
+- `phoenix agent permissions <name> [add|remove|set ...]`, `phoenix policy
+  rules|set|remove`, `phoenix changes [status|undo]`, `phoenix reload
+  <acl|policy>`; MCP tools `phoenix_permissions`, `phoenix_policy_rule`,
+  `phoenix_changes`, `phoenix_reload`.
+- **Live or ask, per agent.** `admin` on `agents` / `policy` in the ACL applies
+  a change at once (existing admins keep working). The new action `ask` there
+  files it for a person: it shows on the Requests page with what changes, and
+  Approve or No.
+- **An agent giving itself more asks a person** unless
+  `permission_changes.self_widen` is `"live"` (default `"ask"`). The Settings
+  page can switch that back to asking, and can send every agent's change to a
+  person ("Changes by agents apply at once").
+- **Every change is logged**, one audit line with who, from where, before and
+  after (never a token) and the request id when a person approved it.
+  `phoenix audit` and the Audit page show it in words.
+- **Undo:** `phoenix changes undo chg_...` reverses one change unless something
+  changed the same thing since, and says what did.
+- **Guardrails:** each change passes the start-up check, can't leave nobody able
+  to change permissions, never overwrites a hand edit (it says to run
+  `phoenix reload`), and a failed save never gives access.
+- **Hand edits load live:** `phoenix reload acl` / `phoenix reload policy`.
+- **Alerts:** "Permission change alerts" on the Settings page pings
+  `notify_url` for each applied change. Off by default.
+- **Behaviour change:** `phoenix agent create --force` on an existing agent
+  changes its rules only as a live change would, and records it for undo. It
+  is refused (403) where the change would need a person, or would leave nobody
+  able to change permissions: the last admin can no longer `--force` its own
+  `*: admin` away. It still drops rules from Always answers, now logged.
+- **Behaviour change:** `phoenix-server --init` writes an empty `policy.json`
+  into the data directory and sets `policy.path` to it, so rules can change
+  live from the first start. A script that writes its own `policy.json` there
+  before the first start now has it loaded at once; give it another name.
+- **The policy file is now locked like the other data files**, because the
+  server writes it: two servers can no longer share one policy file. Give each
+  its own copy.
+- No write to `acl.json` (a new agent, an Always answer, a retry) goes over a
+  hand edit Phoenix has not loaded; it says to run `phoenix reload acl`.
+
+**Switch it on, existing install:** nothing to do for admins with `*: admin`
+or `agents: admin`. Give an agent the live right with
+`phoenix agent permissions <name> add "agents:admin;policy:admin"`, or the ask
+right with `"agents:ask;policy:ask"`. Rule changes need a policy file: if
+`policy.path` is not set, set it to a file holding `{"attestation": {}}` and
+restart once. New installs (`--init`) get a policy file, `self_widen: "ask"`,
+and these defaults.
+
+**Files:** `changes.json` next to `acl.json` keeps waiting requests and what can
+be undone. An older Phoenix ignores it, the `ask` action (it allows nothing) and
+the new Settings switches, and runs on the files as they are.
+
+### New: the recommended install on the same machine as your agents
+
+Agents run as your login, so whatever your login owns, they can read. On the
+machine they run on, Phoenix can only protect itself if its files belong to a
+login they can't become. `scripts/install-server.sh` does that:
+
+```bash
+sudo curl -fsSLo /root/install-server.sh https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh
+sudo bash /root/install-server.sh
+```
+
+- It creates a `phoenix` system login, keeps the config in `/etc/phoenix` (root's,
+  readable by `phoenix`) and the data in `/var/lib/phoenix` (`phoenix` only),
+  installs checksum-verified release programs, and runs `--init` as `phoenix`.
+  You type the dashboard password; the admin token is shown once on your
+  terminal, and Phoenix writes it to no file, log or journal. The guide has you
+  use it from a root shell (`sudo -i`), where agents running as your login can't
+  read it.
+- A hardened `phoenix.service` (no capabilities, read-only system, writes only
+  its data folder; `systemd-analyze security`: 1.1, "OK") is started and checked.
+- Running it again upgrades: the new version's `--check-config` runs first while
+  the old server keeps going, the old server stops before the new one opens the
+  files, and the old programs and unit are put back if the new one doesn't
+  start. Two runs at once are refused.
+  `--uninstall` keeps the data; `--purge` deletes it after you type
+  `delete everything`.
+- It says plainly when your login can become `phoenix` without a password
+  (passwordless sudo, the `docker` group): that is a label, not a wall, and what
+  to change. It doesn't refuse. `--check <login>` checks your agents' login.
+- Linux release archives include the script. `scripts/install.sh` stays the
+  plain binary installer (no service); where the `phoenix` service runs, it
+  updates only the `phoenix` CLI and leaves the server to `install-server.sh`.
+  macOS has no such installer yet.
+
+The README's Quick Start now starts with which setup to pick, and the new guide
+[Single machine](docs/single-machine.md) covers install, wall or label, upgrade,
+uninstall, your agents' tokens and troubleshooting. The threat model has a table
+of setups and what each makes a wall or a label. The `phoenix` skill tells agents
+asked to set Phoenix up what they do, what they hand to the person, and what they
+must never do.
+
+Docker on a separate machine is still a good setup. On the agents' own machine it
+is not a wall: whoever can use Docker can become root.
+
+**Existing installs:** nothing changes. To move a `~/.phoenix` install under the
+`phoenix` login, see [Single machine](docs/single-machine.md); the installer
+does not move existing data for you.
+
+### `phoenix-server --init <dir> --config <path>`
+
+With `--init`, `--config` says where the new config goes (default
+`<dir>/config.json`); `--init` refuses if a file is already there. The installer
+uses it to keep the config apart from the data.
+
+### `phoenix-server --print-listen`
+
+Prints `server.listen` as the server reads it, then exits. `install-server.sh`
+now uses it to find the server's address instead of its own pattern match,
+which missed a key written with JSON escapes and then checked port 9090
+instead. For an older release (`PHOENIX_VERSION` before v0.27.0), which has no
+such flag, the installer still reads the address the old way.
+
+### Leftover temp files are removed at start
+
+A server killed mid-write left
+`<file>.tmp-<number>` next to the store, ACL, grants, sessions, machines or
+settings file, and those ended up in backups. The server now removes them at
+start, once it holds each file's lock, with one log line per file. Ones next to
+the master key may hold a key, so they stay and get a `WARNING` instead. If
+the server cannot check a file the config names (a folder on its way it may
+not read), it removes nothing and the log says which. A
+config that names a file like a temp file of one the server writes
+(`store.json.tmp-7`) is now refused by the config check; run the new
+`phoenix-server --check-config` on your config before upgrading. See "One server per set of files" in
+`docs/configuration.md`.
+
+### Changed: `phoenix set` no longer shows any of the value
+
+When you type or paste a value at the prompt, `phoenix set` used to answer
+`Received 32 chars: sk-l…WXYZ`, the first and last 4 characters. When an agent
+runs it, those 8 characters landed in its transcript. It now answers
+`Received 32 chars, sha256 9f86d081…`: the length and the first 8 hex digits of
+the value's SHA-256, which you can compare with `sha256sum` of a known copy.
+Values under 20 characters still show only their length. Scripts that read
+this line need updating.
+
+### Fixed: one token could log in as two identities
+
+`agent create` and `agent create --force` gave a token to an identity even
+when another identity already had it; that token then logged in as whichever
+of the two the server found first. Both are now refused (409), as `agent
+set-token` already was. An `acl.json` that gives two identities one token no
+longer loads: the server refuses to start and `phoenix reload acl` refuses it,
+naming the identities. To fix such a file, retire the shared token on every
+one of them (`"token_hash": ""`), giving a manager a fresh token first if none
+would be left; [Authentication](docs/authentication.md#one-token-per-identity-fixing-a-file-that-shares-one)
+has the steps. Then give the others new tokens with `phoenix agent set-token`.
+
+### Fixed: a misspelled field in `POST /v1/agents` was ignored
+
+A body with `"permisions"` (or any field Phoenix does not know) made the
+identity with no rules and answered as if it worked. It is now refused with
+400 with the fields it takes (without repeating what was sent), as the newer routes do. The `phoenix` CLI sends
+only known fields, so it is not affected.
+
+### Fixed: an approval could land just after the token that asked was replaced
+
+Approving an access request checks that the agent still has the token that
+asked. If `agent set-token` or `agent create --force` replaced that token in
+the moment between that check and the approval being saved, the approval still
+went in. The grant matched no token, so nobody could use it, but it should not
+exist: the check is now made again as the approval is saved, and such an
+approval answers that the agent has to ask again.
+
+### Fixed: a refused access-list change could wait 30 s on disk
+
+When saving `acl.json` half-failed (the new file was in place but the disk did
+not confirm it) Phoenix refused the change and wrote the old list back. If that
+write failed too, the refused change stayed in the file until the next retry,
+30 seconds later, and a restart in that time loaded it. Phoenix now tries again
+at once and then every second until the old list is back.
+
+### Fixed: MCP cut long rule paths
+
+`phoenix_permissions` and `phoenix_policy_rule` (list) cut a rule's path after
+512 characters, so two long rules that differed only at the end looked the
+same. Paths are now shown whole, and one with invisible characters is shown
+quoted, as `phoenix_list` already does.
+
+### Fixed: a configured path like `link/../store.json` saved through the wrong folder
+
+When a file's configured path went through a symlinked folder and then `..`,
+Phoenix made its temporary file in the folder the path looks like, while the
+rename and the lock went to the folder the system actually reaches. On another
+disk the save failed; otherwise the directory sync and the temp file were in
+the wrong folder. The real folder is now worked out once and used for all
+three.
+
+### Smaller things
+
+- `GET /v1/changes` and the dashboard filter change requests before copying
+  them, and stop at the number asked for.
+- `cmd/phoenix-server`'s tests compile again on systems without named pipes in
+  Go's `syscall` package (Solaris, Windows).
+
+### Tests
+
+End-to-end scenario 31 runs the installer as root on a throwaway machine: the
+previous release installed from a local release folder, an ordinary login kept
+out, restart, crash and HTTPS, an upgrade refused by `--check-config`, the
+wall-or-label check, the upgrade to this build, uninstall and purge. CI runs it
+in the new `e2e-install` job.
+
 ## v0.26.0 (2026-11-29)
 
 In short: a Settings page that switches each feature within what the config

@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -113,7 +112,7 @@ func TestCheckConfigMachinesGoneMeanwhile(t *testing.T) {
 	if err := os.Remove(aclPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(aclPath, 0600); err != nil {
+	if err := makeFIFO(aclPath); err != nil {
 		t.Skip(err)
 	}
 	go func() {
@@ -127,5 +126,26 @@ func TestCheckConfigMachinesGoneMeanwhile(t *testing.T) {
 	}()
 	if err := runCheckConfig(filepath.Join(dir, "config.json")); err == nil || !strings.Contains(err.Error(), "machines.json") {
 		t.Errorf("got %v, want an error naming machines.json", err)
+	}
+}
+
+// --print-listen reads server.listen as the server does: an escaped or
+// differently cased key, and the default when it is left out.
+func TestListenAddress(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	for body, want := range map[string]string{
+		`{"\u0073erver": {"\u006cisten": "127.0.0.1:9191"}, "https_listener": {"listen": "0.0.0.0:9443"}}`: "127.0.0.1:9191",
+		`{"Server": {"LISTEN": "0.0.0.0:9292"}}`:                                                           "0.0.0.0:9292",
+		`{"server": {}}`:                                                                                   "127.0.0.1:9090",
+	} {
+		if err := os.WriteFile(cfgPath, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := listenAddress(cfgPath); got != want || err != nil {
+			t.Errorf("%s: %q %v, want %q", body, got, err, want)
+		}
+	}
+	if _, err := listenAddress(filepath.Join(t.TempDir(), "missing.json")); err == nil {
+		t.Error("a missing config gave an address")
 	}
 }

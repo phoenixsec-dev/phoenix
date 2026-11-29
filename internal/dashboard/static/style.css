@@ -325,3 +325,6 @@ a.stat-card { text-decoration: none; }
 .switch[aria-busy] { opacity: 0.5; }
 /* The message stays in sight: the switch may be far down the page. */
 #settings-message { position: sticky; top: 8px; z-index: 5; max-width: 720px; background-color: var(--bg-card); }
+
+/* A permission or rule change on the Audit page: what changed, under the path. */
+.audit-change { font-family: inherit; font-size: .85em; color: var(--text-secondary); white-space: normal; margin-top: .15rem; }

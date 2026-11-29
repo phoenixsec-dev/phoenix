@@ -13,7 +13,8 @@ var linkFile = os.Link
 // if something is there (or gets there first) the error is os.ErrExist. Where
 // hard links work the file appears whole and synced, or not at all.
 func WriteFileNew(path string, data []byte, perm os.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	dir, path := realParent(path)
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
@@ -30,7 +31,7 @@ func WriteFileNew(path string, data []byte, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	return SyncDir(filepath.Dir(path))
+	return SyncDir(dir)
 }
 
 // writeExclusive creates path directly and removes it again if that fails.

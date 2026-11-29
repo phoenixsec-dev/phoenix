@@ -59,6 +59,7 @@ var allCommands = []string{
 	"agent set-token", "agent remove-token", "machine add", "machine list", "machine confirm",
 	"machine remove", "machine addresses", "machine allow", "machine disallow",
 	"whoami", "pending", "approve", "deny", "grants", "grants revoke", "mcp-server",
+	"agent permissions", "policy rules", "policy set", "policy remove", "changes", "changes status", "changes undo", "reload",
 	"version", "help", "--version", "-V", "--help", "-h",
 }
 

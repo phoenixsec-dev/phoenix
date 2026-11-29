@@ -15,7 +15,9 @@ keep_log() {
   rm "$RUN_DIR/server.log"
 }
 enable_https
-cat >"$RUN_DIR/policy.json" <<'JSON'
+# Not policy.json: --init made that one, empty, and the server loads it from the
+# first start. This rule is meant to come in only after the restart below.
+cat >"$RUN_DIR/policy-27.json" <<'JSON'
 {"attestation":{"sealed/*":{"require_sealed":true}}}
 JSON
 config_patch "d['access_requests']['approvers']=['e2e-approver']"
@@ -28,7 +30,7 @@ agent_with() { printf '%s' "$2" | phoenix_admin agent create "$1" --token-stdin 
 for path in svc/app svc/wide svc/asked; do printf '%s' "$DUMMY" | phoenix_admin set "$path" -d synthetic --value-stdin >/dev/null; done
 for path in svc/other sealed/app; do printf '%s' "$DUMMY2" | phoenix_admin set "$path" -d synthetic --value-stdin >/dev/null; done
 stop_server; keep_log 1
-config_patch "d['policy']={'path':'$RUN_DIR/policy.json'}"
+config_patch "d['policy']={'path':'$RUN_DIR/policy-27.json'}"
 start_server
 
 # resolves SOCKET PATH [VALUE]: exec gets the right value, which is never shown.

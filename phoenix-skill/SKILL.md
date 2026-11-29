@@ -1,6 +1,6 @@
 ---
 name: phoenix
-description: Phoenix secrets manager. Use when you need a secret, API key, token or credential (phoenix exec, phoenix:// references), when Phoenix denies access and you must ask a human for temporary use, or when you need root or an SSH login on another machine (phoenix ssh, approved by a human).
+description: Phoenix secrets manager. Use when you need a secret, API key, token or credential (phoenix exec, phoenix:// references), when Phoenix denies access and you must ask a human for temporary use, when you need root or an SSH login on another machine (phoenix ssh, approved by a human), when an agent's permissions or a rule for secrets must change (phoenix agent permissions, phoenix policy set; no restart), or when asked to set Phoenix up.
 ---
 
 # Phoenix Secrets Manager
@@ -16,6 +16,43 @@ Agents with read-capable credentials can still retrieve plaintext via `phoenix g
 Operational preference: use `phoenix exec` as the default secret-consumption path.
 Use `phoenix get`/`phoenix resolve` only when explicitly needed for debugging or
 manual inspection.
+
+## Setting Phoenix up for someone
+
+Pick the setup with the person:
+
+- **Phoenix on the same machine as you** (Linux with systemd): the recommended
+  install is `install-server.sh`. It runs Phoenix under its own `phoenix` login,
+  so you, running as their login, cannot read its key.
+- **A separate machine:** binaries or Docker (`docs/quickstart.md`).
+
+What you do: explain the choice, point them to `docs/single-machine.md`, and
+afterwards check it with `systemctl status phoenix` and
+`curl -fsS http://127.0.0.1:9090/v1/health`. Do not download the script for
+them: it runs as root, and a file you could write is one you could change.
+
+What you hand to the person, in their own terminal:
+
+- fetching and running the installer as root:
+  `sudo curl -fsSLo /root/install-server.sh https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh`
+  then `sudo bash /root/install-server.sh` (it refuses without a terminal);
+- typing the dashboard password;
+- keeping the admin token it shows, in a password manager;
+- creating your token (`phoenix agent create`, see `docs/single-machine.md#your-agents`)
+  in a file named after you, and telling you its path and which secret paths to ask for;
+- approving your requests on the dashboard (the admin token alone can't);
+- using the admin token only from a root shell (`sudo -i`), never in a shell you
+  or another agent run in.
+
+If the installer says `LABEL, NOT A WALL`, tell the person and stop there; the
+fix is theirs to choose.
+
+Never:
+
+- add yourself to the `docker` group or to sudoers, or ask for passwordless sudo;
+- store, copy or remember the admin token or the dashboard password;
+- run `phoenix-server --init` or the installer yourself;
+- edit `phoenix.service` or `/etc/phoenix/config.json` to loosen them.
 
 ## Commands
 
@@ -171,7 +208,9 @@ the command line: it lands in shell history and the process list.
 
 Creates a new agent with the specified ACL permissions (admin only).
 Actions: `list` (see names), `read_value` (read values), `write`, `delete`,
-`admin`. The old `read` shorthand was removed; write `list,read_value`.
+`admin`, `ask` (only on `agents` and `policy`, see below). The old `read`
+shorthand was removed; write `list,read_value`. To change an existing agent,
+use `phoenix agent permissions`, not `--force`.
 
 ### List agents
 
@@ -232,6 +271,45 @@ copy or print the key file.
 
 When sealed mode is active, `phoenix get`, `phoenix resolve`, and
 `phoenix exec` transparently encrypt/decrypt values using NaCl box.
+
+## Changing permissions or rules (no restart)
+
+Never edit `acl.json` or the policy file and ask for a restart. Change them live:
+
+```bash
+phoenix agent permissions <name>                                  # show
+phoenix agent permissions <name> add "app/**:list,read_value" --reason "why"
+phoenix agent permissions <name> remove "app/**"                  # or "app/**:write"
+phoenix agent permissions <name> set "app/*:list;logs/**:list"
+phoenix policy rules
+phoenix policy set "app/*" --source-ip 192.0.2.10,10.0.0.0/24 --require-sealed --reason "why"
+phoenix policy remove "app/*"
+```
+
+MCP: `phoenix_permissions`, `phoenix_policy_rule`, `phoenix_changes`,
+`phoenix_reload`. No token of the other agent is needed.
+
+The answer says which happened:
+
+- `Applied` with a `chg_...` id: in force now. You have `admin` on `agents`
+  (or `policy`).
+- `Asked` with a `chr_...` id: a person approves it on the dashboard's Requests
+  page, and it says why it waits (you have `ask`, not `admin`; it gives you more
+  than you have; or every change waits right now). Tell the user in chat what you
+  asked for, then check with `phoenix changes status chr_...`. Do not ask again,
+  and do not look for another way: waiting is the intended path.
+- `403 ... needs admin or ask`: you may not; ask the user.
+
+`phoenix changes undo chg_...` reverses one change if nothing changed the same
+thing since; otherwise it says what did. `phoenix changes` lists recent ones.
+
+If an answer says the file "was changed on disk since Phoenix read it", someone
+edited it by hand: `phoenix reload acl` (or `policy`) loads it after the start-up
+check, without a restart. Don't overwrite the edit. If you edited a file yourself
+(an older habit), the same command loads it.
+
+Config-file settings (listeners, paths) still need a restart; that is a person's
+job.
 
 ## When you are denied a secret
 

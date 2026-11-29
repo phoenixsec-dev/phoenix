@@ -76,11 +76,48 @@ Query params:
 
 `POST /v1/agents` body (use `?force=true` to update an existing agent):
 - `name` (required)
-- `token` (required)
+- `token`, or `"no_token": true` for an identity no token logs in as (one of
+  the two, not both; `no_token` does not go with `?force=true`)
 - `permissions` (array of `{path, actions[]}`; validated server-side)
+- any of `who`, `authority`, `kind`, `formerly`
+
+Any other field, here or in a rule, is refused with 400, so a misspelled
+`permissions` never makes an identity with no rules.
+
+With `?force=true`, the permissions part changes only as a live change would
+(see [Permission changes](permission-changes.md)): 403 where it would need a
+person or leave nobody able to change permissions. It drops rules from Always
+answers, as before. A rule change it makes is logged and recorded for undo.
+
+A token another identity already has is refused with 409, here and in
+`POST /v1/agent-tokens/set`: one token never logs in as two identities. An
+`acl.json` that gives two identities one token does not load, at a start or a
+`phoenix reload acl`; the error names them.
 
 Deleting an agent, or updating it with a different token, ends its role sessions
 (see [Session identity](session-identity.md#ended-with-the-agents-token)).
+
+## Live permission and rule changes
+
+Admin routes (no session tokens). Who may: `admin` on `agents` / `policy` applies
+at once; `ask` there files the change for a person (202). Details:
+[Permission changes](permission-changes.md).
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/v1/agents/{name}/permissions` | `permissions` (rules a change works on) and `always` (from Always answers). Own always; others with admin or ask on `agents` |
+| POST | `/v1/agents/{name}/permissions` | `{"op": "add"\|"remove"\|"set", "permissions": [{path, actions}], "reason": "..."}`. For remove, no actions removes the rule on that path. 200 `applied` (with `change`) or `unchanged`; 202 `asked` (with `request`) |
+| GET | `/v1/policy/rules` | `rules` and the `file` they are saved to (admin or ask on `policy`) |
+| POST | `/v1/policy/rules` | `{"op": "set", "path": "app/*", "rule": {"source_ip": [...], "require_sealed": true, "allow_unseal": false}}` or `{"op": "remove", "path": ...}`. Same answers |
+| GET | `/v1/changes?n=50` | `changes` (applied, newest first) and `requests`, at most n of each. Each shows only with admin or ask on its own area (agents or policy); your own requests always |
+| GET | `/v1/changes/requests/{id}` | One request (`chr_...`): `pending`, `approved` (with `change_id`), `denied`, `expired` or `failed` |
+| POST | `/v1/changes/{id}/undo` | Undo `chg_...`. 409 names what changed the same thing since |
+| POST | `/v1/reload` | `{"file": "acl"\|"policy"}`: load a hand-edited file after the start-up check |
+
+Refusals: 409 for a hand edit not loaded yet (names `phoenix reload`), for a
+subject that changed since, and for a server without a policy file; 400 for a
+change the next start would refuse or that leaves nobody able to change
+permissions.
 
 ## Key management
 

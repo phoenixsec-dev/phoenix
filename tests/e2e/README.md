@@ -7,12 +7,13 @@ The canonical Phoenix e2e suite. It runs only throwaway state, localhost-bound s
 ```bash
 ./tests/e2e/run-all.sh --list
 ./tests/e2e/run-all.sh --scenarios 01,13,17
-./tests/e2e/run-all.sh --skip 09,12,26 --no-skips   # what CI runs on every pull request
+./tests/e2e/run-all.sh --skip 09,12,26,31 --no-skips   # what CI's e2e job runs on every pull request
 ./tests/e2e/run-all.sh --format jsonl   # or: --format tap
 ```
 
 CI (`.github/workflows/ci.yml`, job `e2e`) runs every scenario except 09 and 12,
-which need an outside service, and 26, which installs on the machine it runs on. A new scenario file is picked up by itself.
+which need an outside service, 26, which installs on the machine it runs on, and 31,
+which job `e2e-install` runs as root on its throwaway runner. A new scenario file is picked up by itself.
 `--no-skips` counts a skip as a failure.
 
 The core suite needs Bash, Go, curl, Python 3, and jq. Set `GO_BIN` for a non-PATH Go executable, or `E2E_BIN_DIR` to use prebuilt binaries.
@@ -63,5 +64,7 @@ Scenario 09 additionally needs Docker Compose and `psql`; it chooses a per-run p
 | 27 | Local service as one login in a temporary folder: enrol, allow, every client command, refused operations, sealing, audit, rights, moving off a token, a new key, service and server down, flooding, a swapped identity, a removed machine, nothing secret in a log | implemented; needs Linux, else exits 77 |
 | 28 | Local service with Docker: exec in a container, another socket out of reach, a child and a second container, `/proc` by user number, a restart of the service, a name used again, the Compose long and short forms, a folder made too early | implemented; needs Linux, Docker, Compose and a login that is not root, else exits 77 (without Compose after everything else ran); `PHOENIX_E2E_IMAGE` (default `alpine:3.21`) |
 | 29 | First request brings the key: a fresh token asks, one tap approves and registers, the agent uses it with no admin command; read-only home, restart, second key, lost key, No, new token | implemented |
+| 30 | Permissions and rules change without a restart: a live change used at once, undo (and undo twice refused), an asked change approved on the dashboard (form token enforced), self-widening waits for a person (also through `agent create --force`), a hand edit refused then loaded with `phoenix reload`, a rule saved to the policy file, the audit log with approver and no token, a restart keeping it all and undo after it | implemented |
+| 31 | Single-machine install (`scripts/install-server.sh`): refused without a terminal; the previous release installed from a local release folder with a typed dashboard password; folders and files closed to an ordinary login, which cannot stop the service either; no token or password in the journal; `systemd-analyze security` 2.0 or less; restart, crash and HTTPS under the unit; an upgrade the new version's `--check-config` refuses changes nothing; the wall/label check for a plain, a `docker`-group and a passwordless-sudo login; upgrade to this build; a release whose server cannot start is rolled back (server, CLI, unit); a second run refused while one runs; `install.sh` leaves the service's server alone; the service cannot write `/tmp`, `/var/tmp`, `/etc/phoenix` or the programs; an install refused while something else answers on 9090, and an upgrade failing (not succeeding) while another program listens on `[::1]:9090`; `--uninstall` keeps the data and a new install uses it; `--purge` refused with a mount inside, then only after the typed confirmation, and refused with nothing installed; a first install of this build | implemented; exits 77 unless root **and** `PHOENIX_E2E_ALLOW_ROOT=1` with systemd running; needs port 9090 free, `script`, `flock` (util-linux), `ss` (iproute2) and `timeout`. CI job `e2e-install`. A real reboot is not part of it |
 
 Scenario 18 verifies that a session signed by the old server's random key is rejected after the upgrade, that the preserved role configuration can mint a new session, that the new session survives a restart (no token in `role-sessions.json`), and that the CLI replaces a dead cached role session once on its own.

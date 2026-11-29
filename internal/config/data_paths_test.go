@@ -90,6 +90,15 @@ func TestDataPathCollisionsAreRefused(t *testing.T) {
 		"store over the settings":           func(c *Config) { c.Store.Path = in("dashboard-settings.json") },
 		"key over the settings lock":        func(c *Config) { c.Store.MasterKey = in("dashboard-settings.json.lock") },
 		"SSH key over the config":           func(c *Config) { c.SSHCA.KeyPath = in("config.json") },
+		// A server start removes "<file>.tmp-<n>" next to the files it writes.
+		"ACL as the store's temp file":   func(c *Config) { c.ACL.Path = c.Store.Path + ".tmp-7" },
+		"key as the store's temp file":   func(c *Config) { c.Store.MasterKey = c.Store.Path + ".tmp-1" },
+		"config as the ACL's temp file":  func(c *Config) { c.file = c.ACL.Path + ".tmp-3" },
+		"SSH key as the store's temp":    func(c *Config) { c.SSHCA.KeyPath = c.Store.Path + ".tmp-5" },
+		"unused SSH key as a temp":       func(c *Config) { c.SSHCA.Enabled, c.SSHCA.KeyPath = false, c.Store.Path+".tmp-5" },
+		"ACL as the key's temp file":     func(c *Config) { c.ACL.Path = c.Store.MasterKey + ".tmp-9" },
+		"policy as a snapshot's temp":    func(c *Config) { c.Policy.Path = c.Store.Path + ".pre-rotate.tmp-4" },
+		"ACL as an emergency key's temp": func(c *Config) { c.ACL.Path = c.Store.Path + ".emergency-key.tmp-2" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := dataPathsConfig(t, dir)
@@ -180,9 +189,9 @@ func TestHarmlessPathSharingIsAllowed(t *testing.T) {
 		}
 	}
 	// Only a real lock file's name is taken: these make none of their own, and
-	// nothing locks the SSH key.
+	// nothing locks the SSH key. (The policy file is written and locked now.)
 	cfg = dataPathsConfig(t, t.TempDir())
-	cfg.Policy.Path, cfg.HTTPSListener.Cert = cfg.Store.MasterKey+".users", cfg.SSHCAKeyPath()+".lock"
+	cfg.HTTPSListener.CACert, cfg.HTTPSListener.Cert = cfg.Store.MasterKey+".users", cfg.SSHCAKeyPath()+".lock"
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("lock lookalikes: %v", err)
 	}
@@ -226,5 +235,20 @@ func TestSettingsPathMustBeAFile(t *testing.T) {
 	}
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Errorf("Validate = %v", err)
+	}
+}
+
+// The policy file and the change record are written now (live changes), so
+// neither may share a path with another written file.
+func TestLiveChangeFilesAreWritten(t *testing.T) {
+	cfg := dataPathsConfig(t, t.TempDir())
+	cfg.Policy.Path = cfg.ChangesStorePath()
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "same file") {
+		t.Errorf("policy file on the change record: %v", err)
+	}
+	cfg = dataPathsConfig(t, t.TempDir())
+	cfg.Policy.Path = cfg.SettingsStorePath()
+	if err := cfg.Validate(); err == nil {
+		t.Error("policy file on the settings file was allowed")
 	}
 }

@@ -30,6 +30,9 @@ func (a *ACL) AddTokenlessAgent(name string, permissions []Permission, labels La
 	if _, exists := a.config.Agents[name]; exists {
 		return ErrAgentExists
 	}
+	if err := a.handEditedLocked(); err != nil {
+		return err
+	}
 	a.config.Agents[name] = Agent{
 		Name:        name,
 		Serial:      newRandomID(),
@@ -52,6 +55,9 @@ func (a *ACL) RemoveToken(name string) (bool, error) {
 	}
 	if agent.TokenHash == "" && !a.unsavedTokens[name] {
 		return false, nil
+	}
+	if err := a.handEditedLocked(); err != nil { // before the token ends
+		return false, err
 	}
 	agent.TokenHash, agent.CredentialID = "", ""
 	a.config.Agents[name] = agent
@@ -84,11 +90,12 @@ func (a *ACL) setToken(name, token string, own bool) error {
 	if !ok {
 		return ErrAgentNotFound
 	}
+	if err := a.handEditedLocked(); err != nil { // before the old token ends
+		return err
+	}
 	hash := crypto.HashToken(token)
-	for other, o := range a.config.Agents {
-		if other != name && o.TokenHash == hash {
-			return ErrTokenInUse
-		}
+	if a.tokenTakenLocked(name, hash) {
+		return ErrTokenInUse
 	}
 	old := agent
 	agent.TokenHash, agent.CredentialID = hash, newRandomID()
@@ -110,6 +117,18 @@ func (a *ACL) setToken(name, token string, own bool) error {
 		return fmt.Errorf("%w: %w", ErrOwnNotSaved, err)
 	}
 	return fmt.Errorf("%w: %w", ErrReplacedNotSaved, err)
+}
+
+// tokenTakenLocked reports whether an identity other than name already has
+// the token hash, so giving it to name would let one token log in as either.
+// Every path that sets a token asks this first. Caller holds a.mu.
+func (a *ACL) tokenTakenLocked(name, hash string) bool {
+	for other, o := range a.config.Agents {
+		if other != name && o.TokenHash == hash {
+			return true
+		}
+	}
+	return false
 }
 
 // tokenUnsavedLocked remembers that name lost its token in memory while the

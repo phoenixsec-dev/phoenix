@@ -60,7 +60,9 @@ func (c *Config) dataFiles() []dataFile {
 		{field: "machines file", path: c.MachineStorePath(), written: true, locks: lock},
 		{field: "dashboard settings file", path: c.SettingsStorePath(), written: true, locks: lock},
 		{field: "config file", path: c.file},
-		{field: "policy.path", path: c.Policy.Path},
+		// Rules change live (permission_changes.go), so the policy file is written.
+		{field: "policy.path", path: c.Policy.Path, written: true, locks: lock},
+		{field: "change record", path: c.ChangesStorePath(), written: true, locks: lock},
 		{field: "https_listener.cert", path: c.HTTPSListener.Cert},
 		{field: "https_listener.key", path: c.HTTPSListener.Key},
 		{field: "https_listener.ca_cert", path: c.HTTPSListener.CACert},
@@ -74,8 +76,10 @@ func (c *Config) dataFiles() []dataFile {
 	if c.Session.Enabled {
 		files = append(files, dataFile{field: "role sessions file", path: c.SessionStorePath(), written: true, locks: lock})
 	}
-	if c.SSHCAEnabled() {
-		files = append(files, dataFile{field: "ssh_ca key", path: c.SSHCAKeyPath(), written: true})
+	// A key named while switched off counts too, so no sweep takes it for a
+	// temp file.
+	if c.SSHCAEnabled() || c.SSHCA != nil && c.SSHCA.KeyPath != "" {
+		files = append(files, dataFile{field: "ssh_ca key", path: c.SSHCAKeyPath(), written: c.SSHCAEnabled()})
 	}
 	files = slices.DeleteFunc(files, func(f dataFile) bool { return f.path == "" })
 	for i, f := range files {
@@ -147,11 +151,21 @@ func (a dataFile) hits(b dataFile) bool {
 				return true
 			}
 			for _, s := range a.besides {
-				if q == p+s {
+				if q == p+s || a.written && isTempOf(q, p+s) {
 					return true
 				}
+			}
+			// Its temp files are removed at start (fsutil.RemoveTemps).
+			if a.written && isTempOf(q, p) {
+				return true
 			}
 		}
 	}
 	return false
+}
+
+// isTempOf reports whether q is a temp file the atomic writers make for p
+// ("<p>.tmp-<n>"), which a server start removes.
+func isTempOf(q, p string) bool {
+	return filepath.Dir(q) == filepath.Dir(p) && fsutil.IsTempName(filepath.Base(q), filepath.Base(p))
 }

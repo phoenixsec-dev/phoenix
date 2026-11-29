@@ -32,7 +32,25 @@ type auditCaller struct {
 	Metadata struct {
 		Machine string `json:"machine"`
 		Socket  string `json:"socket"`
+		// Set on a permission or rule change (phoenix changes).
+		Summary    string `json:"summary"`
+		ChangeID   string `json:"change_id"`
+		RequestID  string `json:"request_id"`
+		ApprovedBy string `json:"approved_by"`
 	} `json:"metadata"`
+}
+
+// changeSuffix is what a permission or rule change line adds: what changed,
+// its id for undo, and who approved it.
+func (c auditCaller) changeSuffix() string {
+	m := c.Metadata
+	out := ""
+	for _, f := range [][2]string{{"change", m.ChangeID}, {"request", m.RequestID}, {"approved_by", m.ApprovedBy}, {"summary", m.Summary}} {
+		if f[1] != "" {
+			out += "  " + f[0] + "=" + strconv.Quote(cleanServerText(f[1]))
+		}
+	}
+	return out
 }
 
 // suffix is the caller part of a printed audit line, after the older columns

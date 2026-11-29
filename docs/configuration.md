@@ -5,6 +5,10 @@
 The server reads a JSON config file. `config.example.json` is a starter template.
 It is the one named with `--config`, else with `PHOENIX_CONFIG`, else
 `/data/config.json`. A named file must exist, or the server refuses to start.
+A [single-machine install](single-machine.md) uses `/etc/phoenix/config.json`
+and keeps the data in `/var/lib/phoenix` (see [Single-machine
+install](#single-machine-install)). The defaults below are the Docker paths;
+`--init <dir>` writes `<dir>/...` instead.
 The example binds to loopback (`127.0.0.1`), where plaintext HTTP is the safe,
 supported default. `server.listen` always serves plain HTTP; anything that
 crosses a wire uses the HTTPS endpoint, `https_listener`. The server starts
@@ -35,7 +39,8 @@ phoenix-server --check-config --config /data/config.json
 | `audit.path` | Audit log file | `/data/audit.log` |
 | `audit.rotate_mb` | Rotate the audit log at this size; archives are kept forever. Negative = never rotate. See [Audit log rotation](#audit-log-rotation) | `50` |
 | `auth.bearer.enabled` | Bearer token auth; must stay `true` (it is the only way to log in) | `true` |
-| `policy.path` | Attestation policy file (optional) | — |
+| `policy.path` | Attestation policy file (optional). Rules in it can be changed live ([Permission changes](permission-changes.md)) | `--init`: `<dir>/policy.json`; else — |
+| `permission_changes.self_widen` | Whether an agent with `admin` on `agents` may give itself more at once (`"live"`) or a person approves that (`"ask"`). See [Permission changes](permission-changes.md) | `ask` |
 | `session.enabled` | Enable session identity | `false` |
 | `session.ttl` | Default session lifetime | `1h` |
 | `session.roles` | Named role definitions (see below) | — |
@@ -186,7 +191,7 @@ the server logs a loud startup warning if you do.
 `phoenix-server` keeps its store, ACL, grants, sessions and machines in memory and
 rewrites each file whole, so two servers on the same files would undo each
 other's writes. At start it locks every file it rewrites (store, ACL, grants
-file, sessions file, machines file, settings file, audit log) through an empty `<file>.lock` next to it, and
+file, sessions file, machines file, settings file, policy file, change record `changes.json`, audit log) through an empty `<file>.lock` next to it, and
 refuses to start while another server holds one. Two servers may share an audit
 log if both have a negative `rotate_mb`, and a master key if their stores are
 separate. A shared key cannot be rotated (409) while both run: give the other
@@ -194,6 +199,27 @@ server its own copy of the key file first, because after a rotation the old key
 is the only one that opens its store.
 The lock ends with the process, however it ends; a leftover `.lock` file blocks
 nothing. On a filesystem without locks the server starts and logs a `WARNING`.
+
+**Leftover temp files.** Each file is saved by writing `<file>.tmp-<number>` and
+renaming it into place. A server killed mid-write leaves that temp file behind.
+Once it holds the locks, the server removes those next to the store, ACL, grants
+file, sessions file, machines file, settings file, policy file, `changes.json` and the store's `.pre-rotate`
+snapshot, and logs one line per file. Only exact names go (the number as
+`os.CreateTemp` writes it) and only plain files: a folder or symlink with such a
+name is someone else's and stays. It skips a folder while `--init` runs there.
+A file the config names (any path in it, in use or not) is never removed, by
+whatever name it is reached. One that cannot be removed is logged and left; the
+start goes on. The config check also refuses a config that names a file
+`<file>.tmp-<number>` where `<file>` is one the server writes (store and master key
+with the file backend, ACL, audit log, grants, machines, settings, sessions while
+on, the SSH CA key while on) or a backup it writes next to one (`.pre-rotate`,
+`.emergency-key`, `.prev`, `.prev.new`). Paths for a feature that is off are not
+checked, but are still never removed.
+
+Temp files next to the master key (`master.key.tmp-*`, `master.key.prev.new.tmp-*`)
+and `<store>.emergency-key.tmp-*` are never removed: one may hold the only copy of
+a new key from a rotation that was cut off. The server logs a `WARNING` naming
+each. Check what it holds before you delete it.
 
 **Upgrading and going back:** only v0.25.0 and newer lock. An older server neither
 makes nor checks a lock, so the two can run on the same files without an error and
@@ -397,6 +423,28 @@ Authentication flow:
 - secret access
 - audit log write
 
+## Single-machine install
+
+`scripts/install-server.sh` (guide: [Single machine](single-machine.md)) runs
+the server as the `phoenix` login under systemd:
+
+| What | Where |
+|---|---|
+| Config | `/etc/phoenix/config.json`, `root:phoenix 0640`; the folder `root:phoenix 0750` |
+| Data: master key, store, access list, grants, sessions, machines, audit log, CA and certificates | `/var/lib/phoenix`, `phoenix 0700` |
+| Programs | `/usr/local/bin/phoenix-server`, `/usr/local/bin/phoenix` |
+| Unit | `/etc/systemd/system/phoenix.service`: `phoenix-server --config /etc/phoenix/config.json` |
+| Addresses | as `--init` writes them: HTTP `127.0.0.1:9090`, HTTPS `0.0.0.0:9443` (off) |
+
+It makes them with `phoenix-server --init /var/lib/phoenix --config
+/etc/phoenix/config.json`: given with `--init`, `--config` says where the new
+config goes (default `<dir>/config.json`), and `--init` refuses if a file is
+already there. The installer also sets `PHOENIX_INIT_SERVICE=phoenix`, so
+`--init`'s closing lines say the service starts it instead of how to start a
+server by hand. Change settings with `sudoedit /etc/phoenix/config.json` and
+`sudo systemctl restart phoenix`; the server cannot change its own config. Its
+logs are in the journal: `journalctl -u phoenix`.
+
 ## Docker
 
 Docker images are published to Docker Hub as `phoenixsecdev/phoenix`
@@ -447,6 +495,10 @@ phoenix-server --check-config --config /data/config.json
 ```
 
 Exit status is 0 when the config would start, 1 otherwise, with the reason.
+
+`phoenix-server --print-listen --config <config>` prints `server.listen` as the
+server reads it (its default when the field is left out) and exits. Scripts use
+it instead of parsing the JSON themselves; `scripts/install-server.sh` does.
 
 Settings that Phoenix no longer has are never silently ignored. If the
 config, the policy file, or a role still uses one, startup (and

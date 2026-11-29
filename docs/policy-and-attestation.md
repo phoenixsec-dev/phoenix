@@ -37,7 +37,12 @@ Add the policy file in server config:
 ```
 
 Check it before restarting: `phoenix-server --check-config --config <config>`
-loads the policy file too.
+loads the policy file too. `--init` makes an empty one and sets the path.
+
+Once the server has a policy file, rules change without a restart:
+`phoenix policy set <path> ...`, `phoenix policy remove <path>`, and
+`phoenix reload policy` after a hand edit. See
+[Permission changes](permission-changes.md).
 
 ## Removed policy fields
 
