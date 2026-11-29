@@ -12,3 +12,7 @@ import (
 func OpenNoFollow(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 }
+
+// unlinkFile removes the name path, never a directory: unlink fails on one,
+// where os.Remove would fall back to rmdir.
+func unlinkFile(path string) error { return syscall.Unlink(path) }

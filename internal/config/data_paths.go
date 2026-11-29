@@ -74,8 +74,10 @@ func (c *Config) dataFiles() []dataFile {
 	if c.Session.Enabled {
 		files = append(files, dataFile{field: "role sessions file", path: c.SessionStorePath(), written: true, locks: lock})
 	}
-	if c.SSHCAEnabled() {
-		files = append(files, dataFile{field: "ssh_ca key", path: c.SSHCAKeyPath(), written: true})
+	// A key named while switched off counts too, so no sweep takes it for a
+	// temp file.
+	if c.SSHCAEnabled() || c.SSHCA != nil && c.SSHCA.KeyPath != "" {
+		files = append(files, dataFile{field: "ssh_ca key", path: c.SSHCAKeyPath(), written: c.SSHCAEnabled()})
 	}
 	files = slices.DeleteFunc(files, func(f dataFile) bool { return f.path == "" })
 	for i, f := range files {
@@ -147,11 +149,21 @@ func (a dataFile) hits(b dataFile) bool {
 				return true
 			}
 			for _, s := range a.besides {
-				if q == p+s {
+				if q == p+s || a.written && isTempOf(q, p+s) {
 					return true
 				}
+			}
+			// Its temp files are removed at start (fsutil.RemoveTemps).
+			if a.written && isTempOf(q, p) {
+				return true
 			}
 		}
 	}
 	return false
+}
+
+// isTempOf reports whether q is a temp file the atomic writers make for p
+// ("<p>.tmp-<n>"), which a server start removes.
+func isTempOf(q, p string) bool {
+	return filepath.Dir(q) == filepath.Dir(p) && fsutil.IsTempName(filepath.Base(q), filepath.Base(p))
 }
