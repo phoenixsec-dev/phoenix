@@ -2,9 +2,11 @@ package settings
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 
+	"github.com/phoenixsec/phoenix/internal/ca"
 	"github.com/phoenixsec/phoenix/internal/config"
 )
 
@@ -17,8 +19,13 @@ import (
 const hashStandIn = "$2a$10$standinstandinstandinstandinstandinstandinstandinstandi"
 
 // checkEdits replaces the line of every feature whose edit the server would
-// refuse.
+// refuse, or that can't be tried on this file, with what to do instead.
 func checkEdits(cfg *config.Config, groups []Group) {
+	// A file the check refuses already (a certificate gone since the start)
+	// would make every change look refused: then nothing is said.
+	if cfg.Raw() != nil && refused(cfg.Raw(), cfg.File()) != "" {
+		return
+	}
 	for _, g := range groups {
 		for i, f := range g.Features {
 			if f.Line == "" {
@@ -26,19 +33,44 @@ func checkEdits(cfg *config.Config, groups []Group) {
 			}
 			edited, ok := applyEdit(cfg.Raw(), f)
 			if !ok {
+				g.Features[i].How = fmt.Sprintf("Change %s in the config file by hand, then run phoenix-server --check-config: the page could not try the change on this file.", f.Key)
+				g.Features[i].Line = ""
 				continue
 			}
 			edited = []byte(strings.ReplaceAll(string(edited), "<from phoenix-server --hash-password>", hashStandIn))
-			c, err := config.Parse(edited, cfg.File())
-			if err == nil {
-				err = c.Validate()
-			}
-			if err != nil {
-				g.Features[i].How = "First fix what the server would refuse after this change: " + err.Error() + "."
+			if setting := refused(edited, cfg.File()); setting != "" {
+				g.Features[i].How = fmt.Sprintf("First fix %s in the config file: with this change the server would refuse the config. phoenix-server --check-config says why.", setting)
 				g.Features[i].Line = ""
 			}
 		}
 	}
+}
+
+// settingName is the setting a startup error starts with ("session.ttl: ...").
+var settingName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*`)
+
+// refused runs the checks --check-config runs that need no secrets (Validate,
+// and the HTTPS certificate when it is on) and names the setting the server
+// would refuse, or "". Never the error itself: it can quote what was typed in
+// the file, and this list reaches agents.
+func refused(data []byte, file string) string {
+	c, err := config.Parse(data, file)
+	if err != nil {
+		return "the file's JSON"
+	}
+	if err := c.Validate(); err != nil {
+		if name := settingName.FindString(err.Error()); name != "" {
+			return name
+		}
+		return "a setting"
+	}
+	hl := c.HTTPSListener
+	if hl.Enabled && !strings.HasPrefix(hl.Cert, "/path/to/") && !strings.HasPrefix(hl.Key, "/path/to/") {
+		if _, _, err := ca.LoadServerPair(hl.Cert, hl.Key); err != nil {
+			return "https_listener.cert and https_listener.key"
+		}
+	}
+	return ""
 }
 
 // applyEdit does what f.How and f.Line say to raw, to the letter. ok is false
@@ -55,11 +87,29 @@ func applyEdit(raw []byte, f Feature) (out []byte, ok bool) {
 	switch {
 	case strings.Contains(f.How, "replacing what is there"):
 		var all, set map[string]map[string]json.RawMessage
-		if json.Unmarshal(raw, &all) != nil || json.Unmarshal([]byte(`{"x": {`+line+`}}`), &set) != nil || all[block] == nil {
+		if json.Unmarshal(raw, &all) != nil || json.Unmarshal([]byte(`{"x": {`+line+`}}`), &set) != nil {
+			return nil, false
+		}
+		// The block's name as the file spells it; the decoder ignores case.
+		name := ""
+		for k := range all {
+			if strings.EqualFold(k, block) {
+				if name != "" {
+					return nil, false // spelled two ways: can't tell which counts
+				}
+				name = k
+			}
+		}
+		if name == "" || all[name] == nil {
 			return nil, false
 		}
 		for k, v := range set["x"] {
-			all[block][k] = v
+			for old := range all[name] {
+				if strings.EqualFold(old, k) {
+					delete(all[name], old)
+				}
+			}
+			all[name][k] = v
 		}
 		b, err := json.Marshal(all)
 		return b, err == nil

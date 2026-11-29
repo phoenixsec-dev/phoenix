@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -211,5 +212,19 @@ func TestHarmlessPathSharingIsAllowed(t *testing.T) {
 	cfg.Store.MasterKey = cfg.Store.Path
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("1password: %v", err)
+	}
+}
+
+// A settings path where something other than a file is would be replaced by
+// the first switch: refused.
+func TestSettingsPathMustBeAFile(t *testing.T) {
+	dir := t.TempDir()
+	cfg := dataPathsConfig(t, dir)
+	cfg.Dashboard.SettingsPath = filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(cfg.Dashboard.SettingsPath, 0600); err != nil {
+		t.Skip(err)
+	}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("Validate = %v", err)
 	}
 }

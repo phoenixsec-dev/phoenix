@@ -267,6 +267,10 @@ func (b lister) secrets() []Feature {
 		backend.Why = "Phoenix keeps the secrets in its own encrypted file. 1Password also needs onepassword.vault."
 	}
 	backend = noSwitch(backend, "it says where the secrets are.")
+	// The secrets pages closed, nothing can be changed, shown or copied there.
+	if !find.On && d.Enabled {
+		change, show = missing(change, "Find secrets is off."), missing(show, "Find secrets is off.")
+	}
 	return []Feature{find, change, show, rules, backend}
 }
 
@@ -314,7 +318,12 @@ func (b lister) requests() []Feature {
 	} else {
 		approvers.Why = "Nobody is listed, so only the dashboard answers."
 	}
-	approvers = needs(b.page(approvers, CLIApprovers, s.Enabled && len(s.Approvers) > 0))
+	// Approvers can also say no, look at and revoke others' grants while access
+	// requests are off, so their switch does not depend on those.
+	approvers = b.page(approvers, CLIApprovers, len(s.Approvers) > 0)
+	if approvers.On && !working {
+		approvers.Why = strings.TrimSpace(approvers.Why + " While access requests are off they can still say no, see requests and revoke grants.")
+	}
 	return []Feature{on, always, sealed, same, never, approvers}
 }
 
@@ -346,7 +355,7 @@ func (b lister) alerts() []Feature {
 		look = needs(look)
 	}
 	look = b.page(look, RevealAlerts, pings && send)
-	if look.On && (!b.cfg.Dashboard.Enabled || !b.cfg.Dashboard.Reveal || b.st.Off(Reveal)) {
+	if look.On && (!b.cfg.Dashboard.Enabled || !b.cfg.Dashboard.Reveal || b.st.Off(Reveal) || b.st.Off(FindSecrets)) {
 		look.Why = "Nothing to report while showing secrets is off."
 	}
 

@@ -139,9 +139,9 @@ what else is missing. "a person's switch" means someone can switch it on the
 dashboard's Settings page at once; everything else is a line in the server's
 config file, then a restart. Never switch one yourself, and never ask for the
 dashboard password. A feature set by "Settings page" was switched by a person on
-purpose: ask them, do not work around it. The same goes for `LOCAL_SERVICE_OFF`
-from the local service, and a session token refused because "agent sessions are
-switched off".
+purpose: ask them, do not work around it. The same goes for `SESSIONS_OFF` (your
+session works again once a person switches sessions on; do not mint around it)
+and a local service that answers `NOT_SET_UP` while its owner has it switched off.
 
 ### Show attestation policy for a path
 

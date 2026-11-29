@@ -140,6 +140,19 @@ func (h *Handler) readOnly() bool {
 	return h.deps.Backend == nil || h.deps.Backend.ReadOnly() || h.deps.Settings.Off(settings.ChangeSecrets)
 }
 
+// errSwitchedOff is a change the Settings page stopped while it was on its way.
+var errSwitchedOff = errors.New("switched off on the Settings page")
+
+// whileWritable runs write unless the secrets pages or changing secrets were
+// switched off meanwhile, and nobody can switch them off until it is done.
+func (h *Handler) whileWritable(write func() error) error {
+	defer h.deps.Settings.Hold()()
+	if h.readOnly() || h.deps.Settings.Off(settings.FindSecrets) {
+		return errSwitchedOff
+	}
+	return write()
+}
+
 // findingOn lets a secrets page through unless the Settings page switched the
 // secrets pages off. A form answers in JSON, a page with a message.
 func (h *Handler) findingOn(next http.HandlerFunc) http.HandlerFunc {
@@ -503,7 +516,7 @@ func (h *Handler) handleSecretValue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Reading and writing the audit line take time; it may be off by now.
-	if !h.showing() {
+	if !h.showing() || h.deps.Settings.Off(settings.FindSecrets) {
 		h.denySecret(w, r, "read_value", path, "reveal_off", revealOffText, "dashboard.use", use)
 		return
 	}
@@ -582,6 +595,8 @@ func (h *Handler) finishWrite(w http.ResponseWriter, r *http.Request, err error,
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"ok": true, "next": "/dashboard/secrets/open?done=" + done + "&path=" + url.QueryEscape(path),
 		})
+	case errors.Is(err, errSwitchedOff):
+		writeError(w, http.StatusForbidden, "Changing secrets was switched off meanwhile. Nothing changed.")
 	case errors.Is(err, store.ErrSecretExists):
 		writeError(w, http.StatusConflict, "A secret with that name already exists. Open it and use New value.")
 	case errors.Is(err, store.ErrSecretNotFound), errors.Is(err, store.ErrInvalidPath):
@@ -615,7 +630,9 @@ func (h *Handler) handleSecretAdd(w http.ResponseWriter, r *http.Request) {
 		h.denySecret(w, r, "write", path, "attestation", msg)
 		return
 	}
-	err := h.deps.Backend.Write(path, value, "dashboard@"+extractClientIP(r), ch, store.WriteNew)
+	err := h.whileWritable(func() error {
+		return h.deps.Backend.Write(path, value, "dashboard@"+extractClientIP(r), ch, store.WriteNew)
+	})
 	h.finishWrite(w, r, err, "write", path, "added", nil)
 }
 
@@ -638,7 +655,9 @@ func (h *Handler) handleSecretReplace(w http.ResponseWriter, r *http.Request) {
 		h.denySecret(w, r, "write", path, "attestation", msg)
 		return
 	}
-	err := h.deps.Backend.Write(path, value, "dashboard@"+extractClientIP(r), store.MetadataChange{}, store.WriteExisting)
+	err := h.whileWritable(func() error {
+		return h.deps.Backend.Write(path, value, "dashboard@"+extractClientIP(r), store.MetadataChange{}, store.WriteExisting)
+	})
 	h.finishWrite(w, r, err, "write", path, "replaced", nil)
 }
 
@@ -659,7 +678,8 @@ func (h *Handler) handleSecretDetails(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, sentence(err))
 		return
 	}
-	h.finishWrite(w, r, h.deps.Backend.Describe(path, ch), "describe", path, "details", fields)
+	err := h.whileWritable(func() error { return h.deps.Backend.Describe(path, ch) })
+	h.finishWrite(w, r, err, "describe", path, "details", fields)
 }
 
 // sentence turns an error text into a message for the page.

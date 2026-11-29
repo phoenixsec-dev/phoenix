@@ -229,7 +229,7 @@ func grantAuditMetadata(r *http.Request, g *grant.Grant) map[string]string {
 func (s *Server) useGrants(info *authInfo, ip, action string, paths []string, gs []*grant.Grant, allOrNone bool) []string {
 	reasons := make([]string, len(paths))
 	defer s.switches.Hold()()
-	if !s.grantsOn() {
+	if !s.grantsOn() || (action == grant.ActionSSHLogin && !s.sshOn()) {
 		for i, g := range gs {
 			if g != nil {
 				reasons[i] = reasonRequestsOff
@@ -752,7 +752,7 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	c := s.grantCaller(info, ip)
-	rq, created, on, err := s.createRequest(grant.CreateInput{
+	rq, created, alert, on, err := s.createRequest(grant.CreateInput{
 		Labels: grantLabels(info.Caller),
 		Agent:  info.Agent, Paths: paths, Action: body.Action, Reason: body.Reason, TTL: ttl,
 		SourceIP: ip, AuthMethod: c.AuthMethod, CredentialFP: c.CredentialFP, IssueFP: c.IssueFP,
@@ -771,19 +771,26 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 	if created {
 		status = http.StatusCreated
 		// New requests only; a duplicate of a pending one is not news.
-		s.notifyAccessRequest(cfg, rq)
+		s.notifyAccessRequest(alert, rq)
 	}
 	jsonStatus(w, status, s.requestView(rq, false))
 }
 
-// createRequest files a request, unless access requests are off now (on=false).
-func (s *Server) createRequest(in grant.CreateInput) (rq grant.Request, created, on bool, err error) {
+// createRequest files a request, unless access requests (or, for a login, SSH
+// logins) are off now: on=false. alert is the settings its alert goes out with,
+// taken in the same step, so the switches when it was filed decide whether and
+// what is sent (NotifyURL "" = no alert).
+func (s *Server) createRequest(in grant.CreateInput) (rq grant.Request, created bool, alert config.AccessRequestsSettings, on bool, err error) {
 	defer s.switches.Hold()()
-	if !s.grantsOn() {
-		return rq, false, false, nil
+	if !s.grantsOn() || (in.Action == grant.ActionSSHLogin && !s.sshRequestAllowed(in.Paths)) {
+		return rq, false, alert, false, nil
+	}
+	alert = s.accessSettings()
+	if s.switches.Off(settings.RequestAlerts) {
+		alert.NotifyURL = ""
 	}
 	rq, created, err = s.grants.Create(in)
-	return rq, created, true, err
+	return rq, created, alert, true, err
 }
 
 // hasSealKey reports whether the agent has a registered seal key.
@@ -884,14 +891,16 @@ func (s *Server) handleGrantRevoke(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	approver := s.isApprover(info)
 	if s.writeLoginEnded(w, r, info) {
 		return
 	}
+	// Whether it may revoke others' grants is decided as the revoke happens.
+	release := s.switches.Hold()
 	g, err := s.grants.Revoke(grant.RevokeInput{
-		GrantID: r.PathValue("id"), By: info.Agent, IP: clientIP(r), OwnerOnly: !approver,
+		GrantID: r.PathValue("id"), By: info.Agent, IP: clientIP(r), OwnerOnly: !s.isApprover(info),
 		Labels: grantLabels(info.Caller),
 	})
+	release()
 	if err != nil {
 		writeGrantError(w, err)
 		return
@@ -955,7 +964,7 @@ func (s *Server) handleAccessRequestApprove(w http.ResponseWriter, r *http.Reque
 		writeAccessError(w, CodeInvalidRequest, "a use limit goes to .../approve-limited with uses of at least 1, and only there", http.StatusBadRequest)
 		return
 	}
-	nr, g, err := s.approveRequest(r.PathValue("id"), info.Agent, ip, grantLabels(info.Caller), grant.Approval{Paths: body.Paths, TTL: ttl, Uses: uses}, func(paths []string, code string) {
+	nr, g, err := s.approveRequest(r.PathValue("id"), info.Agent, ip, true, grantLabels(info.Caller), grant.Approval{Paths: body.Paths, TTL: ttl, Uses: uses}, func(paths []string, code string) {
 		s.auditRequestRejected(r, info, "access_request.approve", paths, ip, code)
 	})
 	if err != nil {
@@ -1005,13 +1014,20 @@ func (e *ApprovalError) ErrorCode() string { return e.Code }
 //
 // It does NOT decide who may approve: the API checks the approvers list
 // first, the dashboard checks its login.
-func (s *Server) approveRequest(id, approver, ip string, labels grant.Labels, how grant.Approval, onReject func(paths []string, code string)) (grant.Request, grant.Grant, error) {
+//
+// apiApprover is set when the approver came in through the API: its place on
+// the approvers list is checked again here, where nobody can switch it off
+// before the answer is saved.
+func (s *Server) approveRequest(id, approver, ip string, apiApprover bool, labels grant.Labels, how grant.Approval, onReject func(paths []string, code string)) (grant.Request, grant.Grant, error) {
 	// Nobody can switch access requests or Always off between this check and the
 	// answer being saved.
 	defer s.switches.Hold()()
 	cfg := s.accessSettings()
 	if s.grants == nil || !cfg.Enabled {
 		return grant.Request{}, grant.Grant{}, &ApprovalError{CodeRequestsDisabled, "access requests are turned off; approvals are paused", http.StatusNotImplemented}
+	}
+	if apiApprover && !slices.Contains(cfg.Approvers, approver) {
+		return grant.Request{}, grant.Grant{}, &ApprovalError{CodeApproverRequired, "this identity is not an access-request approver", http.StatusForbidden}
 	}
 	rq, found := s.grants.GetRequest(id)
 	if !found {
@@ -1085,7 +1101,7 @@ func (s *Server) approveRequest(id, approver, ip string, labels grant.Labels, ho
 // access_requests.approvers list (that list is for API/CLI identities).
 // Refusals are audited under the approver's name.
 func (s *Server) ApproveAccessRequestAs(id, approver, ip string, how grant.Approval) (grant.Request, grant.Grant, error) {
-	return s.approveRequest(id, approver, ip, grant.Labels{}, how, func(paths []string, code string) {
+	return s.approveRequest(id, approver, ip, false, grant.Labels{}, how, func(paths []string, code string) {
 		s.logAudit(s.audit.LogDenied(approver, "access_request.approve", strings.Join(paths, ","), ip, strings.ToLower(code)))
 	})
 }
@@ -1110,14 +1126,36 @@ func (s *Server) handleAccessRequestDeny(w http.ResponseWriter, r *http.Request)
 	if !decodeBody(w, r, &body, true) || s.writeLoginEnded(w, r, info) {
 		return
 	}
-	rq, err := s.grants.Deny(grant.DenyInput{
-		RequestID: r.PathValue("id"), Denier: info.Agent, DenierIP: clientIP(r), Note: body.Note, Labels: grantLabels(info.Caller),
+	var rq grant.Request
+	err := s.asApprover(info, func() error {
+		var err error
+		rq, err = s.grants.Deny(grant.DenyInput{
+			RequestID: r.PathValue("id"), Denier: info.Agent, DenierIP: clientIP(r), Note: body.Note, Labels: grantLabels(info.Caller),
+		})
+		return err
 	})
+	if errors.Is(err, errNoLongerApprover) {
+		writeAccessError(w, CodeApproverRequired, "this identity is not an access-request approver", http.StatusForbidden)
+		return
+	}
 	if err != nil {
 		writeGrantError(w, err)
 		return
 	}
 	jsonOK(w, map[string]any{"request_id": rq.ID, "status": string(rq.Status), "decided_at": fmtTime(rq.DecidedAt)})
+}
+
+// errNoLongerApprover: the approvers list changed while the request ran.
+var errNoLongerApprover = errors.New("no longer an approver")
+
+// asApprover runs do only while info is still an approver, and nobody can
+// switch that off on the Settings page until it is done.
+func (s *Server) asApprover(info *authInfo, do func() error) error {
+	defer s.switches.Hold()()
+	if !s.isApprover(info) {
+		return errNoLongerApprover
+	}
+	return do()
 }
 
 // --- whoami ------------------------------------------------------------------

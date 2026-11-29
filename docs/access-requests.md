@@ -346,8 +346,9 @@ What is sent:
 - the paths, only when `notify_include_paths` is `true`
 
 A change on the dashboard's Settings page sends one too, and so does a secret
-shown or copied there. Request alerts can be switched off on that page; alerts
-about its own changes cannot.
+shown or copied there. Each of these can be switched off on that page.
+Switching one off sends its own last alert first, even when settings alerts are
+already off, so no alert ever stops in silence.
 
 What is never sent: the agent's reason, approve links, tokens of any kind.
 You still log in to the dashboard to approve.

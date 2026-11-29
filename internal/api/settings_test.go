@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/phoenixsec/phoenix/internal/config"
+	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/grant"
 	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/store"
@@ -119,7 +120,7 @@ func TestSwitchedOffDuringARequest(t *testing.T) {
 	if got := e.srv.useGrants(info, "ip", "read_value", []string{"a", "b"}, []*grant.Grant{g, nil}, false); got[0] != reasonRequestsOff || got[1] != "" {
 		t.Errorf("useGrants: %v; a path the ACL allows must not be touched", got)
 	}
-	if _, _, on, _ := e.srv.createRequest(grant.CreateInput{}); on {
+	if _, _, _, on, _ := e.srv.createRequest(grant.CreateInput{}); on {
 		t.Error("a request was filed")
 	}
 }
@@ -143,7 +144,8 @@ func TestAlwaysSwitchedOff(t *testing.T) {
 	}
 }
 
-// Request alerts have a switch; alerts about a settings change have none.
+// Request alerts have a switch; the server sends an alert about a settings
+// change whenever the dashboard asks (which honours their own switch).
 func TestAlertSwitches(t *testing.T) {
 	e := newGrantEnv(t)
 	sw := e.switches(t)
@@ -237,7 +239,7 @@ func TestMoreSwitches(t *testing.T) {
 	e.addSessions(t)
 	tok := e.mintSession(t, "")
 	sw.Set(settings.Sessions, false)
-	expect(t, e.do("GET", "/v1/whoami", tok, ""), http.StatusUnauthorized, "SESSION_REVOKED")
+	expect(t, e.do("GET", "/v1/whoami", tok, ""), http.StatusUnauthorized, CodeSessionsOff)
 	if w := e.do("POST", "/v1/session/mint", courierTok, `{"role":"wide"}`); w.Code != http.StatusNotImplemented {
 		t.Errorf("mint while off: %d", w.Code)
 	}
@@ -275,4 +277,60 @@ func TestLocalServiceSwitchedOff(t *testing.T) {
 	e.want(e.resolve("test/a"), http.StatusServiceUnavailable, CodeLocalServiceOff)
 	sw.Set(settings.LocalService, true)
 	e.want(e.resolve("test/a"), 200, "")
+}
+
+// A request already under way meets the switch at its last step.
+func TestSwitchesReachRequestsUnderWay(t *testing.T) {
+	e := newSSHEnv(t)
+	e.set(func(s *config.AccessRequestsSettings) { s.DenyPaths = nil })
+	sw := e.switches(t)
+
+	// An API approver taken off the list between logging in and the answer.
+	id := e.request(t, courierTok, "infra/b2/app-key")
+	sw.Set(settings.CLIApprovers, false)
+	_, _, err := e.srv.approveRequest(id, "approver", "192.0.2.1", true, grant.Labels{}, grant.Approval{}, func([]string, string) {})
+	var ae *ApprovalError
+	if !errors.As(err, &ae) || ae.Code != CodeApproverRequired {
+		t.Errorf("approve: %v", err)
+	}
+	if err := e.srv.asApprover(&authInfo{Agent: "approver"}, func() error { return nil }); !errors.Is(err, errNoLongerApprover) {
+		t.Errorf("deny or revoke: %v", err)
+	}
+	if rq, _ := e.store.GetRequest(id); rq.Status != grant.StatusPending {
+		t.Errorf("request %s", rq.Status)
+	}
+	sw.Set(settings.CLIApprovers, true)
+
+	// A session read, and a grant-backed read of a missing secret, during the switch.
+	e.addSessions(t)
+	tok := e.mintSession(t, "")
+	plain := e.srv.backend
+	e.srv.backend = switchingBackend{plain, func() { sw.Set(settings.Sessions, false) }}
+	if w := e.do("GET", "/v1/secrets/dev/db", tok, ""); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), CodeSessionsOff) || strings.Contains(w.Body.String(), "dev-db-value") {
+		t.Errorf("session read: %d %s", w.Code, failBody(w.Body.String()))
+	}
+	sw.Set(settings.Sessions, true)
+	e.approve(t, e.request(t, courierTok, "infra/gone"), "")
+	e.srv.backend = switchingBackend{missingBackend{plain}, func() { sw.Set(settings.Requests, false) }}
+	expect(t, e.sealedGet("infra/gone", courierTok), http.StatusForbidden, CodeACLDenied)
+	sw.Set(settings.Requests, true)
+	e.srv.backend = plain
+
+	// Alerts go out as the switches stood when the request was filed.
+	sw.Set(settings.AlertNames, false)
+	_, created, alert, on, err := e.srv.createRequest(grant.CreateInput{Agent: "courier", Paths: []string{"infra/other"}, Action: grant.ActionReadValue, Reason: "x",
+		SourceIP: "10.0.0.5", AuthMethod: grant.AuthBearer, CredentialFP: grant.BearerFingerprint(crypto.HashToken(courierTok))})
+	if err != nil || !created || !on || alert.NotifyIncludePaths {
+		t.Errorf("create: %v %v %v names %v", err, created, on, alert.NotifyIncludePaths)
+	}
+
+	// SSH switched off: no login request, and no certificate use.
+	sw.Set(settings.SSHLogins, false)
+	if _, _, _, on, _ := e.srv.createRequest(grant.CreateInput{Action: grant.ActionSSHLogin, Paths: []string{"ssh/build-1"}}); on {
+		t.Error("an SSH request was filed")
+	}
+	g := &grant.Grant{ID: "gnt_x", MaxUses: 1}
+	if r := e.srv.useGrants(&authInfo{Agent: "deployer"}, "ip", grant.ActionSSHLogin, []string{"ssh/build-1"}, []*grant.Grant{g}, false); r[0] != reasonRequestsOff {
+		t.Errorf("use: %v", r)
+	}
 }

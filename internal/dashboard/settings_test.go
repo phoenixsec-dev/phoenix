@@ -498,3 +498,33 @@ func TestDashboardSwitches(t *testing.T) {
 		t.Errorf("switched off: %q", got)
 	}
 }
+
+// Turning an alert off says goodbye even while settings alerts are off.
+func TestGoodbyeWithSettingsAlertsOff(t *testing.T) {
+	e := newSettingsEnv(t, nil)
+	e.sw.Set(settings.ChangeAlerts, false)
+	for _, sw := range []settings.Switch{settings.RequestAlerts, settings.RevealAlerts} {
+		e.n.changes = nil
+		e.flip(sw, "off")
+		if len(e.n.changes) != 1 || !strings.Contains(e.n.changes[0].Text, "last alert") {
+			t.Errorf("%s: %d alerts", sw, len(e.n.changes))
+		}
+	}
+}
+
+// Closing the secrets pages during a read stops the value, and a change in
+// flight is stopped too.
+func TestSecretsClosedUnderWay(t *testing.T) {
+	e := newSettingsEnv(t, nil)
+	plain := e.h.deps.Backend
+	e.h.deps.Backend = switchingBackend{plain, func() { e.sw.Set(settings.FindSecrets, false) }}
+	if w := e.showValue(); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), fakeValue) {
+		t.Errorf("show: %d", w.Code)
+	}
+	e.h.deps.Backend = plain
+	e.sw.Set(settings.FindSecrets, true)
+	e.sw.Set(settings.ChangeSecrets, false)
+	if err := e.h.whileWritable(func() error { t.Error("written"); return nil }); !errors.Is(err, errSwitchedOff) {
+		t.Errorf("write: %v", err)
+	}
+}

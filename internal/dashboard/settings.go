@@ -108,7 +108,7 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 	last := settings.IsAlert(sw) && !on
 	alert := ""
 	if last {
-		alert = h.alertSetting(r, sw, "Settings page: "+f.Name+" are being turned off. This is the last alert before they stop.", md)
+		alert = h.alertSetting(r, sw, "Settings page: "+f.Name+" are being turned off. This is the last alert before they stop.", md, true)
 	}
 	// Waiting for the disk and the alert takes time.
 	if !h.maySwitch(w, r, sw, to) {
@@ -138,7 +138,7 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 		log.Printf("WARNING: audit log write failed for %s of %s to %s by dashboard@%s: %v", action, sw, to, ip, aerr)
 	}
 	if !last {
-		alert = h.alertSetting(r, sw, "Settings page: "+f.Name+" turned "+to+".", md)
+		alert = h.alertSetting(r, sw, "Settings page: "+f.Name+" turned "+to+".", md, false)
 	}
 
 	msg, problem := fmt.Sprintf("%s: now %s.", f.Name, to), alert == "failed"
@@ -180,12 +180,15 @@ func (h *Handler) maySwitch(w http.ResponseWriter, r *http.Request, sw settings.
 // alertSetting sends the alert about a change and says how that went: "sent",
 // "failed" (which is audited), "off" (settings alerts are switched off) or
 // "unset" (nowhere to send it).
-func (h *Handler) alertSetting(r *http.Request, sw settings.Switch, text string, md map[string]string) string {
+//
+// goodbye is the last alert of an alert being turned off: it goes out even
+// while settings alerts are off, so no alert ever stops in silence.
+func (h *Handler) alertSetting(r *http.Request, sw settings.Switch, text string, md map[string]string, goodbye bool) string {
 	if h.deps.Notify == nil || !h.deps.Notify.NotifyConfigured() {
 		return "unset"
 	}
 	// Turning these off sends its own last alert: it is still on then.
-	if h.deps.Settings.Off(settings.ChangeAlerts) {
+	if !goodbye && h.deps.Settings.Off(settings.ChangeAlerts) {
 		return "off"
 	}
 	c := settings.Change{Text: text, IP: extractClientIP(r)}

@@ -171,8 +171,10 @@ a misuse; it does not prevent one. It is lost if the notification service is dow
 and someone with the password can break it by giving the secret named in
 `notify_token_ref` a new value. Both leave a line in the server log, and the new
 value one in the audit log. Someone with the password can also switch these pings
-and the request alerts off on the Settings page; that sends an alert first, has an
-audit line, and every later switch sends an alert as well. The address in a ping is the one in the audit log.
+and the request alerts off on the Settings page. Each switch has an audit line,
+and turning an alert off always sends its own last alert first. Settings alerts
+can be switched off too (after their own last alert); later changes are then in
+the audit log only. The address in a ping is the one in the audit log.
 
 Showing values and approving access are the highest-risk actions.
 

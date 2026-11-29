@@ -285,9 +285,10 @@ func New(cfg config.DashboardConfig, deps Deps) (*Handler, error) {
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	trusted := h.trusted
 	if h.deps.Settings.Off(settings.TrustProxies) {
-		trusted = nil // the Settings page took them back
+		trusted = nil // the Settings page took them back; no hint to list them again
+	} else {
+		h.hints.check(r, trusted)
 	}
-	h.hints.check(r, trusted)
 	r = withClient(r, trusted)
 	setSecurityHeaders(w, r)
 	if r.Method == http.MethodPost && !sameOrigin(r) {

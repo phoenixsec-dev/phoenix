@@ -14,8 +14,8 @@ to configure, and nothing changes until somebody switches something.
   itself, HTTPS, tokens, rule lists); their rows say why and give the config
   line. A switch only moves its feature to the safe side, and back.
 - Changes take effect at once, for requests under way too. Each needs a recent
-  password, an audit line, and sends an alert to `notify_url`. Turning alerts off
-  sends one last alert first.
+  password and an audit line, and sends an alert to `notify_url` unless settings
+  alerts are switched off. Turning any alert off sends its last alert first.
 - **New file:** `dashboard-settings.json` next to the ACL file, made when something
   is first switched (and `dashboard-settings.json.lock` at start). Older servers
   ignore it, so a downgrade turns everything the config allows back on. If it can't

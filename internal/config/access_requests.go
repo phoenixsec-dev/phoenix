@@ -287,6 +287,11 @@ func (c *Config) ValidateSessionStorePath() error {
 // ValidateSettingsStorePath is ValidateGrantStorePath for the settings file,
 // which the Settings page writes whole.
 func (c *Config) ValidateSettingsStorePath() error {
+	// Saving replaces the file. Something that is not a file (a pipe, a socket)
+	// would be replaced too, and read as a damaged settings file until then.
+	if fi, err := os.Lstat(c.SettingsStorePath()); err == nil && fi.Mode()&os.ModeSymlink == 0 && !fi.Mode().IsRegular() {
+		return fmt.Errorf("dashboard: the settings file %q is not a regular file; set dashboard.settings_path to a file path", c.SettingsStorePath())
+	}
 	return c.validateOwnFile(c.SettingsStorePath(), "dashboard", "the settings file",
 		"set dashboard.settings_path to a regular file path",
 		"set dashboard.settings_path to a separate file such as %q", "phoenix-dashboard-settings.json",

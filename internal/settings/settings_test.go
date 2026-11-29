@@ -53,7 +53,10 @@ func TestUnusableFileIsSafeSide(t *testing.T) {
 	for name, content := range map[string]string{
 		"empty": "", "cut off": `{"version":1,"switched_off":["al`, "null": "null", "no list": `{"version":1}`,
 		"newer layout": `{"version":2,"switched_off":[],"switched_on":[]}`, "no second list": `{"version":1,"switched_off":[]}`,
-		"in the wrong list": `{"version":1,"switched_off":["sealed_only"],"switched_on":[]}`, "wrong type": `{"version":1,"switched_off":"show_secrets"}`,
+		"in the wrong list": `{"version":1,"switched_off":["sealed_only"],"switched_on":[]}`,
+		"twice in a list":   `{"version":1,"switched_off":["always","always"],"switched_on":[]}`,
+		"out of order":      `{"version":1,"switched_off":["show_secrets","always"],"switched_on":[]}`,
+		"in both lists":     `{"version":1,"switched_off":["later"],"switched_on":["later"]}`, "wrong type": `{"version":1,"switched_off":"show_secrets"}`,
 		"null name": `{"version":1,"switched_off":[null]}`, "empty name": `{"version":1,"switched_off":[""]}`,
 		"odd name":            `{"version":1,"switched_off":["a\nb"]}`,
 		"list twice":          `{"version":1,"switched_off":[null],"switched_off":[]}`,

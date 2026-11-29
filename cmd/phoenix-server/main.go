@@ -304,7 +304,7 @@ func main() {
 	defer stopGrants()
 	go grantStore.Run(grantCtx, 30*time.Second)
 	go a.RetrySaves(grantCtx, 30*time.Second)
-	logAccessRequests(cfg, a, switches)
+	logAccessRequests(cfg, a, switches, srv.AccessRequestSettings())
 	logNotifyToken(cfg)
 	// Machines that run the local service. Always on: where --init did not make
 	// the file, adding the first machine does.
@@ -924,20 +924,21 @@ func openGrantStore(cfg *config.Config, a *acl.ACL, al *audit.Logger) (*grant.St
 
 // logAccessRequests prints the request-use status and the startup warnings
 // from plan section 6 (unknown approver names; nobody able to approve), plus
-// the notify hook summary.
-func logAccessRequests(cfg *config.Config, a *acl.ACL, switches *settings.Store) {
-	set := cfg.AccessRequestsSettings()
-	if !set.Enabled {
-		log.Printf("  Access requests: disabled (grants file: %s)", set.StorePath)
+// the notify hook summary. eff is what is in force, the Settings page's
+// switches included.
+func logAccessRequests(cfg *config.Config, a *acl.ACL, switches *settings.Store, eff config.AccessRequestsSettings) {
+	if !cfg.AccessRequestsSettings().Enabled {
+		log.Printf("  Access requests: disabled (grants file: %s)", eff.StorePath)
 		return
 	}
 	state := "enabled"
 	if switches.Off(settings.Requests) {
 		state = "off on the Settings page"
 	}
+	set := eff
 	log.Printf("  Access requests: %s (grants file: %s, approvers=%d, sealed=%v)",
 		state, set.StorePath, len(set.Approvers), set.RequireSealed)
-	for _, name := range set.Approvers {
+	for _, name := range cfg.AccessRequestsSettings().Approvers {
 		if _, err := a.GetAgent(name); err != nil {
 			log.Printf("WARNING: access_requests.approvers: %q is not an agent in the ACL", name)
 		}

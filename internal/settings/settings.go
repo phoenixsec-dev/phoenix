@@ -178,6 +178,10 @@ func load(path string) (*state, error) {
 		into  map[Switch]bool
 		on    bool
 	}{{*f.SwitchedOff, none.off, false}, {*f.SwitchedOn, none.on, true}} {
+		// What saveOrUndo writes is sorted and has no repeats.
+		if !slices.IsSorted(list.names) || len(slices.Compact(slices.Clone(list.names))) != len(list.names) {
+			return nil, errors.New("it is damaged")
+		}
 		for _, sw := range list.names {
 			// Also catches null, which decodes to an empty name. A known switch
 			// in the wrong list was not written by Phoenix.
@@ -185,6 +189,11 @@ func load(path string) (*state, error) {
 				return nil, errors.New("it is damaged")
 			}
 			list.into[sw] = true
+		}
+	}
+	for sw := range none.on {
+		if none.off[sw] {
+			return nil, errors.New("it is damaged")
 		}
 	}
 	return none, nil

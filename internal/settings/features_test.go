@@ -87,13 +87,13 @@ func TestConfigLinesDoWhatTheySay(t *testing.T) {
 			before := Features(loadConfig(t, content), noSwitches(t), "config.json")
 			for _, g := range before.Groups {
 				for _, f := range g.Features {
-					if f.From == "" || f.What == "" || (!f.On && f.Why == "" && f.Line == "" && f.Switch == "") {
+					if f.From == "" || f.What == "" || (!f.On && f.Why == "" && f.How == "" && f.Switch == "") {
 						t.Errorf("%s: says too little: %+v", f.Name, f)
 					}
 					if f.Switch != "" && f.Line != "" {
 						t.Errorf("%s: both a switch and a line", f.Name)
 					}
-					if f.Switch == "" && f.Line == "" && f.On && !strings.Contains(f.Why, "No switch: ") && !f.PerBrowser {
+					if f.Switch == "" && f.How == "" && f.On && !strings.Contains(f.Why, "No switch: ") && !f.PerBrowser {
 						t.Errorf("%s: no switch, and no word why", f.Name)
 					}
 					if f.Line == "" {
@@ -106,7 +106,8 @@ func TestConfigLinesDoWhatTheySay(t *testing.T) {
 						continue
 					}
 					cfg := loadConfig(t, strings.Replace(string(edited), "<from phoenix-server --hash-password>", hash, 1))
-					if err := cfg.Validate(); err != nil {
+					// (A fixture whose certificate is made up is not checked: see checkEdits.)
+					if err := cfg.Validate(); err != nil && refused([]byte(content), "config.json") == "" {
 						t.Errorf("%s: after %s %s: %v", f.Name, f.How, f.Line, err)
 					}
 					// A line for the row's own setting turns it the other way.
@@ -125,6 +126,19 @@ func TestConfigLinesDoWhatTheySay(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	// The same in a block spelled otherwise, and for a certificate that doesn't
+	// load: no line, the setting named, never what was typed there.
+	odd := `{"SESSION": {"enabled": false, "roles": {}, "ttl": "fake-typed-value"}, "https_listener": {"enabled": false, "listen": "127.0.0.1:1", "cert": "/nonexistent/c", "key": "/nonexistent/k"}, "store": {"path": "/s", "master_key": "/k"}}`
+	ol := Features(loadConfig(t, odd), noSwitches(t), "")
+	for name, want := range map[string]string{"Agent sessions and roles": "session.ttl", "HTTPS": "https_listener.cert"} {
+		if f := feature(t, ol, name); f.Line != "" || !strings.Contains(f.How, want) {
+			t.Errorf("%s: %q %q", name, f.How, f.Line)
+		}
+	}
+	if b, _ := json.Marshal(ol); strings.Contains(string(b), "fake-typed-value") {
+		t.Error("the list repeats a value typed in the file")
 	}
 
 	// Where something else in the block would stop the server, the row says so
@@ -176,6 +190,18 @@ func TestConfigAllowsPageSwitchesWithin(t *testing.T) {
 	st := noSwitches(t)
 	if f := feature(t, Features(loadConfig(t, `{"access_requests": {"enabled": true}}`), st, ""), "Sealed delivery only"); !f.On || f.Switch != "" {
 		t.Errorf("sealed from the config: %+v", f)
+	}
+	// Approvers can still say no while requests are off, so their switch stays.
+	if f := feature(t, Features(loadConfig(t, `{"access_requests": {"enabled": false, "approvers": ["x"]}}`), st, ""), "Answering from the command line"); f.Switch != CLIApprovers || !f.On {
+		t.Errorf("approvers with requests off: %+v", f)
+	}
+	// With the secrets pages closed, nothing there is shown or changed.
+	st.Set(FindSecrets, false)
+	l := Features(loadConfig(t, all), st, "")
+	for _, name := range []string{"Add and change secrets", "Show and copy secrets"} {
+		if f := feature(t, l, name); f.On || f.Switch == "" {
+			t.Errorf("%s with the pages closed: %+v", name, f)
+		}
 	}
 }
 

@@ -87,23 +87,31 @@
         wire(card);
     }
     // refreshToken gives a card the form token of the login now in use, in case
-    // someone signed in again in another tab, and touches nothing else on it but Always.
+    // someone signed in again in another tab, and its facts (syncFacts), nothing else.
     function refreshToken(card, html) {
         var fresh = toElement(html);
         fresh = fresh && fresh.querySelector('input[name=_csrf]');
         var old = card.querySelector('input[name=_csrf]');
         if (fresh && old) old.value = fresh.value;
-        syncAlways(card, toElement(html));
+        syncFacts(card, toElement(html));
     }
-    // syncAlways follows Always being switched on the Settings page while the
-    // card is open. Ticked boxes and typed notes stay.
-    function syncAlways(card, fresh) {
+    // syncFacts follows the Settings page while the card is open: the Always
+    // button, what an answer hands over, and why a yes would fail. Ticked boxes,
+    // chosen limits and typed notes stay.
+    function syncFacts(card, fresh) {
         if (!fresh || card.dataset.busy || card.classList.contains('rq-done')) return;
         var want = fresh.querySelector('button[value=always]'), have = card.querySelector('button[value=always]');
-        if (!want === !have) return;
-        if (have) have.remove(); else card.querySelector('.rq-buttons').appendChild(want);
+        if (have && !want) have.remove();
+        if (want && !have) card.querySelector('.rq-buttons').appendChild(want);
         var facts = card.querySelector('.rq-facts'), now = fresh.querySelector('.rq-facts');
-        if (facts && now) facts.replaceWith(now);
+        if (facts && now && facts.innerHTML !== now.innerHTML) facts.replaceWith(now);
+        var old = card.querySelectorAll('.rq-problem'), news = fresh.querySelectorAll('.rq-problem');
+        var same = old.length === news.length && Array.prototype.every.call(old, function (p, i) { return p.textContent === news[i].textContent; });
+        if (!same) {
+            var at = card.querySelector('.rq-reason');
+            old.forEach(function (p) { p.remove(); });
+            Array.prototype.slice.call(news).reverse().forEach(function (p) { at.after(p); });
+        }
     }
     function arm(card) {
         var buttons = card.querySelectorAll('button[name=choice]');

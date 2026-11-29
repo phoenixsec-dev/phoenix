@@ -20,8 +20,9 @@ func (s *Server) SetSettings(st *settings.Store, features func() settings.List) 
 }
 
 // NotifySetting alerts the owner about a change on the Settings page and waits
-// until the alert went out or failed (at most the notify timeout). No switch
-// turns these alerts off: whoever turns the others off is reported too.
+// until the alert went out or failed (at most the notify timeout). Whether to
+// send it is the dashboard's call: settings alerts have a switch, but an alert
+// being turned off always gets its last one.
 func (s *Server) NotifySetting(c settings.Change) error {
 	cfg := s.accessSettings()
 	link := ""
