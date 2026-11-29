@@ -1,8 +1,18 @@
 # Phoenix Secrets — Getting Started
 
-First-run guide: install, initialize, start the server, store your first secret.
-Just want it running? [Quickstart](quickstart.md) gets you to a first secret
-in under two minutes, with binaries or Docker.
+**Pick the setup first:**
+
+- **Same machine as your agents** (Linux with systemd): `sudo bash install-server.sh`,
+  the recommended install. Follow [Single machine](single-machine.md), not this page.
+- **A separate machine:** binaries or Docker, as this page and the
+  [Quickstart](quickstart.md) describe.
+
+Why: agents run as your login and can read what it owns. `install-server.sh` runs
+Phoenix under its own login, so its key and secrets are out of their reach.
+
+First-run guide for a separate machine: install, initialize, start the server,
+store your first secret. Just want it running? [Quickstart](quickstart.md) gets
+you to a first secret in under two minutes, with binaries or Docker.
 
 ## Requirements
 

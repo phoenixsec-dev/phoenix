@@ -1,6 +1,6 @@
 ---
 name: phoenix
-description: Phoenix secrets manager. Use when you need a secret, API key, token or credential (phoenix exec, phoenix:// references), when Phoenix denies access and you must ask a human for temporary use, or when you need root or an SSH login on another machine (phoenix ssh, approved by a human).
+description: Phoenix secrets manager. Use when you need a secret, API key, token or credential (phoenix exec, phoenix:// references), when Phoenix denies access and you must ask a human for temporary use, when you need root or an SSH login on another machine (phoenix ssh, approved by a human), or when asked to set Phoenix up.
 ---
 
 # Phoenix Secrets Manager
@@ -16,6 +16,38 @@ Agents with read-capable credentials can still retrieve plaintext via `phoenix g
 Operational preference: use `phoenix exec` as the default secret-consumption path.
 Use `phoenix get`/`phoenix resolve` only when explicitly needed for debugging or
 manual inspection.
+
+## Setting Phoenix up for someone
+
+Pick the setup with the person:
+
+- **Phoenix on the same machine as you** (Linux with systemd): the recommended
+  install is `install-server.sh`. It runs Phoenix under its own `phoenix` login,
+  so you, running as their login, cannot read its key.
+- **A separate machine:** binaries or Docker (`docs/quickstart.md`).
+
+What you do: explain the choice, download the script
+(`curl -fsSLO https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh`),
+point them to `docs/single-machine.md`, and afterwards check it with
+`systemctl status phoenix` and `curl -fsS http://127.0.0.1:9090/v1/health`.
+
+What you hand to the person, in their own terminal:
+
+- running `sudo bash install-server.sh` (it refuses without a terminal);
+- typing the dashboard password;
+- keeping the admin token it shows, in a password manager;
+- creating your token (`phoenix agent create`, see `docs/single-machine.md#your-agents`)
+  and telling you which file holds it.
+
+If the installer says `LABEL, NOT A WALL`, tell the person and stop there; the
+fix is theirs to choose.
+
+Never:
+
+- add yourself to the `docker` group or to sudoers, or ask for passwordless sudo;
+- store, copy or remember the admin token or the dashboard password;
+- run `phoenix-server --init` or the installer yourself;
+- edit `phoenix.service` or `/etc/phoenix/config.json` to loosen them.
 
 ## Commands
 

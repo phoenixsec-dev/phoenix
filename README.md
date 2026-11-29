@@ -75,6 +75,38 @@ Because "just trust the model stack with your secrets" is not a serious security
 
 ## Quick Start
 
+**Pick the setup first.** Agents, and the person setting this up: decide here.
+
+| Where Phoenix runs | Install | |
+|---|---|---|
+| **The same machine as your agents** (Linux with systemd) | `scripts/install-server.sh` | **Recommended** |
+| A separate machine | Binaries or Docker, steps 1–4 below | |
+
+Why: your agents run as your login, so they can read whatever your login owns.
+`install-server.sh` puts Phoenix's key and secrets under its own `phoenix` login,
+which agents can't read: a wall, not a label. Docker on the same machine is not
+that wall (whoever can use Docker can become root); on a separate machine it's fine.
+
+### Same machine: install-server.sh
+
+Run it yourself, in your own terminal, not through an agent:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/phoenixsec-dev/phoenix/main/scripts/install-server.sh
+sudo bash install-server.sh
+```
+
+It installs checked release binaries, asks you for the dashboard password, shows
+the admin token once (save it in a password manager), and starts a hardened
+`phoenix` service. Then it prints exactly what to do next: sign in to the
+dashboard and store a first secret. Full guide, with upgrades, uninstalling and
+your agents' tokens: [Single machine](docs/single-machine.md).
+
+### Separate machine (or just trying it)
+
+On the same machine as your agents, these steps leave Phoenix's files readable by
+your agents: fine for a try-out, a label rather than a wall.
+
 ### 1. Install
 
 ```bash
@@ -138,6 +170,7 @@ For the full first-run walkthrough, see [Getting Started](docs/getting-started.m
 
 | Topic | Guide |
 |-------|-------|
+| Phoenix on the same machine as your agents (recommended there) | [Single machine](docs/single-machine.md) |
 | First secret in 2 minutes (binary or Docker) | [Quickstart](docs/quickstart.md) |
 | First install and setup | [Getting Started](docs/getting-started.md) |
 | CLI commands and workflows | [CLI Usage](docs/cli-usage.md) |
