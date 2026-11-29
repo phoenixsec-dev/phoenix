@@ -210,7 +210,7 @@ func main() {
 		err = cmdAudit(args)
 	case "agent":
 		if len(args) < 1 {
-			fmt.Fprintln(os.Stderr, "usage: phoenix agent <create|set|show|list|delete>")
+			fmt.Fprintln(os.Stderr, "usage: phoenix agent <create|set|show|list|delete|set-token|remove-token|permissions>")
 			os.Exit(1)
 		}
 		switch args[0] {
@@ -228,6 +228,8 @@ func main() {
 			err = cmdAgentSetToken(args[1:])
 		case "remove-token":
 			err = cmdAgentRemoveToken(args[1:])
+		case "permissions":
+			err = cmdAgentPermissions(args[1:])
 		default:
 			fmt.Fprintf(os.Stderr, "unknown agent subcommand: %s\n", args[0])
 			os.Exit(1)
@@ -246,10 +248,16 @@ func main() {
 		err = cmdStatus(args)
 	case "policy":
 		if len(args) < 1 {
-			fmt.Fprintln(os.Stderr, "usage: phoenix policy <show|test>")
+			fmt.Fprintln(os.Stderr, "usage: phoenix policy <rules|set|remove|show|test>")
 			os.Exit(1)
 		}
 		switch args[0] {
+		case "rules":
+			err = cmdPolicyRules(args[1:])
+		case "set":
+			err = cmdPolicySet(args[1:])
+		case "remove":
+			err = cmdPolicyRemove(args[1:])
 		case "show":
 			err = cmdPolicyShow(args[1:])
 		case "test":
@@ -258,6 +266,10 @@ func main() {
 			fmt.Fprintf(os.Stderr, "unknown policy subcommand: %s\n", args[0])
 			os.Exit(1)
 		}
+	case "changes":
+		err = cmdChanges(args)
+	case "reload":
+		err = cmdReload(args)
 	case "rotate-master":
 		err = cmdRotateMaster()
 	case "emergency":
@@ -377,6 +389,9 @@ Usage:
   phoenix agent set-token <name> [--token-stdin]
                                               Give an agent a (new) token; nothing else changes
   phoenix agent remove-token <name>           Take its token away; its access and sockets stay
+  phoenix agent permissions <name> [add|remove|set "<path:actions;...>"] [--reason "why"]
+                                              Show or change an agent's permissions, no token or
+                                              restart needed; at once, or waits for a person
   phoenix machine add <name> [--again]        Add a machine (or give it a new key): prints a one-time code
   phoenix machine confirm <name> <string> [--new-address]
                                               Confirm it by what its own screen shows
@@ -397,7 +412,14 @@ Usage:
                                               redacted; exit code is passed through
   phoenix verify <file> [--dry-run]           Check phoenix:// refs in file are resolvable
   phoenix status                              Show server health, secrets, agents, policy
-  phoenix policy show <path>                  Show attestation requirements for path
+  phoenix policy rules                        The rules for secrets in force on the server
+  phoenix policy set <path> [--source-ip ip,cidr] [--require-sealed] [--allow-unseal]
+  phoenix policy remove <path>                Change a rule live (no restart); at once or waits for a person
+  phoenix changes [-n N]                      Permission and rule changes: waiting and applied
+  phoenix changes status <chr_id>             Has a person answered a change you asked for?
+  phoenix changes undo <chg_id>               Undo one change, if nothing changed the same thing since
+  phoenix reload <acl|policy>                 Load a hand-edited acl.json or policy file without a restart
+  phoenix policy show <path>                  Show attestation requirements for path (local file)
   phoenix policy test -a <agent> -i <ip> [-t time] <p>  Dry-run attestation check
   phoenix rotate-master                       Rotate master encryption key
   phoenix emergency get <path> --data-dir <d> [--confirm]  Break-glass offline secret retrieval
@@ -1229,6 +1251,41 @@ func cmdAudit(args []string) error {
 	return nil
 }
 
+// parseACLSpec reads rules written as "openclaw/*:list,read_value;courier/*:list":
+// rules split by ";", actions within a rule by ",". With pathOnly a rule may be
+// just a path (for removing a whole rule).
+func parseACLSpec(spec string, pathOnly bool) ([]acl.Permission, error) {
+	permissions := []acl.Permission{}
+	for _, rule := range strings.Split(spec, ";") {
+		rule = strings.TrimSpace(rule)
+		if rule == "" {
+			continue // allow trailing semicolons
+		}
+		path, acts, hasActs := strings.Cut(rule, ":")
+		path = strings.TrimSpace(path)
+		if pathOnly && !hasActs && path != "" {
+			permissions = append(permissions, acl.Permission{Path: path})
+			continue
+		}
+		if !hasActs || path == "" || strings.TrimSpace(acts) == "" {
+			return nil, fmt.Errorf("malformed ACL rule %q: expected format path:action[,action]", rule)
+		}
+		var actions []acl.Action
+		for _, a := range strings.Split(acts, ",") {
+			a = strings.TrimSpace(a)
+			if a == "read" {
+				return nil, fmt.Errorf("ACL rule %q: action \"read\" was removed; write list,read_value (or just list)", rule)
+			}
+			if !acl.ValidActions[acl.Action(a)] {
+				return nil, fmt.Errorf("invalid action %q in ACL rule %q (valid: list, read_value, write, delete, admin, ask)", a, rule)
+			}
+			actions = append(actions, acl.Action(a))
+		}
+		permissions = append(permissions, acl.Permission{Path: path, Actions: actions})
+	}
+	return permissions, nil
+}
+
 func cmdAgentCreate(args []string) error {
 	if err := requireAuth(); err != nil {
 		return err
@@ -1287,36 +1344,9 @@ func cmdAgentCreate(args []string) error {
 		return errAgentCreateUsage
 	}
 
-	// Parse ACL string: "openclaw/*:list,read_value;courier/*:list"
-	// Rules separated by ";", actions within a rule separated by ","
-	var permissions []map[string]interface{}
-	if aclStr != "" {
-		for _, rule := range strings.Split(aclStr, ";") {
-			rule = strings.TrimSpace(rule)
-			if rule == "" {
-				continue // allow trailing semicolons
-			}
-			parts := strings.SplitN(rule, ":", 2)
-			if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
-				return fmt.Errorf("malformed ACL rule %q: expected format path:action[,action]", rule)
-			}
-			rawActions := strings.Split(parts[1], ",")
-			actions := make([]string, 0, len(rawActions))
-			for _, a := range rawActions {
-				a = strings.TrimSpace(a)
-				if a == "read" {
-					return fmt.Errorf("ACL rule %q: action \"read\" was removed; write list,read_value (or just list)", rule)
-				}
-				if !acl.ValidActions[acl.Action(a)] {
-					return fmt.Errorf("invalid action %q in ACL rule %q (valid: list, read_value, write, delete, admin)", a, rule)
-				}
-				actions = append(actions, a)
-			}
-			permissions = append(permissions, map[string]interface{}{
-				"path":    strings.TrimSpace(parts[0]),
-				"actions": actions,
-			})
-		}
+	permissions, err := parseACLSpec(aclStr, false)
+	if err != nil {
+		return err
 	}
 
 	// Last, so nobody types a token only to hear that the ACL is wrong.

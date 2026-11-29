@@ -50,8 +50,8 @@ func TestMCPToolsListWithSealKey(t *testing.T) {
 	var result mcpListToolsResult
 	json.Unmarshal(b, &result)
 
-	if len(result.Tools) != 9 {
-		t.Fatalf("expected 9 tools (incl. unseal + session + access), got %d", len(result.Tools))
+	if len(result.Tools) != 13 {
+		t.Fatalf("expected 13 tools (incl. unseal + session + access + changes), got %d", len(result.Tools))
 	}
 
 	names := map[string]bool{}
@@ -74,8 +74,8 @@ func TestMCPToolsListWithoutSealKey(t *testing.T) {
 	var result mcpListToolsResult
 	json.Unmarshal(b, &result)
 
-	if len(result.Tools) != 8 {
-		t.Fatalf("expected 8 tools (no unseal), got %d", len(result.Tools))
+	if len(result.Tools) != 12 {
+		t.Fatalf("expected 12 tools (no unseal), got %d", len(result.Tools))
 	}
 
 	for _, tool := range result.Tools {

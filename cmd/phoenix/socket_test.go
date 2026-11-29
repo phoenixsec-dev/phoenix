@@ -294,6 +294,8 @@ func TestSocketRefusesCommands(t *testing.T) {
 		"machine add": "nas", "machine confirm": "nas e-f", "machine remove": "nas", "machine addresses": "nas any", "machine allow": "nas --socket a --as b", "machine disallow": "nas --socket a",
 		"sessions info": "x", "sessions revoke": "x", "keypair generate": "x", "keypair show": "x", "request": "app/x --reason y", "request status": rq,
 		"approve": rq + " --yes", "deny": rq, "grants revoke": "gnt_" + rq[4:], "ssh": "nas",
+		"agent permissions": "x add app/*:list", "policy set": "app/* --require-sealed", "policy remove": "app/*",
+		"changes status": "chr_x", "changes undo": "chg_x", "reload": "acl",
 	}
 	n := 0
 	for _, name := range append(allCommands, "agent set", "agent show") {
