@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -178,26 +179,33 @@ func TestMissingVolumeIsNotCreated(t *testing.T) {
 }
 
 // A server killed mid-write leaves "<file>.tmp-<n>"; the next start removes it
-// for every data file and the master key, one log line each, and nothing else.
+// for every data file and the store's rotation snapshot, one log line each,
+// and nothing else. Those next to the master key may hold a key: they stay,
+// with a warning.
 func TestStartRemovesLeftoverTemps(t *testing.T) {
 	cfg := lockTestConfig(t.TempDir())
 	cfg.Session.Enabled = true
 	files := []string{cfg.Store.Path, cfg.ACL.Path, cfg.GrantStorePath(), cfg.MachineStorePath(),
-		cfg.SettingsStorePath(), cfg.SessionStorePath(), cfg.Store.MasterKey, cfg.Store.MasterKey + ".prev.new"}
+		cfg.SettingsStorePath(), cfg.SessionStorePath(), cfg.Store.Path + ".pre-rotate"}
 	var leftovers []string
 	for _, f := range files {
 		leftovers = append(leftovers, f+".tmp-123456")
 	}
-	foreign := cfg.Store.Path + ".tmp-notours"
-	for _, f := range append(leftovers, foreign) {
+	kept := []string{cfg.Store.Path + ".tmp-notours", cfg.Store.MasterKey + ".tmp-9",
+		cfg.Store.MasterKey + ".prev.new.tmp-9", cfg.Store.Path + ".emergency-key.tmp-9"}
+	for _, f := range append(append([]string{}, leftovers...), kept...) {
 		if err := os.WriteFile(f, []byte("fake"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var removed []string
+	warned := 0
 	held, err := lockDataFiles(cfg, func(f string, a ...any) {
 		if strings.HasPrefix(f, "removed leftover") {
 			removed = append(removed, a[0].(string))
+		}
+		if strings.Contains(f, "may hold a master key") {
+			warned++
 		}
 	})
 	if err != nil {
@@ -209,16 +217,40 @@ func TestStartRemovesLeftoverTemps(t *testing.T) {
 			t.Errorf("%s still there: %v", f, err)
 		}
 	}
-	if _, err := os.Stat(foreign); err != nil {
-		t.Errorf("foreign file removed: %v", err)
+	for _, f := range kept {
+		if _, err := os.Stat(f); err != nil {
+			t.Errorf("%s removed: %v", f, err)
+		}
 	}
-	if len(removed) != len(leftovers) {
-		t.Errorf("logged %d removals, want %d: %v", len(removed), len(leftovers), removed)
+	slices.Sort(removed)
+	slices.Sort(leftovers)
+	if !slices.Equal(removed, leftovers) {
+		t.Errorf("logged removals %v, want %v", removed, leftovers)
+	}
+	if warned != 3 {
+		t.Errorf("%d warnings about key temp files, want 3", warned)
 	}
 }
 
-// A second server waiting for the first one's lock must not remove the temp
-// file of a write the first one has in flight.
+// A file the config names is never swept, even with a temp file's name.
+func TestStartKeepsConfiguredFileNamedLikeTemp(t *testing.T) {
+	cfg := lockTestConfig(t.TempDir())
+	cfg.ACL.Path = cfg.Store.Path + ".tmp-7"
+	if err := os.WriteFile(cfg.ACL.Path, []byte(`{"agents":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	held, err := lockDataFiles(cfg, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.release()
+	if _, err := os.Stat(cfg.ACL.Path); err != nil {
+		t.Errorf("the ACL was removed: %v", err)
+	}
+}
+
+// A server refused by any lock removes nothing, not even next to files whose
+// lock it got first: the other server may be writing them.
 func TestRefusedServerKeepsTempInFlight(t *testing.T) {
 	first := lockTestConfig(t.TempDir())
 	held, err := lockDataFiles(first, t.Logf)
@@ -226,40 +258,52 @@ func TestRefusedServerKeepsTempInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer held.release()
-	inFlight := first.Store.Path + ".tmp-99"
-	if err := os.WriteFile(inFlight, []byte("fake"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	second := lockTestConfig(t.TempDir())
-	second.Store.Path = first.Store.Path
+	second.Store.Path = first.Store.Path // locked after the ACL
+	temps := []string{first.Store.Path + ".tmp-99", second.ACL.Path + ".tmp-99"}
+	for _, f := range temps {
+		if err := os.WriteFile(f, []byte("fake"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := lockDataFiles(second, t.Logf); err == nil {
 		t.Fatal("second server started on the same store")
 	}
-	if _, err := os.Stat(inFlight); err != nil {
-		t.Errorf("the first server's temp file was removed: %v", err)
+	for _, f := range temps {
+		if _, err := os.Stat(f); err != nil {
+			t.Errorf("%s was removed: %v", f, err)
+		}
 	}
 }
 
-// A server sharing the master key leaves its temp files alone while a
-// rotation (which holds the key's lock) may be writing them.
-func TestSharedKeyTempKeptDuringRotation(t *testing.T) {
-	a, b := lockTestConfig(t.TempDir()), lockTestConfig(t.TempDir())
-	b.Store.MasterKey = a.Store.MasterKey
-	rotation, err := fsutil.Lock(a.Store.MasterKey)
+// --init writes under its own lock, not the data locks: while it runs in a
+// folder, a server starting there leaves that folder's temp files alone.
+func TestSweepWaitsForInit(t *testing.T) {
+	dir := t.TempDir()
+	cfg := lockTestConfig(dir)
+	initLock, err := fsutil.Lock(filepath.Join(dir, "init"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rotation.Release()
-	inFlight := a.Store.MasterKey + ".tmp-5"
+	inFlight := cfg.ACL.Path + ".tmp-3"
 	if err := os.WriteFile(inFlight, []byte("fake"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	held, err := lockDataFiles(b, t.Logf)
+	held, err := lockDataFiles(cfg, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(inFlight); err != nil {
+		t.Errorf("--init's temp file was removed: %v", err)
+	}
+	held.release()
+	initLock.Release()
+	held, err = lockDataFiles(cfg, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer held.release()
-	if _, err := os.Stat(inFlight); err != nil {
-		t.Errorf("the rotation's temp file was removed: %v", err)
+	if _, err := os.Lstat(inFlight); !os.IsNotExist(err) {
+		t.Errorf("leftover still there once --init is done: %v", err)
 	}
 }
