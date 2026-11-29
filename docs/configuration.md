@@ -195,6 +195,14 @@ is the only one that opens its store.
 The lock ends with the process, however it ends; a leftover `.lock` file blocks
 nothing. On a filesystem without locks the server starts and logs a `WARNING`.
 
+**Leftover temp files.** Each file is saved by writing `<file>.tmp-<number>` and
+renaming it into place. A server killed mid-write leaves that temp file behind.
+Once it holds the locks, the server removes those next to each file above and next
+to the master key (the key only when no rotation or `--protect-key` is writing it),
+and logs one line per file. Only names that match exactly go, and only files and
+symlinks (a symlink itself, never what it points to). One that cannot be removed is
+logged and left; the start goes on.
+
 **Upgrading and going back:** only v0.25.0 and newer lock. An older server neither
 makes nor checks a lock, so the two can run on the same files without an error and
 undo each other's writes. The same goes for an older server's `rotate-master` or

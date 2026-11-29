@@ -50,14 +50,19 @@ func lockDataFiles(cfg *config.Config, logf func(string, ...any)) (*dataLocks, e
 	if cfg.Session.Enabled {
 		paths = append(paths, cfg.SessionStorePath())
 	}
+	var sweep []string // files whose lock this server now holds
 	for _, p := range paths {
 		if fsutil.RealPath(p) == p { // behind a link, a missing directory is a missing volume
 			if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 				logf("WARNING: creating %s: %v", filepath.Dir(p), err)
 			}
 		}
-		if _, err := take(p, fsutil.Lock); err != nil {
+		l, err := take(p, fsutil.Lock)
+		if err != nil {
 			return nil, err
+		}
+		if l != nil {
+			sweep = append(sweep, p)
 		}
 	}
 	// Appending to one log together is fine, unless someone rotates it: that
@@ -80,5 +85,27 @@ func lockDataFiles(cfg *config.Config, logf func(string, ...any)) (*dataLocks, e
 		}
 		d.key = l
 	}
+	// Only now, with every lock held: a server refused above removes nothing,
+	// and no write of another server can be in flight on these files.
+	for _, p := range sweep {
+		fsutil.RemoveTemps(p, logf)
+	}
+	if cfg.Backend() == "file" {
+		removeKeyTemps(cfg.Store.MasterKey, logf)
+	}
 	return d, nil
+}
+
+// removeKeyTemps removes the temp files a rotation or --protect-key left next
+// to the master key when killed mid-write. Those hold key material. The key
+// is shared between servers, so this takes the lock a rotation and
+// --protect-key hold while they write, and skips the sweep if it is taken.
+func removeKeyTemps(keyPath string, logf func(string, ...any)) {
+	l, err := fsutil.Lock(keyPath)
+	if err != nil {
+		return // busy now, or no locking here: left for the next start
+	}
+	defer l.Release()
+	fsutil.RemoveTemps(keyPath, logf)
+	fsutil.RemoveTemps(keyPath+".prev.new", logf) // a rotation's staged old key
 }

@@ -1,5 +1,13 @@
 # Release Notes
 
+## Unreleased
+
+- **Leftover temp files are removed at start.** A server killed mid-write left
+  `<file>.tmp-<number>` next to the store, ACL, grants, sessions, machines,
+  settings file or master key, and those ended up in backups. The server now
+  removes them at start, once it holds each file's lock, with one log line per
+  file. See "One server per set of files" in `docs/configuration.md`.
+
 ## v0.26.0 (2026-11-29)
 
 In short: a Settings page that switches each feature within what the config

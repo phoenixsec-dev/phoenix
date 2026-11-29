@@ -10,6 +10,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/crypto"
+	"github.com/phoenixsec/phoenix/internal/fsutil"
 	"github.com/phoenixsec/phoenix/internal/store"
 )
 
@@ -173,5 +174,92 @@ func TestMissingVolumeIsNotCreated(t *testing.T) {
 	}
 	if _, err := os.Stat(volume); !os.IsNotExist(err) {
 		t.Errorf("the volume's directory was created: %v", err)
+	}
+}
+
+// A server killed mid-write leaves "<file>.tmp-<n>"; the next start removes it
+// for every data file and the master key, one log line each, and nothing else.
+func TestStartRemovesLeftoverTemps(t *testing.T) {
+	cfg := lockTestConfig(t.TempDir())
+	cfg.Session.Enabled = true
+	files := []string{cfg.Store.Path, cfg.ACL.Path, cfg.GrantStorePath(), cfg.MachineStorePath(),
+		cfg.SettingsStorePath(), cfg.SessionStorePath(), cfg.Store.MasterKey, cfg.Store.MasterKey + ".prev.new"}
+	var leftovers []string
+	for _, f := range files {
+		leftovers = append(leftovers, f+".tmp-123456")
+	}
+	foreign := cfg.Store.Path + ".tmp-notours"
+	for _, f := range append(leftovers, foreign) {
+		if err := os.WriteFile(f, []byte("fake"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var removed []string
+	held, err := lockDataFiles(cfg, func(f string, a ...any) {
+		if strings.HasPrefix(f, "removed leftover") {
+			removed = append(removed, a[0].(string))
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.release()
+	for _, f := range leftovers {
+		if _, err := os.Lstat(f); !os.IsNotExist(err) {
+			t.Errorf("%s still there: %v", f, err)
+		}
+	}
+	if _, err := os.Stat(foreign); err != nil {
+		t.Errorf("foreign file removed: %v", err)
+	}
+	if len(removed) != len(leftovers) {
+		t.Errorf("logged %d removals, want %d: %v", len(removed), len(leftovers), removed)
+	}
+}
+
+// A second server waiting for the first one's lock must not remove the temp
+// file of a write the first one has in flight.
+func TestRefusedServerKeepsTempInFlight(t *testing.T) {
+	first := lockTestConfig(t.TempDir())
+	held, err := lockDataFiles(first, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.release()
+	inFlight := first.Store.Path + ".tmp-99"
+	if err := os.WriteFile(inFlight, []byte("fake"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	second := lockTestConfig(t.TempDir())
+	second.Store.Path = first.Store.Path
+	if _, err := lockDataFiles(second, t.Logf); err == nil {
+		t.Fatal("second server started on the same store")
+	}
+	if _, err := os.Stat(inFlight); err != nil {
+		t.Errorf("the first server's temp file was removed: %v", err)
+	}
+}
+
+// A server sharing the master key leaves its temp files alone while a
+// rotation (which holds the key's lock) may be writing them.
+func TestSharedKeyTempKeptDuringRotation(t *testing.T) {
+	a, b := lockTestConfig(t.TempDir()), lockTestConfig(t.TempDir())
+	b.Store.MasterKey = a.Store.MasterKey
+	rotation, err := fsutil.Lock(a.Store.MasterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rotation.Release()
+	inFlight := a.Store.MasterKey + ".tmp-5"
+	if err := os.WriteFile(inFlight, []byte("fake"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	held, err := lockDataFiles(b, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.release()
+	if _, err := os.Stat(inFlight); err != nil {
+		t.Errorf("the rotation's temp file was removed: %v", err)
 	}
 }
