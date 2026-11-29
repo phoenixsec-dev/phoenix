@@ -1,0 +1,92 @@
+package change
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func proposal(target string) Proposal {
+	return Proposal{Kind: Permissions, Target: target, Before: json.RawMessage(`[]`), After: json.RawMessage(`[{"path":"a","actions":["list"]}]`), Summary: target + ": added list on a"}
+}
+
+// Requests and changes survive a restart; answers close a request once.
+func TestStoreKeepsRequestsAndChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "changes.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rq, err := s.Ask(proposal("courier"), "vector", "192.0.2.1", "why", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.Record(Change{Proposal: proposal("courier"), By: "vector", How: HowApproved, RequestID: rq.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(rq.ID, Decision{Status: Approved, By: "dashboard@x", ChangeID: c.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(rq.ID, Decision{Status: Denied}); !errors.Is(err, ErrNotPending) {
+		t.Errorf("answered twice: %v", err)
+	}
+	later, _ := s.Record(Change{Proposal: proposal("courier"), By: "ops", How: HowLive})
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := s2.Get(rq.ID); !ok || got.Status != Approved || got.ChangeID != c.ID {
+		t.Errorf("request after restart: %+v", got)
+	}
+	if a := s2.After(c.ID); len(a) != 1 || a[0].ID != later.ID {
+		t.Errorf("after: %+v", a)
+	}
+}
+
+// Limits on waiting requests, expiry, and a damaged file refusing to open.
+func TestStoreLimitsAndExpiry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "changes.json")
+	s, _ := Open(path)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	for i := 0; i < MaxPendingPerAgent; i++ {
+		if _, err := s.Ask(proposal("x"), "vector", "", "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Ask(proposal("x"), "vector", "", "", ""); !errors.Is(err, ErrTooMany) {
+		t.Errorf("over the limit: %v", err)
+	}
+	now = now.Add(RequestTTL)
+	if len(s.Requests("", true)) != 0 {
+		t.Error("requests did not expire")
+	}
+	if err := os.WriteFile(path, []byte(`{"version": 1, "requests": [], "changes": [], "extra": 1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(path); err == nil {
+		t.Error("a damaged file opened")
+	}
+}
+
+// A failed save leaves the old file as it was, and nothing is asked.
+func TestStoreFailedSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "changes.json")
+	s, _ := Open(path)
+	if _, err := s.Ask(proposal("x"), "vector", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+	s.writeFile = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
+	if _, err := s.Ask(proposal("y"), "vector", "", "", ""); err == nil {
+		t.Error("ask without a save")
+	}
+	after, _ := os.ReadFile(path)
+	if string(before) != string(after) || len(s.Requests("", true)) != 1 {
+		t.Error("a failed ask changed something")
+	}
+}

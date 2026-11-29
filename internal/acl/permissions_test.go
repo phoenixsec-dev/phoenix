@@ -1,0 +1,169 @@
+package acl
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// newFileACL makes an ACL file with an admin and a worker, and opens it.
+func newFileACL(t *testing.T) (*ACL, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "acl.json")
+	a, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AddAgent("admin", "admin-token", []Permission{{Path: "*", Actions: []Action{ActionAdmin}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AddAgent("worker", "worker-token", []Permission{{Path: "app/*", Actions: []Action{ActionList}}}); err != nil {
+		t.Fatal(err)
+	}
+	return a, path
+}
+
+func perms(path string, acts ...Action) []Permission {
+	return []Permission{{Path: path, Actions: acts}}
+}
+
+// A change keeps the token, is in force at once, and is what a restart loads.
+func TestSetPermissionsKeepsTokenAndSurvivesRestart(t *testing.T) {
+	a, path := newFileACL(t)
+	before, _ := a.GetAgent("worker")
+	after := perms("app/*", ActionList, ActionReadValue)
+	if err := a.SetPermissions("worker", perms("app/*", ActionList), after); err != nil {
+		t.Fatal(err)
+	}
+	if a.Authorize("worker", "app/db", ActionReadValue) != nil {
+		t.Error("not in force")
+	}
+	got, _ := a.GetAgent("worker")
+	if got.TokenHash != before.TokenHash || got.CredentialID != before.CredentialID || got.Serial != before.Serial {
+		t.Error("token, credential or serial changed")
+	}
+	again, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Authorize("worker", "app/db", ActionReadValue) != nil {
+		t.Error("not saved")
+	}
+}
+
+// The guardrails: stale before, a hand edit, the last manager, rules "always" owns.
+func TestSetPermissionsRefuses(t *testing.T) {
+	a, path := newFileACL(t)
+	if err := a.SetPermissions("worker", perms("other/*", ActionList), nil); !errors.Is(err, ErrChangedSince) {
+		t.Errorf("stale before: %v", err)
+	}
+	if err := a.SetPermissions("admin", perms("*", ActionAdmin), perms("app/*", ActionList)); !errors.Is(err, ErrLastManager) {
+		t.Errorf("last manager: %v", err)
+	}
+	if err := a.SetPermissions("worker", nil, []Permission{{Path: "x", Actions: []Action{ActionList}, Always: &AlwaysOrigin{RequestID: "r"}}}); err == nil {
+		t.Error("an always rule was set by hand")
+	}
+	data, _ := os.ReadFile(path)
+	if err := os.WriteFile(path, append(data, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetPermissions("worker", perms("app/*", ActionList), nil); !errors.Is(err, ErrEditedOnDisk) {
+		t.Errorf("hand edit: %v", err)
+	}
+	if a.Authorize("worker", "app/x", ActionList) != nil {
+		t.Error("a refused change took effect")
+	}
+}
+
+// A failed save never gives access: a widening is taken back, a narrowing stays.
+func TestSetPermissionsFailedSave(t *testing.T) {
+	a, _ := newFileACL(t)
+	a.writeFile = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
+	var ns *ErrNotSaved
+	err := a.SetPermissions("worker", perms("app/*", ActionList), perms("app/*", ActionList, ActionReadValue))
+	if !errors.As(err, &ns) || ns.InForce || a.Authorize("worker", "app/x", ActionReadValue) == nil {
+		t.Errorf("widening: %v", err)
+	}
+	err = a.SetPermissions("worker", perms("app/*", ActionList), nil)
+	if !errors.As(err, &ns) || !ns.InForce || a.Authorize("worker", "app/x", ActionList) == nil {
+		t.Errorf("narrowing: %v", err)
+	}
+}
+
+// Reload loads a checked hand edit, refuses one a start would refuse, and one
+// that leaves nobody to change permissions.
+func TestReload(t *testing.T) {
+	a, path := newFileACL(t)
+	if _, _, err := a.ReadFileForReload(); !errors.Is(err, ErrNothingToLoad) {
+		t.Errorf("unchanged file: %v", err)
+	}
+	write := func(edit func(*ACLConfig)) {
+		cfg := a.Snapshot()
+		edit(cfg)
+		b := mustMarshal(t, cfg)
+		if err := os.WriteFile(path, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(func(c *ACLConfig) {
+		w := c.Agents["worker"]
+		w.Permissions = append(w.Permissions, Permission{Path: "logs/**", Actions: []Action{ActionList}})
+		c.Agents["worker"] = w
+	})
+	_, sum, err := a.ReadFileForReload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, loaded, err := a.Reload(sum)
+	if err != nil || a.Authorize("worker", "logs/a", ActionList) != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if d := DescribeReload(old, loaded); d != "worker: added list on logs/**" {
+		t.Errorf("described as %q", d)
+	}
+	// A change after a reload is not refused as a hand edit.
+	cur, _, _ := a.Permissions("worker")
+	if err := a.SetPermissions("worker", cur, perms("app/*", ActionList)); err != nil {
+		t.Errorf("change after a reload: %v", err)
+	}
+	write(func(c *ACLConfig) { delete(c.Agents, "admin") })
+	if _, _, err := a.ReadFileForReload(); !errors.Is(err, ErrLastManager) {
+		t.Errorf("no manager left: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(`{"agents": {"x": {"permissions": [{"path": "a", "actions": ["read"]}]}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.ReadFileForReload(); err == nil {
+		t.Error("a file the start refuses was accepted")
+	}
+}
+
+// Widens errs towards yes; only literal or broader-by-name rules cover.
+func TestWidens(t *testing.T) {
+	for _, c := range []struct {
+		before, after []Permission
+		want          bool
+	}{
+		{perms("app/*", ActionList), perms("app/*", ActionList), false},
+		{perms("app/*", ActionList, ActionReadValue), perms("app/*", ActionList), false},
+		{perms("app/*", ActionList), perms("app/*", ActionReadValue), true},
+		{perms("app/**", ActionReadValue), perms("app/x", ActionReadValue), true}, // errs to yes
+		{perms("*", ActionAdmin), perms("anything", ActionWrite), false},
+		{nil, perms("agents", ActionAsk), true},
+	} {
+		if got := Widens(c.before, c.after); got != c.want {
+			t.Errorf("Widens(%v, %v) = %v", c.before, c.after, got)
+		}
+	}
+}
+
+func mustMarshal(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
