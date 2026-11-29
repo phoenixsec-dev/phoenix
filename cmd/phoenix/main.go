@@ -2335,6 +2335,17 @@ func cacheSessionToken(role, tok string, expiresAt time.Time) {
 	}
 }
 
+// loadRoleKey reads a per-role key file. Only the format keypair generate
+// writes: one the CLI kept for an agent may sit at the same path when
+// PHOENIX_KEY_DIR points here, and is that agent's, not the role's.
+func loadRoleKey(path string) (*[32]byte, error) {
+	data, err := crypto.ReadSealKeyFile(path, nil)
+	if err != nil {
+		return nil, err
+	}
+	return crypto.DecodeSealKey(string(data))
+}
+
 // ensureSealKey resolves the seal key for session binding.
 // Priority: PHOENIX_SEAL_KEY env > ~/.phoenix/session-seal-<role>.key > none.
 func ensureSealKey(role string) (*[32]byte, string, error) {
@@ -2359,7 +2370,7 @@ func ensureSealKey(role string) (*[32]byte, string, error) {
 	keyPath := filepath.Join(keyDir, "session-seal-"+role+".key")
 
 	if _, statErr := os.Stat(keyPath); statErr == nil {
-		priv, loadErr := crypto.LoadSealPrivateKey(keyPath)
+		priv, loadErr := loadRoleKey(keyPath)
 		if loadErr != nil {
 			return nil, "", fmt.Errorf("loading seal key %s: %w", keyPath, loadErr)
 		}

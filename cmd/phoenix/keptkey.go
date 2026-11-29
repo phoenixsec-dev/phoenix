@@ -90,7 +90,7 @@ func loadKeptKey(path, agent string) (*[32]byte, error) {
 		err = fmt.Errorf("it is the key of %q", owner)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s is not this agent's kept key (%v); move it away, or point PHOENIX_SEAL_KEY at it", path, err)
+		return nil, fmt.Errorf("%s is not this agent's kept key (%v); move it away, and the next request makes one", path, err)
 	}
 	return key, nil
 }
@@ -116,6 +116,10 @@ func checkKeyDir(dir string) error {
 // public half is sent next.
 func ensureKeptKey(path, agent string) (*[32]byte, error) {
 	dir := filepath.Dir(path)
+	// First, so a folder a run left shut is finished before anything in it is read.
+	if err := makeKeyDir(dir); err != nil {
+		return nil, err
+	}
 	priv, err := loadKeptKey(path, agent)
 	if errors.Is(err, crypto.ErrSealKeyFileNotFound) {
 		priv, err = makeKeptKey(path, agent)
@@ -158,46 +162,63 @@ var (
 	trustedOwner = fsutil.TrustedOwner
 )
 
-// makeKeyDir makes dir and what is missing above it. The folder it makes the
-// first new one in must open, and it is synced through that same handle, so the
-// new folder survives a power cut whatever happens to that folder's permissions
-// later. Nothing is made where that cannot be done.
+// makeKeyDir makes dir and what is missing above it, so that a key put in it
+// survives a power cut. The first new folder is made shut (mode 0), its parent is
+// synced through a handle opened before anything was made, and only then is it
+// opened up: until that sync is done no run, this or another, can put a key in
+// it. A shut folder of ours that is already there is a run that stopped half way
+// and is finished the same way. Nothing is made in a folder that cannot be
+// opened.
 func makeKeyDir(dir string) error {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return err
 	}
-	var made []string // deepest first
-	up := dir
-	for {
-		_, err := os.Stat(up)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, os.ErrNotExist) || up == filepath.Dir(up) {
-			return err
-		}
-		made = append(made, up)
-		up = filepath.Dir(up)
+	// The topmost folder that is missing, or ours and shut. From the top down, so
+	// a shut folder is found before anything inside it is looked at.
+	top := ""
+	var parts []string
+	for d := dir; d != filepath.Dir(d); d = filepath.Dir(d) {
+		parts = append(parts, d)
 	}
-	if len(made) == 0 {
+	for i := len(parts) - 1; i >= 0 && top == ""; i-- {
+		fi, err := os.Stat(parts[i])
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			top = parts[i]
+		case err != nil:
+			return err
+		case fi.IsDir() && fsutil.Owned(fi) && fi.Mode().Perm() == 0:
+			top = parts[i]
+		}
+	}
+	if top == "" {
 		return nil
 	}
-	parent, err := os.Open(up)
+	parent, err := os.Open(filepath.Dir(top))
 	if err != nil {
 		return fmt.Errorf("make the folder %s yourself: %w", dir, err)
 	}
 	defer parent.Close()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	made := false
+	if err := os.Mkdir(top, 0); err == nil {
+		made = true
+	} else if !errors.Is(err, os.ErrExist) {
 		return err
 	}
+	if fi, err := os.Lstat(top); err != nil || !fi.IsDir() || !fsutil.Owned(fi) {
+		return fmt.Errorf("%s was changed while it was made", top)
+	}
 	if err := syncFile(parent); err != nil {
-		for _, d := range made {
-			os.Remove(d) // only if empty, so the next try makes and syncs it again
+		if made {
+			fsutil.RemoveEmptyDir(top) // shut and empty, so the next try starts over
 		}
 		return fmt.Errorf("making sure %s is saved: %w", dir, err)
 	}
-	return nil
+	if err := os.Chmod(top, 0o700); err != nil {
+		return err
+	}
+	return os.MkdirAll(dir, 0o700)
 }
 
 // syncOwnDirs syncs dir and the folders above it up to the first that is not
@@ -395,6 +416,9 @@ func missingKeyHint(ctx context.Context) string {
 	if os.Getenv("PHOENIX_SEAL_KEY") != "" {
 		return ""
 	}
+	if usesSocket() {
+		return "through the local Phoenix service, values are sealed to the key an admin registered for this identity: set PHOENIX_SEAL_KEY to it"
+	}
 	if role := os.Getenv("PHOENIX_ROLE"); role != "" {
 		return "the session of role " + role + " has no seal key. Run this without PHOENIX_ROLE, or set PHOENIX_SEAL_KEY"
 	}
@@ -409,6 +433,6 @@ func missingKeyHint(ctx context.Context) string {
 	if err != nil {
 		path = "this machine"
 	}
-	return "this agent's registered seal key is not at " + path + ": set PHOENIX_SEAL_KEY to it, or copy it there. " +
-		"If it is lost, an admin replaces it with phoenix keypair generate <agent> --force"
+	return "this agent's registered seal key is not at " + path + ": set PHOENIX_SEAL_KEY to the file that has it. " +
+		"If it is lost, an admin replaces it with phoenix keypair generate <agent> --force, and PHOENIX_SEAL_KEY points at the file that writes"
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -455,6 +456,104 @@ func TestNewFolderIsSyncedWhereItWasMade(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "a")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("left a folder that may not survive")
+	}
+}
+
+// Until its parent is synced the new folder is shut: another run that cannot
+// sync that parent itself cannot put a key in it. A shut folder of ours left by a
+// run that stopped is finished by the next. What is put in place of the new
+// folder is never deleted.
+func TestNewFolderIsShutUntilSaved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can enter a shut folder")
+	}
+	defer func() { syncFile = (*os.File).Sync }()
+	root := t.TempDir()
+	dir := filepath.Join(root, "a", "b")
+	path := filepath.Join(dir, "agent"+keptKeyEnd)
+	// A second run comes in during the first one's sync, when the parent can no
+	// longer be opened. It must not use the folder; once the first is done, it can.
+	var during error
+	syncFile = func(f *os.File) error {
+		if f.Name() == root && during == nil {
+			during = errors.New("the second run sent a key")
+			os.Chmod(root, 0o300)
+			if _, err := ensureKeptKey(path, "test"); err != nil {
+				during = err
+			}
+			os.Chmod(root, 0o700)
+		}
+		return nil
+	}
+	if _, err := ensureKeptKey(path, "test"); err != nil {
+		t.Fatal(err)
+	}
+	// Refused because the folder is shut and its parent cannot be synced, not by
+	// some later step.
+	if during == nil || !strings.Contains(during.Error(), "yourself") {
+		t.Fatalf("second run: %v", during)
+	}
+	// Stopped half way: the folder is there and shut.
+	syncFile = (*os.File).Sync
+	os.RemoveAll(filepath.Join(root, "a"))
+	if err := os.Mkdir(filepath.Join(root, "a"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureKeptKey(path, "test"); err != nil {
+		t.Fatalf("not finished: %v", err)
+	}
+	// A failed sync removes the shut folder it made, but not a file put there.
+	os.Chmod(filepath.Join(root, "a"), 0o700)
+	os.RemoveAll(filepath.Join(root, "a"))
+	syncFile = func(f *os.File) error {
+		os.Remove(filepath.Join(root, "a"))
+		os.WriteFile(filepath.Join(root, "a"), []byte("somebody's"), 0o600)
+		return os.ErrInvalid
+	}
+	if err := makeKeyDir(dir); err == nil {
+		t.Fatal("passed")
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "a")); err != nil || string(b) != "somebody's" {
+		t.Fatal("deleted what was put in place of the folder")
+	}
+}
+
+// The per-role key file is the role's, in the format keypair generate writes.
+// A kept agent key at that path, which PHOENIX_KEY_DIR can make happen, is not.
+func TestRoleKeyIsNeverAKeptKey(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PHOENIX_SEAL_KEY", "")
+	t.Setenv("PHOENIX_KEY_DIR", filepath.Join(home, ".phoenix"))
+	kept, err := keptKeyPath("session-seal-worker")
+	if err != nil || kept != filepath.Join(home, ".phoenix", "session-seal-worker-seal.key") {
+		t.Fatalf("%s %v", kept, err)
+	}
+	if _, err := makeKeptKey(kept, "session-seal-worker"); err != nil {
+		t.Fatal(err)
+	}
+	if priv, pub, err := ensureSealKey("worker-seal"); err == nil && (priv != nil || pub != "") {
+		t.Fatal("the role took an agent's kept key")
+	}
+	t.Setenv("PHOENIX_SEAL_KEY", kept) // chosen on purpose: fine
+	if priv, _, err := ensureSealKey("worker-seal"); err != nil || priv == nil {
+		t.Fatalf("PHOENIX_SEAL_KEY: %v", err)
+	}
+}
+
+// Through the local service the advice is about the identity's key, and asks
+// nothing of the server.
+func TestMissingKeyHintInSocketMode(t *testing.T) {
+	t.Setenv("PHOENIX_SEAL_KEY", "")
+	t.Setenv("PHOENIX_ROLE", "worker")
+	asked := false
+	useMockServer(t, func(w http.ResponseWriter, r *http.Request) { asked = true })
+	socketChoice.Lock()
+	socketChoice.path = "/run/phoenix/test.sock"
+	socketChoice.Unlock()
+	defer func() { socketChoice.Lock(); socketChoice.path = ""; socketChoice.Unlock() }()
+	if hint := missingKeyHint(context.Background()); !strings.Contains(hint, "local Phoenix service") || asked {
+		t.Fatalf("hint %q, asked the server: %v", hint, asked)
 	}
 }
 
