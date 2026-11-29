@@ -1032,6 +1032,7 @@ func openGrantStore(cfg *config.Config, a *acl.ACL, al *audit.Logger) (*grant.St
 			_, err := a.GetAgent(name)
 			return err == nil
 		},
+		TokenCurrent:    api.NewTokenCheck(a),
 		RequestTTL:      set.RequestTTL,
 		DefaultGrantTTL: set.DefaultGrantTTL,
 		MaxGrantTTL:     set.MaxGrantTTL,

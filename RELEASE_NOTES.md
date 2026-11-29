@@ -18,6 +18,15 @@ identity with no rules and answered as if it worked. It is now refused with
 400, naming the field, as the newer routes already do. The `phoenix` CLI sends
 only known fields, so it is not affected.
 
+### Fixed: an approval could land just after the token that asked was replaced
+
+Approving an access request checks that the agent still has the token that
+asked. If `agent set-token` or `agent create --force` replaced that token in
+the moment between that check and the approval being saved, the approval still
+went in. The grant matched no token, so nobody could use it, but it should not
+exist: the check is now made again as the approval is saved, and such an
+approval answers that the agent has to ask again.
+
 ### New: the recommended install on the same machine as your agents
 
 Agents run as your login, so whatever your login owns, they can read. On the
