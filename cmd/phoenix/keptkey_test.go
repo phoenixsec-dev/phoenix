@@ -3,14 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 
 	"github.com/phoenixsec/phoenix/internal/crypto"
@@ -329,36 +327,50 @@ func TestKeptKeyMustBeOurs(t *testing.T) {
 	}
 }
 
-// The key's folder and every one above it that may be new are synced before the
-// public half is sent: by the run that made them, by one that came second and by
-// a retry after a failed sync.
+// Before a new key goes out, its folder and every folder above it up to / are
+// synced: by the run that made them, by one that came second while the first
+// was still busy, and by a retry after a failed sync. A failure anywhere keeps
+// the key back and says what to do.
 func TestKeyIsDurableBeforeItIsSent(t *testing.T) {
 	s := useKeyServer(t)
 	root := t.TempDir()
 	dir := filepath.Join(root, "a", "b")
 	t.Setenv("PHOENIX_KEY_DIR", dir)
-	defer func() { syncFile = (*os.File).Sync }()
+	defer func() { syncDir = fsutil.SyncDir }()
 	var mu sync.Mutex
 	var synced []string
-	var fail bool
-	syncFile = func(f *os.File) error {
-		d := f.Name()
+	failAt := ""
+	syncDir = func(d string) error {
 		mu.Lock()
 		defer mu.Unlock()
-		if fail && d == root {
-			return os.ErrInvalid
+		if d == failAt {
+			return os.ErrPermission
 		}
 		synced = append(synced, d)
 		return nil
 	}
 	all := func() bool {
-		return slices.Contains(synced, dir) && slices.Contains(synced, filepath.Join(root, "a")) && slices.Contains(synced, root)
+		for d := dir; ; d = filepath.Dir(d) {
+			if !slices.Contains(synced, d) {
+				return false
+			}
+			if d == "/" {
+				return true
+			}
+		}
 	}
-	fail = true
-	if s.ask(t) != "" {
-		t.Fatal("sent a key that may be lost")
+	for d := dir; ; d = filepath.Dir(d) {
+		failAt, synced = d, nil
+		os.RemoveAll(filepath.Join(root, "a"))
+		out, _ := mcpDispatchTool("phoenix_request_use", json.RawMessage(`{"paths":["infra/a"],"reason":"x"}`), nil)
+		if key, _ := s.sent[len(s.sent)-1]["seal_public_key"].(string); key != "" || !strings.Contains(out, "PHOENIX_KEY_DIR") {
+			t.Fatalf("%s could not be synced, and the key went out anyway", d)
+		}
+		if d == "/" {
+			break
+		}
 	}
-	fail, synced = false, nil
+	failAt, synced = "", nil
 	if pub := s.ask(t); pub == "" || !all() { // the file is there already
 		t.Fatalf("retry: synced %v", synced)
 	}
@@ -367,8 +379,7 @@ func TestKeyIsDurableBeforeItIsSent(t *testing.T) {
 	path := filepath.Join(dir, "other"+keptKeyEnd)
 	entered, release := make(chan bool), make(chan bool)
 	var once sync.Once
-	syncFile = func(f *os.File) error {
-		d := f.Name()
+	syncDir = func(d string) error {
 		err := error(nil)
 		first := false
 		once.Do(func() { first = true })
@@ -388,133 +399,15 @@ func TestKeyIsDurableBeforeItIsSent(t *testing.T) {
 		done <- err
 	}()
 	<-entered
+	mu.Lock()
 	synced = nil
+	mu.Unlock()
 	if _, err := ensureKeptKey(path, "test"); err != nil || !all() {
 		t.Errorf("second run: %v, synced %v", err, synced)
 	}
 	close(release)
 	if <-done == nil {
 		t.Error("first run hid its failed sync")
-	}
-}
-
-// A folder that cannot be synced keeps the key back, whoever owns it. Only the
-// first that is not ours may be passed over, and only when it cannot be opened.
-func TestFailedFolderSyncKeepsTheKeyBack(t *testing.T) {
-	defer func() { syncFile = (*os.File).Sync }()
-	root := t.TempDir()
-	path := filepath.Join(root, "a", "agent"+keptKeyEnd)
-	last := ""
-	syncFile = func(f *os.File) error {
-		last = f.Name()
-		return nil
-	}
-	if _, err := ensureKeptKey(path, "test"); err != nil {
-		t.Fatal(err)
-	}
-	if fi, err := os.Stat(last); err != nil || (fsutil.Owned(fi) && last != "/") {
-		t.Fatalf("stopped at %s", last)
-	}
-	for _, at := range []string{filepath.Dir(path), root, last} {
-		for _, fail := range []error{os.ErrPermission, syscall.EINVAL, errors.ErrUnsupported} {
-			syncFile = func(f *os.File) error {
-				if f.Name() == at {
-					return fail
-				}
-				return nil
-			}
-			if _, err := ensureKeptKey(path, "test"); err == nil {
-				t.Errorf("%v syncing %s: the key went out", fail, at)
-			}
-		}
-	}
-}
-
-// The folder a new one is made in is synced through the handle opened before,
-// so taking its permissions away meanwhile changes nothing; and a failure there
-// leaves nothing behind.
-func TestNewFolderIsSyncedWhereItWasMade(t *testing.T) {
-	defer func() { syncFile = (*os.File).Sync }()
-	root := t.TempDir()
-	dir := filepath.Join(root, "a", "b")
-	var synced []string
-	syncFile = func(f *os.File) error {
-		if f.Name() == root {
-			os.Chmod(root, 0o300) // too late to matter: it is open
-			defer os.Chmod(root, 0o700)
-		}
-		synced = append(synced, f.Name())
-		return nil
-	}
-	if err := makeKeyDir(dir); err != nil || !slices.Contains(synced, root) {
-		t.Fatalf("%v, synced %v", err, synced)
-	}
-	os.RemoveAll(filepath.Join(root, "a"))
-	syncFile = func(f *os.File) error { return os.ErrPermission }
-	if err := makeKeyDir(dir); err == nil {
-		t.Fatal("a failed sync of the new folder's parent passed")
-	}
-	if _, err := os.Stat(filepath.Join(root, "a")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("left a folder that may not survive")
-	}
-}
-
-// Until its parent is synced the new folder is shut: another run that cannot
-// sync that parent itself cannot put a key in it. A shut folder of ours left by a
-// run that stopped is finished by the next. What is put in place of the new
-// folder is never deleted.
-func TestNewFolderIsShutUntilSaved(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can enter a shut folder")
-	}
-	defer func() { syncFile = (*os.File).Sync }()
-	root := t.TempDir()
-	dir := filepath.Join(root, "a", "b")
-	path := filepath.Join(dir, "agent"+keptKeyEnd)
-	// A second run comes in during the first one's sync, when the parent can no
-	// longer be opened. It must not use the folder; once the first is done, it can.
-	var during error
-	syncFile = func(f *os.File) error {
-		if f.Name() == root && during == nil {
-			during = errors.New("the second run sent a key")
-			os.Chmod(root, 0o300)
-			if _, err := ensureKeptKey(path, "test"); err != nil {
-				during = err
-			}
-			os.Chmod(root, 0o700)
-		}
-		return nil
-	}
-	if _, err := ensureKeptKey(path, "test"); err != nil {
-		t.Fatal(err)
-	}
-	// Refused because the folder is shut and its parent cannot be synced, not by
-	// some later step.
-	if during == nil || !strings.Contains(during.Error(), "yourself") {
-		t.Fatalf("second run: %v", during)
-	}
-	// Stopped half way: the folder is there and shut.
-	syncFile = (*os.File).Sync
-	os.RemoveAll(filepath.Join(root, "a"))
-	if err := os.Mkdir(filepath.Join(root, "a"), 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ensureKeptKey(path, "test"); err != nil {
-		t.Fatalf("not finished: %v", err)
-	}
-	// A failed sync removes the shut folder it made, but not a file put there.
-	os.Chmod(filepath.Join(root, "a"), 0o700)
-	os.RemoveAll(filepath.Join(root, "a"))
-	syncFile = func(f *os.File) error {
-		os.Remove(filepath.Join(root, "a"))
-		os.WriteFile(filepath.Join(root, "a"), []byte("somebody's"), 0o600)
-		return os.ErrInvalid
-	}
-	if err := makeKeyDir(dir); err == nil {
-		t.Fatal("passed")
-	}
-	if b, err := os.ReadFile(filepath.Join(root, "a")); err != nil || string(b) != "somebody's" {
-		t.Fatal("deleted what was put in place of the folder")
 	}
 }
 
@@ -582,6 +475,19 @@ func TestKeptKeyNamesItsAgent(t *testing.T) {
 			t.Fatal("loaded it")
 		}
 	}
+	// Registered already: the advice is about this agent's own file, not a new folder.
+	registered := publicOf(&[32]byte{9})
+	s.registered = &registered
+	out, _ := mcpDispatchTool("phoenix_request_use", json.RawMessage(`{"paths":["infra/a"],"reason":"x"}`), nil)
+	if !strings.Contains(out, "PHOENIX_SEAL_KEY") || strings.Contains(out, "PHOENIX_KEY_DIR") {
+		t.Fatal("wrong advice for a registered agent")
+	}
+	none := ""
+	s.registered = &none
+	out, _ = mcpDispatchTool("phoenix_request_use", json.RawMessage(`{"paths":["infra/a"],"reason":"x"}`), nil)
+	if !strings.Contains(out, "PHOENIX_KEY_DIR") {
+		t.Fatal("wrong advice for a first key")
+	}
 	os.Remove(path)
 	pub := s.ask(t)
 	if pub == "" {
@@ -590,32 +496,6 @@ func TestKeptKeyNamesItsAgent(t *testing.T) {
 	t.Setenv("PHOENIX_SEAL_KEY", path)
 	if k, err := loadSealKey(); err != nil || publicOf(k) != pub {
 		t.Fatalf("PHOENIX_SEAL_KEY on a kept file: %v", err)
-	}
-}
-
-// Nothing is made where it could not be synced: a folder that cannot be opened.
-// One that somebody made there is fine.
-func TestNoKeyFolderInAFolderThatCannotBeOpened(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can open anything")
-	}
-	closed := filepath.Join(t.TempDir(), "closed")
-	if err := os.Mkdir(closed, 0o300); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chmod(closed, 0o700)
-	path := filepath.Join(closed, "a", "b", "agent"+keptKeyEnd)
-	if _, err := ensureKeptKey(path, "test"); err == nil || !strings.Contains(err.Error(), "yourself") {
-		t.Fatalf("got %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(closed, "a")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("made a folder that cannot be synced")
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := makeKeptKey(path, "test"); err != nil {
-		t.Fatal(err)
 	}
 }
 

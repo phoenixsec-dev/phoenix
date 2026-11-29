@@ -177,9 +177,11 @@ also where file names ignore case. Go by the path that `phoenix request` prints.
 It is never a file `phoenix keypair generate` wrote (`<name>.seal.key`): point
 `PHOENIX_SEAL_KEY` at that one. Two machines that share one token must use the same
 file: copy it, or give each its own identity. The file and folder must belong to
-the account (or root). A folder for it is only made inside one the account can
-open, and is made shut until it is saved to disk, so no key goes out from a folder
-a power cut could lose; otherwise make the folder yourself.
+the account (or root). Before a new key goes out, the folder it is in and every
+folder above it up to `/` are synced to disk, so a power cut cannot lose a key the
+server has. Where one of them cannot be opened (such as a `/home` that others may
+only pass through), set `PHOENIX_KEY_DIR` to a folder whose parent folders the
+account can read.
 
 Before a read the CLI asks the server which key is registered. If it cannot find
 out, the command fails; it does not fall back to reading plain.

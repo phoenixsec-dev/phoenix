@@ -90,7 +90,7 @@ func loadKeptKey(path, agent string) (*[32]byte, error) {
 		err = fmt.Errorf("it is the key of %q", owner)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s is not this agent's kept key (%v); move it away, and the next request makes one", path, err)
+		return nil, fmt.Errorf("%s is not this agent's kept key (%v). Leave it be: it may be another agent's", path, err)
 	}
 	return key, nil
 }
@@ -116,8 +116,7 @@ func checkKeyDir(dir string) error {
 // public half is sent next.
 func ensureKeptKey(path, agent string) (*[32]byte, error) {
 	dir := filepath.Dir(path)
-	// First, so a folder a run left shut is finished before anything in it is read.
-	if err := makeKeyDir(dir); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	priv, err := loadKeptKey(path, agent)
@@ -127,10 +126,10 @@ func ensureKeptKey(path, agent string) (*[32]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Every time, not only when made here: another run may have made it and not
-	// got this far.
-	if err := syncOwnDirs(dir); err != nil {
-		return nil, fmt.Errorf("making sure the key is saved: %w", err)
+	// Every time, not only when made here: another run may have made the file or
+	// a folder and not got this far.
+	if err := syncAllDirs(dir); err != nil {
+		return nil, fmt.Errorf("making sure the key is saved: %w. Set PHOENIX_KEY_DIR to a folder whose parent folders this account can read", err)
 	}
 	return priv, nil
 }
@@ -138,7 +137,7 @@ func ensureKeptKey(path, agent string) (*[32]byte, error) {
 // makeKeptKey writes a new key for agent to path, or returns the one that got
 // there first.
 func makeKeptKey(path, agent string) (*[32]byte, error) {
-	if err := makeKeyDir(filepath.Dir(path)); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
 	// Before writing, so nothing is put in a folder that is refused anyway.
@@ -158,98 +157,24 @@ func makeKeptKey(path, agent string) (*[32]byte, error) {
 
 // Test seams.
 var (
-	syncFile     = (*os.File).Sync
+	syncDir      = fsutil.SyncDir
 	trustedOwner = fsutil.TrustedOwner
 )
 
-// makeKeyDir makes dir and what is missing above it, so that a key put in it
-// survives a power cut. The first new folder is made shut (mode 0), its parent is
-// synced through a handle opened before anything was made, and only then is it
-// opened up: until that sync is done no run, this or another, can put a key in
-// it. A shut folder of ours that is already there is a run that stopped half way
-// and is finished the same way. Nothing is made in a folder that cannot be
-// opened.
-func makeKeyDir(dir string) error {
-	dir, err := filepath.Abs(dir)
-	if err != nil {
-		return err
-	}
-	// The topmost folder that is missing, or ours and shut. From the top down, so
-	// a shut folder is found before anything inside it is looked at.
-	top := ""
-	var parts []string
-	for d := dir; d != filepath.Dir(d); d = filepath.Dir(d) {
-		parts = append(parts, d)
-	}
-	for i := len(parts) - 1; i >= 0 && top == ""; i-- {
-		fi, err := os.Stat(parts[i])
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			top = parts[i]
-		case err != nil:
-			return err
-		case fi.IsDir() && fsutil.Owned(fi) && fi.Mode().Perm() == 0:
-			top = parts[i]
-		}
-	}
-	if top == "" {
-		return nil
-	}
-	parent, err := os.Open(filepath.Dir(top))
-	if err != nil {
-		return fmt.Errorf("make the folder %s yourself: %w", dir, err)
-	}
-	defer parent.Close()
-	made := false
-	if err := os.Mkdir(top, 0); err == nil {
-		made = true
-	} else if !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	if fi, err := os.Lstat(top); err != nil || !fi.IsDir() || !fsutil.Owned(fi) {
-		return fmt.Errorf("%s was changed while it was made", top)
-	}
-	if err := syncFile(parent); err != nil {
-		if made {
-			fsutil.RemoveEmptyDir(top) // shut and empty, so the next try starts over
-		}
-		return fmt.Errorf("making sure %s is saved: %w", dir, err)
-	}
-	if err := os.Chmod(top, 0o700); err != nil {
-		return err
-	}
-	return os.MkdirAll(dir, 0o700)
-}
-
-// syncOwnDirs syncs dir and the folders above it up to the first that is not
-// this account's: a run like this one may have made any of them. Only that last
-// one may be skipped, and only when it cannot be opened: then nothing in it was
-// made here (makeKeyDir), and what was is synced already.
-func syncOwnDirs(dir string) error {
+// syncAllDirs syncs dir and every folder above it, up to /. Then the key file's
+// folder, and each folder's place in the one above, are on disk, whoever made
+// them and whenever. Any folder that cannot be synced stops it.
+func syncAllDirs(dir string) error {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return err
 	}
 	for {
-		fi, err := os.Stat(dir)
-		if err != nil {
-			return err
-		}
-		notOurs := !fsutil.Owned(fi)
-		d, err := os.Open(dir)
-		if err != nil {
-			if notOurs && errors.Is(err, os.ErrPermission) {
-				return nil
-			}
-			return err
-		}
-		err = syncFile(d)
-		d.Close()
-		if err != nil {
+		if err := syncDir(dir); err != nil {
 			return err
 		}
 		up := filepath.Dir(dir)
-		if up == dir || notOurs {
+		if up == dir {
 			return nil
 		}
 		dir = up
@@ -404,8 +329,12 @@ func keyForRequest() (askKey, error) {
 		return askKey{note: "this agent's seal key is registered but not at " + path + " and PHOENIX_SEAL_KEY is not set; " +
 			"phoenix exec needs it to use what is approved"}, nil
 	}
-	if err != nil {
-		return askKey{note: fmt.Sprintf("this request brings no key: %v. Fix that, or set PHOENIX_KEY_DIR to a folder only this agent can write", err)}, nil
+	switch {
+	case err != nil && *me.Access.Fingerprint != "":
+		return askKey{note: fmt.Sprintf("this request brings no key: %v. This agent has a key registered: point PHOENIX_SEAL_KEY at its file, "+
+			"or if it is lost, an admin replaces it with phoenix keypair generate <agent> --force", err)}, nil
+	case err != nil:
+		return askKey{note: fmt.Sprintf("this request brings no key: %v. Set PHOENIX_KEY_DIR to another folder for this agent's key", err)}, nil
 	}
 	return askKey{public: publicOf(priv), path: path}, nil
 }
