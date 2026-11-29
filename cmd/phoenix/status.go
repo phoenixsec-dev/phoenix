@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/phoenixsec/phoenix/internal/settings"
 )
 
 func cmdStatus(args []string) error {
@@ -35,6 +37,7 @@ func cmdStatus(args []string) error {
 		PolicyRules int                          `json:"policy_rules"`
 		Policy      map[string]string            `json:"policy"`
 		RecentAudit []map[string]json.RawMessage `json:"recent_audit"`
+		Settings    *settings.List               `json:"settings"` // since v0.26.0
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
 		return fmt.Errorf("decoding status: %w", err)
@@ -71,6 +74,8 @@ func cmdStatus(args []string) error {
 		fmt.Printf("  Policy: no attestation rules\n")
 	}
 
+	printSettings(status.Settings)
+
 	// Recent audit
 	if len(status.RecentAudit) > 0 {
 		fmt.Printf("  Audit: recent activity\n")
@@ -86,6 +91,46 @@ func cmdStatus(args []string) error {
 	}
 
 	return nil
+}
+
+// printSettings prints every feature: on or off, what it does, where that comes
+// from and how to change it.
+func printSettings(s *settings.List) {
+	if s == nil {
+		return
+	}
+	fmt.Println("  Settings:")
+	if s.Problem != "" {
+		fmt.Printf("    WARNING: the settings file %s can't be used: %s. Showing secrets, access requests and Always are off to be safe.\n", s.File, s.Problem)
+	}
+	for _, g := range s.Groups {
+		fmt.Printf("    %s\n", g.Name)
+		for _, f := range g.Features {
+			state := "off"
+			switch {
+			case f.PerBrowser:
+				state = "-"
+			case f.On:
+				state = "on"
+			}
+			name := f.Name
+			if f.On && f.Value != "" {
+				name += ": " + f.Value
+			}
+			from := f.From
+			if f.Key != "" {
+				from += ": " + f.Key
+			}
+			fmt.Printf("      %-3s  %s (%s). %s\n", state, name, from, strings.TrimSpace(f.What+" "+f.Why))
+			switch {
+			case f.Switch != "":
+				fmt.Println("           change: a person's switch on the dashboard's Settings page")
+			case f.How != "":
+				fmt.Printf("           change: %s\n", strings.TrimSpace(f.How+" "+f.Line))
+			}
+		}
+	}
+	fmt.Printf("    The config file is %s; after a change run %s, then restart the server.\n", s.Config, s.Check)
 }
 
 func rawString(raw json.RawMessage) string {

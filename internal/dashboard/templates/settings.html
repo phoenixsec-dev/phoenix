@@ -1,0 +1,33 @@
+{{template "layout" .}}
+{{define "content"}}
+<h1 class="page-title">Settings</h1>
+{{template "plain-warning" .}}
+<p class="hint st-intro">What the config file allows can be switched here, at once. Everything else is a line in <code>{{.List.Config}}</code>: change it, then restart Phoenix. Check it first with <code>{{.List.Check}}</code>.</p>
+<div class="flash flash-sticky" id="settings-message" role="status" hidden></div>
+<div id="settings" data-csrf="{{.CSRF}}">{{template "settings-list" .List}}</div>
+{{template "reauth" .}}
+{{end}}
+
+{{define "settings-list"}}
+{{if .Problem}}<div class="flash flash-error flash-sticky" id="settings-problem">The settings file <code>{{.File}}</code> can't be used: {{.Problem}}. To be safe, showing secrets, access requests and Always are off, and alerts are on. Set the switches again; the first change writes a new file.</div>{{end}}
+{{range .Groups}}
+<h2 class="section-title st-group">{{.Name}}</h2>
+<div class="st-list">
+{{range .Features}}
+<div class="st-row{{if not .On}} st-missing{{end}}"{{if .PerBrowser}} data-browser{{end}}>
+    <div class="st-head">
+        <span class="st-name"{{if .Switch}} id="st-{{.Switch}}"{{end}}>{{.Name}}</span>
+        <span class="st-state {{if .On}}st-on{{else}}st-off{{end}}" data-state>{{if .PerBrowser}}Per browser{{else if .On}}On{{else}}Off{{end}}{{if and .On .Value}}: {{.Value}}{{end}}</span>
+        {{if .Switch}}<button type="button" class="switch" role="switch" aria-checked="{{.SwitchOn}}" aria-labelledby="st-{{.Switch}}" data-switch="{{.Switch}}"></button>{{end}}
+    </div>
+    <p class="st-what">{{.What}}</p>
+    <p class="st-why" data-why{{if not .Why}} hidden{{end}}>{{.Why}}</p>
+    {{if and .How .Line}}<details class="st-how"><summary>Change it in the config file</summary><p class="hint">{{.How}}</p><pre class="config-line">{{.Line}}</pre></details>
+    {{else if .How}}<p class="hint">{{.How}}</p>{{end}}
+    <p class="st-from">Set by: {{.From}}{{if .Key}} (<code>{{.Key}}</code>){{end}}</p>
+</div>
+{{end}}
+</div>
+{{end}}
+{{end}}
+{{define "scripts"}}<script src="/dashboard/static/secrets.js"></script><script src="/dashboard/static/settings.js"></script>{{end}}

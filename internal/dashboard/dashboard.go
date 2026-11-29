@@ -27,6 +27,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/machine"
 	"github.com/phoenixsec/phoenix/internal/policy"
 	"github.com/phoenixsec/phoenix/internal/session"
+	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/store"
 
 	"golang.org/x/crypto/bcrypt"
@@ -150,6 +151,10 @@ type Deps struct {
 	Machines *machine.Store
 	// Notify pings the owner when a value is shown or copied; nil = nobody is.
 	Notify RevealNotifier
+	// Settings are the switches of the Settings page; nil = nothing switched off
+	// and nothing to switch. Features is the list it shows.
+	Settings *settings.Store
+	Features func() settings.List
 	// ConfigPath is named on pages that say which setting to change.
 	ConfigPath string
 }
@@ -163,8 +168,9 @@ type Handler struct {
 	sessionTTL time.Duration
 	loginRL    *loginRateLimiter
 	logins     *loginTable    // signed-in browsers (logins.go)
-	reveal     bool           // secret values may be shown and copied (secrets.go)
-	pingReveal bool           // doing so pings the owner (secrets.go)
+	reveal     bool           // the config lets secret values be shown (settings.go: showing)
+	pingReveal bool           // the config lets that ping the owner (settings.go: pinging)
+	settingsMu sync.Mutex     // one change on the Settings page at a time
 	cards      cardCache      // drawn request cards (requests.go)
 	trusted    []netip.Prefix // reverse proxies whose headers count (clientip.go)
 	hints      proxyHints
@@ -238,6 +244,7 @@ func New(cfg config.DashboardConfig, deps Deps) (*Handler, error) {
 		"templates/secret_edit.html",
 		"templates/secrets.html",
 		"templates/sessions.html",
+		"templates/settings.html",
 	}
 	h.tmpls = make(map[string]*template.Template, len(pageTemplates))
 	for _, page := range pageTemplates {
@@ -269,14 +276,20 @@ func New(cfg config.DashboardConfig, deps Deps) (*Handler, error) {
 	h.mux.Handle("GET /dashboard/static/", http.StripPrefix("/dashboard/static/", staticHandler))
 	h.appRoutes()
 	h.secretRoutes()
+	h.settingsRoutes()
 
 	return h, nil
 }
 
 // ServeHTTP implements http.Handler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	h.hints.check(r, h.trusted)
-	r = withClient(r, h.trusted)
+	trusted := h.trusted
+	if h.deps.Settings.Off(settings.TrustProxies) {
+		trusted = nil // the Settings page took them back; no hint to list them again
+	} else {
+		h.hints.check(r, trusted)
+	}
+	r = withClient(r, trusted)
 	setSecurityHeaders(w, r)
 	if r.Method == http.MethodPost && !sameOrigin(r) {
 		if h.deps.Audit != nil {

@@ -18,6 +18,8 @@ import (
 	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/localops"
 	"github.com/phoenixsec/phoenix/internal/machine"
+
+	"github.com/phoenixsec/phoenix/internal/settings"
 )
 
 // The front gate for machine keys. A request with one never reaches the router
@@ -102,6 +104,12 @@ func (s *Server) serveMachine(w http.ResponseWriter, r *http.Request) {
 			detail: "machine keys are only accepted over HTTPS"})
 		return
 	}
+	// The Settings page can switch every machine off at once.
+	if s.switches.Off(settings.LocalService) {
+		s.refuseMachine(w, r, machineRefusal{status: http.StatusServiceUnavailable, code: CodeLocalServiceOff,
+			detail: "the local service is switched off on this server"})
+		return
+	}
 	// 2. One credential, one set of facts.
 	auth := r.Header.Values("Authorization")
 	facts := r.Header.Values(callerFactsHeader)
@@ -160,6 +168,15 @@ func (s *Server) serveMachine(w http.ResponseWriter, r *http.Request) {
 	}
 	s.machineRL.recordSuccess(ip)
 	if op.ID == localops.Config {
+		if s.switches.Off(settings.LocalService) { // switched off while the key was checked
+			refuse(http.StatusServiceUnavailable, CodeLocalServiceOff, "the local service is switched off on this server")
+			return
+		}
+		// From here the last check (switches.go) covers the answer too.
+		if rc, ok := r.Context().Value(callerKey{}).(*requestCaller); ok {
+			rc.machine = md
+			rc.caller.Host = m.Name
+		}
 		s.writeMachineConfig(w, m, state)
 		return
 	}

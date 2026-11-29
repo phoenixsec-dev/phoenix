@@ -41,7 +41,10 @@
         <a href="/dashboard/roles" class="nav-link nav-wide{{if eq .Active "roles"}} active{{end}}"{{if eq .Active "roles"}} aria-current="page"{{end}}>
             <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6z"/></svg> Roles
         </a>
-        <a href="/dashboard/more" class="nav-link nav-narrow{{if or (eq .Active "more") (eq .Active "sessions") (eq .Active "audit") (eq .Active "roles")}} active{{end}}">
+        <a href="/dashboard/settings" class="nav-link nav-wide{{if eq .Active "settings"}} active{{end}}"{{if eq .Active "settings"}} aria-current="page"{{end}}>
+            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="3"/><circle cx="9" cy="17" r="3"/></svg> Settings
+        </a>
+        <a href="/dashboard/more" class="nav-link nav-narrow{{if or (eq .Active "more") (eq .Active "settings") (eq .Active "sessions") (eq .Active "audit") (eq .Active "roles")}} active{{end}}">
             <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg> More
         </a>
         <div class="sidebar-footer">

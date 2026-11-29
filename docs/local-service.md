@@ -46,6 +46,10 @@ Who can use a socket you handed out:
 still has that folder mounted, as the new identity. Use new names, or remove the
 old containers first.
 
+Its owner can switch the local service off for every machine at once on the
+dashboard's Settings page; machines then get `LOCAL_SERVICE_OFF` until it is on
+again.
+
 ## Install
 
 You need the server's `https_listener` ([LAN deployment](lan-deployment.md)) and

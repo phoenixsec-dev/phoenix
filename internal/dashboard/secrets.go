@@ -15,6 +15,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/grant"
 	"github.com/phoenixsec/phoenix/internal/policy"
+	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/store"
 )
 
@@ -40,10 +41,13 @@ var newSecretName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9
 
 // secretRoutes registers the secrets pages.
 func (h *Handler) secretRoutes() {
-	page := func(path string, f http.HandlerFunc) { h.mux.HandleFunc("GET "+path, h.requireAuth(f)) }
+	page := func(path string, f http.HandlerFunc) { h.mux.HandleFunc("GET "+path, h.requireAuth(h.findingOn(f))) }
 	// The body is capped before requireAuth reads the form for the CSRF token.
 	post := func(path string, f http.HandlerFunc) {
 		checked := h.requireAuth(f)
+		if path != "/dashboard/reauth" {
+			checked = h.requireAuth(h.findingOn(f))
+		}
 		h.mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, maxSecretForm)
 			checked(w, r)
@@ -130,9 +134,43 @@ func (h *Handler) handleSecrets(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// readOnly reports whether secrets can be added and edited here.
+// readOnly reports whether secrets can't be added and edited here: the backend
+// can't, or the Settings page switched it off.
 func (h *Handler) readOnly() bool {
-	return h.deps.Backend == nil || h.deps.Backend.ReadOnly()
+	return h.deps.Backend == nil || h.deps.Backend.ReadOnly() || h.deps.Settings.Off(settings.ChangeSecrets)
+}
+
+// errSwitchedOff is a change the Settings page stopped while it was on its way.
+var errSwitchedOff = errors.New("switched off on the Settings page")
+
+// whileWritable runs write unless the secrets pages or changing secrets were
+// switched off meanwhile, and nobody can switch them off until it is done.
+func (h *Handler) whileWritable(write func() error) error {
+	defer h.deps.Settings.Hold()()
+	if h.readOnly() || h.deps.Settings.Off(settings.FindSecrets) {
+		return errSwitchedOff
+	}
+	return write()
+}
+
+// findingOn lets a secrets page through unless the Settings page switched the
+// secrets pages off. A form answers in JSON, a page with a message.
+func (h *Handler) findingOn(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !h.deps.Settings.Off(settings.FindSecrets) {
+			next(w, r)
+			return
+		}
+		const msg = "The secrets pages are switched off. The Settings page can turn them on again."
+		if r.Method == http.MethodPost {
+			writeError(w, http.StatusForbidden, msg)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		h.render(w, "secret.html", map[string]interface{}{
+			"CSRF": r.Header.Get("X-Csrf-Token"), "Active": "secrets", "Problem": msg,
+		})
+	}
 }
 
 // secretMeta returns a secret's metadata, or store.ErrSecretNotFound. Another
@@ -254,7 +292,7 @@ func (h *Handler) policyBlock(r *http.Request, path string) string {
 
 // revealOffText is the answer to a page that still offers Show or Copy after
 // they were switched off.
-const revealOffText = `Showing and copying is off on this server. Its owner can set "reveal": true inside "dashboard" in the config file and restart Phoenix.`
+const revealOffText = `Showing and copying is off on this server. The Settings page says how to turn it on.`
 
 // RevealNotifier pings the owner about a value that was shown or copied.
 // *api.Server implements it.
@@ -264,6 +302,9 @@ type RevealNotifier interface {
 	// NotifySecretUsed pings that path was "shown" or "copied" by the login
 	// with this ID, device and address. It must not wait for the ping.
 	NotifySecretUsed(path, verb, login, device, ip string)
+	// NotifySetting alerts about a change on the Settings page. It waits until
+	// the alert went out or failed.
+	NotifySetting(settings.Change) error
 }
 
 // configName is how pages name the config file.
@@ -275,10 +316,11 @@ func (h *Handler) configName() string {
 }
 
 // pingState says whether showing or copying a value pings the owner: "on",
-// "off" (dashboard.notify_on_reveal) or "unset" (no notify_url).
+// "off" (dashboard.notify_on_reveal, or the Settings page) or "unset" (no
+// notify_url).
 func (h *Handler) pingState() string {
 	switch {
-	case !h.pingReveal:
+	case !h.pinging():
 		return "off"
 	case h.deps.Notify == nil || !h.deps.Notify.NotifyConfigured():
 		return "unset"
@@ -336,7 +378,8 @@ func (h *Handler) handleSecretOpen(w http.ResponseWriter, r *http.Request) {
 		"Readers":   h.secretReaders(path),
 		"Rules":     h.secretRules(path),
 		"Blocked":   h.policyBlock(r, path),
-		"RevealOff": !h.reveal,
+		"RevealOff": !h.showing(),
+		"Switched":  h.reveal,
 		"Ping":      h.pingState(),
 		"Config":    h.configName(),
 		"ReadOnly":  h.readOnly(),
@@ -429,7 +472,7 @@ func (h *Handler) handleSecretValue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Secrets are not available on this server.")
 		return
 	}
-	if !h.reveal {
+	if !h.showing() {
 		h.denySecret(w, r, "read_value", path, "reveal_off", revealOffText, "dashboard.use", use)
 		return
 	}
@@ -472,7 +515,12 @@ func (h *Handler) handleSecretValue(w http.ResponseWriter, r *http.Request) {
 		h.denySecret(w, r, "read_value", path, "signed_out", "Your sign-in changed. Reload the page.", "dashboard.use", use)
 		return
 	}
-	if l, ok := requestLogin(r); ok && h.pingReveal && h.deps.Notify != nil {
+	// Reading and writing the audit line take time; it may be off by now.
+	if !h.showing() || h.deps.Settings.Off(settings.FindSecrets) {
+		h.denySecret(w, r, "read_value", path, "reveal_off", revealOffText, "dashboard.use", use)
+		return
+	}
+	if l, ok := requestLogin(r); ok && h.pinging() && h.deps.Notify != nil {
 		verb := map[string]string{"show": "shown", "copy": "copied"}[use]
 		h.deps.Notify.NotifySecretUsed(path, verb, l.ID, l.Device, ip)
 	}
@@ -520,7 +568,11 @@ func formValue(w http.ResponseWriter, r *http.Request) (string, bool) {
 // writable answers with an error unless secrets can be changed here.
 func (h *Handler) writable(w http.ResponseWriter) bool {
 	if h.readOnly() {
-		writeError(w, http.StatusMethodNotAllowed, "Secrets can't be changed on this server (read-only backend).")
+		msg := "Secrets can't be changed on this server (read-only backend)."
+		if h.deps.Settings.Off(settings.ChangeSecrets) {
+			msg = "Changing secrets is switched off. The Settings page can turn it on again."
+		}
+		writeError(w, http.StatusMethodNotAllowed, msg)
 		return false
 	}
 	return true
@@ -543,6 +595,8 @@ func (h *Handler) finishWrite(w http.ResponseWriter, r *http.Request, err error,
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"ok": true, "next": "/dashboard/secrets/open?done=" + done + "&path=" + url.QueryEscape(path),
 		})
+	case errors.Is(err, errSwitchedOff):
+		writeError(w, http.StatusForbidden, "Changing secrets was switched off meanwhile. Nothing changed.")
 	case errors.Is(err, store.ErrSecretExists):
 		writeError(w, http.StatusConflict, "A secret with that name already exists. Open it and use New value.")
 	case errors.Is(err, store.ErrSecretNotFound), errors.Is(err, store.ErrInvalidPath):
@@ -576,7 +630,9 @@ func (h *Handler) handleSecretAdd(w http.ResponseWriter, r *http.Request) {
 		h.denySecret(w, r, "write", path, "attestation", msg)
 		return
 	}
-	err := h.deps.Backend.Write(path, value, "dashboard@"+extractClientIP(r), ch, store.WriteNew)
+	err := h.whileWritable(func() error {
+		return h.deps.Backend.Write(path, value, "dashboard@"+extractClientIP(r), ch, store.WriteNew)
+	})
 	h.finishWrite(w, r, err, "write", path, "added", nil)
 }
 
@@ -599,7 +655,9 @@ func (h *Handler) handleSecretReplace(w http.ResponseWriter, r *http.Request) {
 		h.denySecret(w, r, "write", path, "attestation", msg)
 		return
 	}
-	err := h.deps.Backend.Write(path, value, "dashboard@"+extractClientIP(r), store.MetadataChange{}, store.WriteExisting)
+	err := h.whileWritable(func() error {
+		return h.deps.Backend.Write(path, value, "dashboard@"+extractClientIP(r), store.MetadataChange{}, store.WriteExisting)
+	})
 	h.finishWrite(w, r, err, "write", path, "replaced", nil)
 }
 
@@ -620,7 +678,8 @@ func (h *Handler) handleSecretDetails(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, sentence(err))
 		return
 	}
-	h.finishWrite(w, r, h.deps.Backend.Describe(path, ch), "describe", path, "details", fields)
+	err := h.whileWritable(func() error { return h.deps.Backend.Describe(path, ch) })
+	h.finishWrite(w, r, err, "describe", path, "details", fields)
 }
 
 // sentence turns an error text into a message for the page.

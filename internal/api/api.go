@@ -31,6 +31,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/policy"
 	"github.com/phoenixsec/phoenix/internal/ref"
 	"github.com/phoenixsec/phoenix/internal/session"
+	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/store"
 )
 
@@ -189,6 +190,9 @@ type Server struct {
 	// notifyTimeout limits one access-request notification (notify.go).
 	notifyTimeout time.Duration
 	reveals       revealPings // notify_reveal.go
+
+	switches    *settings.Store      // settings.go; nil = nothing switched off
+	featureList func() settings.List // nil = not in /v1/status
 }
 
 // NewServer creates a new API server with all dependencies.
@@ -346,6 +350,7 @@ func (s *Server) SetDashboard(h http.Handler) {
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = withRequestCaller(r)
+	w = s.lastCheck(w, r)
 	if hasMachineScheme(r) {
 		s.serveMachine(w, r)
 		return
@@ -457,6 +462,9 @@ func (s *Server) authenticateInfo(r *http.Request) (*authInfo, error) {
 	// for all operations after bootstrap. If present, session auth is
 	// authoritative for identity.
 	if s.sessions != nil && tok != "" && strings.HasPrefix(tok, session.TokenPrefix) {
+		if s.switches.Off(settings.Sessions) {
+			return nil, &sessionAuthError{code: CodeSessionsOff, err: errSessionsOff}
+		}
 		sess, err := s.sessions.Validate(tok)
 		if err != nil {
 			code := sessionErrorCode(err)
@@ -485,6 +493,9 @@ func (s *Server) authenticateInfo(r *http.Request) (*authInfo, error) {
 			labels = a.Labels
 		}
 		identifyCaller(r, info, labels)
+		if rc, ok := r.Context().Value(callerKey{}).(*requestCaller); ok {
+			rc.session, rc.sessionID = true, sess.ID
+		}
 		return info, nil
 	}
 
@@ -681,10 +692,16 @@ func handleAuthError(w http.ResponseWriter, err error) {
 	}
 	var sae *sessionAuthError
 	if errors.As(err, &sae) {
-		jsonDenied(w, "access_denied", sae.code,
-			sae.err.Error(),
-			"mint a new session",
-			http.StatusUnauthorized)
+		remedy := "mint a new session"
+		if sae.code == CodeSessionsOff || sae.code == CodeLocalServiceOff {
+			remedy = "ask the server's owner; it was switched off on the dashboard's Settings page"
+			// The same headers whatever was going on: they would tell something.
+			for h := range w.Header() {
+				w.Header().Del(h)
+			}
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		jsonDenied(w, "access_denied", sae.code, sae.err.Error(), remedy, http.StatusUnauthorized)
 		return
 	}
 	jsonError(w, "unauthorized", http.StatusUnauthorized)
@@ -838,14 +855,24 @@ const reasonTokenReplaced = "token_replaced"
 // logged in, else "": the SESSION_ code of its session, or reasonTokenReplaced
 // when its bearer token is no longer the agent's (agent deleted, or token
 // replaced). Check it after a permission lookup, never before.
+//
+// It is also where a request already under way meets the Settings page:
+// switched off since it logged in, a session or a machine's local service gets
+// SESSIONS_OFF or LOCAL_SERVICE_OFF.
 func (s *Server) loginEnded(info *authInfo) string {
 	if info.UsedSession {
+		if s.switches.Off(settings.Sessions) {
+			return CodeSessionsOff
+		}
 		if err := s.sessions.Check(info.SessionID); err != nil {
 			return sessionErrorCode(err)
 		}
 		return ""
 	}
 	if info.UsedMachine {
+		if s.switches.Off(settings.LocalService) {
+			return CodeLocalServiceOff
+		}
 		return "" // no token; every permission check asks for its serial
 	}
 	if !s.sessionCredentialCurrent(info.Agent, info.SessionFP) {
@@ -863,11 +890,18 @@ func (s *Server) writeLoginEnded(w http.ResponseWriter, r *http.Request, info *a
 	if reason == "" {
 		return false
 	}
+	if reason == CodeLocalServiceOff {
+		s.refuseLocalServiceOff(w, r) // the gate's refusal has its own audit line
+		return true
+	}
 	s.auditDenied(r, info, "request", r.Method+" "+r.URL.Path, clientIP(r), reason)
+	if reason == CodeSessionsOff {
+		markRefused(r)
+	}
 	if reason == reasonTokenReplaced {
 		handleAuthError(w, acl.ErrUnauthorized)
 	} else {
-		handleAuthError(w, &sessionAuthError{code: reason, err: errors.New("the session is no longer valid")})
+		handleAuthError(w, &sessionAuthError{code: reason, err: errors.New(endedText(reason))})
 	}
 	return true
 }
@@ -1051,6 +1085,12 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 	// A value that costs a use is left to Spend, which asks under its lock.
 	costsUse := err == nil && dec.Grant != nil && dec.Grant.MaxUses > 0
 	if !costsUse && s.writeLoginEnded(w, r, info) {
+		return
+	}
+	// Access only through a grant, and access requests switched off during the
+	// read: the same answer whether the secret is there or not.
+	if dec.Grant != nil && !s.grantsOn() {
+		s.writeDataDenial(w, r, info, "read_value", path, ip, reasonRequestsOff)
 		return
 	}
 	if err == store.ErrInvalidPath {
@@ -1840,6 +1880,12 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 			if tokenEnded() {
 				return
 			}
+			if dec.Grant != nil && !s.grantsOn() { // switched off during the read
+				s.auditDenied(r, info, "dry-resolve", path, ip, reasonRequestsOff)
+				code, msg := resolveDenial(reasonRequestsOff)
+				denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value"))
+				continue
+			}
 			if err != nil {
 				if err == store.ErrSecretNotFound {
 					s.auditDenied(r, info, "dry-resolve", path, ip, "not_found")
@@ -1862,6 +1908,12 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		secret, err := s.backend.Get(path)
 		if tokenEnded() {
 			return
+		}
+		if dec.Grant != nil && !s.grantsOn() { // as in the dry run above
+			s.auditDenied(r, info, "resolve", path, ip, reasonRequestsOff)
+			code, msg := resolveDenial(reasonRequestsOff)
+			denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value"))
+			continue
 		}
 		if err != nil {
 			if err == store.ErrSecretNotFound {
@@ -1992,6 +2044,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if ar := s.accessStatus(); ar != nil {
 		status["access_requests"] = ar
 		status["audit"] = s.grantAuditStatus()
+	}
+
+	if s.featureList != nil {
+		status["settings"] = s.featureList()
 	}
 
 	// Recent audit
@@ -2232,9 +2288,18 @@ type sessionMintRequest struct {
 	SealPublicKey string `json:"seal_public_key,omitempty"` // base64-encoded 32-byte X25519 key
 }
 
+// errSessionsOff is why a session token is refused while agent sessions are
+// switched off on the Settings page. It is not a revoke: switched on again, the
+// same token works.
+var errSessionsOff = errors.New("agent sessions are switched off on this server; ask its owner")
+
 func (s *Server) handleSessionMint(w http.ResponseWriter, r *http.Request) {
 	if s.sessions == nil || s.sessionRoles == nil {
 		jsonError(w, "session identity not enabled", http.StatusNotImplemented)
+		return
+	}
+	if s.switches.Off(settings.Sessions) {
+		jsonError(w, errSessionsOff.Error(), http.StatusNotImplemented)
 		return
 	}
 
@@ -2328,7 +2393,19 @@ func (s *Server) handleSessionMint(w http.ResponseWriter, r *http.Request) {
 	actions := role.Actions // nil -> store defaults to ["list", "read_value"]
 
 	// Mint session, bound to the bearer token this caller logged in with.
-	tokenStr, sess, err := s.sessions.Create(req.Role, info.Agent, info.SessionFP, sealPubKey, namespaces, actions, bootstrapMethod, ip, ttl)
+	var tokenStr string
+	var sess *session.Session
+	err = nil
+	func() {
+		defer s.switches.Hold()() // not past a switch-off that came while the body did
+		if !s.switches.Off(settings.Sessions) {
+			tokenStr, sess, err = s.sessions.Create(req.Role, info.Agent, info.SessionFP, sealPubKey, namespaces, actions, bootstrapMethod, ip, ttl)
+		}
+	}()
+	if sess == nil && err == nil {
+		jsonError(w, errSessionsOff.Error(), http.StatusNotImplemented)
+		return
+	}
 	if errors.Is(err, session.ErrCredentialChanged) {
 		// The agent was deleted or its token replaced while this request ran.
 		s.auditDenied(r, info, "session.mint", req.Role, ip, "credential_changed")
@@ -2358,6 +2435,10 @@ func (s *Server) handleSessionMint(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSessionRenew(w http.ResponseWriter, r *http.Request) {
 	if s.sessions == nil || s.sessionRoles == nil {
 		jsonError(w, "session identity not enabled", http.StatusNotImplemented)
+		return
+	}
+	if s.switches.Off(settings.Sessions) {
+		jsonError(w, errSessionsOff.Error(), http.StatusNotImplemented)
 		return
 	}
 
@@ -2404,7 +2485,19 @@ func (s *Server) handleSessionRenew(w http.ResponseWriter, r *http.Request) {
 
 	ttl := s.sessionTTL(role.MaxTTL)
 
-	tokenStr, renewedSess, err := s.sessions.Renew(info.SessionID, ttl)
+	var tokenStr string
+	var renewedSess *session.Session
+	err = errSessionsOff
+	func() {
+		defer s.switches.Hold()()
+		if !s.switches.Off(settings.Sessions) {
+			tokenStr, renewedSess, err = s.sessions.Renew(info.SessionID, ttl)
+		}
+	}()
+	if err == errSessionsOff {
+		jsonError(w, errSessionsOff.Error(), http.StatusNotImplemented)
+		return
+	}
 	if err != nil {
 		switch err {
 		case session.ErrCredentialChanged, session.ErrSessionNotFound, session.ErrSessionRevoked, session.ErrTokenExpired:

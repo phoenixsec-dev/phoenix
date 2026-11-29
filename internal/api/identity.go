@@ -30,6 +30,10 @@ type requestCaller struct {
 	// machine, socket and uid of a request a local service passed on, for the
 	// metadata of every audit line (callerAuditMetadata).
 	machine map[string]string
+	// session is set when it logged in with a session token, with its id
+	// (switches.go). refused: a switch refusal was written already.
+	session, refused bool
+	sessionID        string
 }
 
 // withRequestCaller gives the request an empty requestCaller.

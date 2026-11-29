@@ -38,6 +38,9 @@ type Config struct {
 
 	// file is the path Load was given, "" if this was not loaded.
 	file string
+	// keys is what the file sets (keys.go).
+	keys map[string]keyInfo
+	raw  []byte // the file as read
 
 	// removed lists the removed settings Load found in the file (removed.go);
 	// Validate refuses to start while any are left.
@@ -217,6 +220,9 @@ type DashboardConfig struct {
 	// X-Forwarded-For the dashboard believes. Unset = nobody: the address
 	// shown is the one the connection comes from.
 	TrustedProxies []string `json:"trusted_proxies,omitempty"`
+	// SettingsPath is where the Settings page saves what it switched off.
+	// Empty = dashboard-settings.json next to the ACL file.
+	SettingsPath string `json:"settings_path,omitempty"`
 }
 
 // NotifyOnRevealEnabled reports whether showing or copying a value pings the
@@ -358,20 +364,43 @@ func Load(path string) (*Config, error) {
 // LoadExisting is Load, but a file that does not exist is an error
 // (os.ErrNotExist).
 func LoadExisting(path string) (*Config, error) {
-	cfg := DefaultConfig()
-	cfg.file = path
-
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading config: %w", err)
 	}
+	return Parse(data, path)
+}
 
+// Parse is LoadExisting for a config already read from path: the Settings page
+// tries a change on a copy of the file before it suggests it.
+func Parse(data []byte, path string) (*Config, error) {
+	cfg := DefaultConfig()
+	cfg.file = path
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
+	cfg.keys = indexKeys(data)
+	cfg.raw = data
 	cfg.removed = removed.Find(data, removedSettings)
-
 	return cfg, nil
+}
+
+// File is the path the config was loaded from.
+func (c *Config) File() string { return c.file }
+
+// Raw is the config file as it was read, nil when there was none.
+func (c *Config) Raw() []byte { return c.raw }
+
+// settingsFileName is the settings file, kept next to the ACL file.
+const settingsFileName = "dashboard-settings.json"
+
+// SettingsStorePath is where the Settings page saves what it switched off:
+// dashboard.settings_path, or dashboard-settings.json next to the ACL file.
+func (c *Config) SettingsStorePath() string {
+	if c.Dashboard.SettingsPath != "" {
+		return parentResolved(c.Dashboard.SettingsPath)
+	}
+	return parentResolved(rawDir(c.ACL.Path) + "/" + settingsFileName)
 }
 
 // Backend returns the effective backend name, defaulting to "file".
@@ -502,6 +531,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.ValidateGrantStorePath(); err != nil {
+		return err
+	}
+	if err := c.ValidateSettingsStorePath(); err != nil {
 		return err
 	}
 	return c.validateDataPaths()

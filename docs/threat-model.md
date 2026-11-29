@@ -143,8 +143,9 @@ view and revoke active sessions,
 approve and deny secret access requests and revoke grants, view the full audit log, and view role
 configuration.
 
-The dashboard **cannot**: delete secrets, create or modify agents, or change server
-configuration.
+The dashboard **cannot**: delete secrets, create or modify agents, or change the
+config file. Its Settings page switches some features off and on again, but only
+within what the config file allows.
 
 `phoenix-server --init` turns the dashboard on, because a new install also lets
 agents ask for access and somebody has to be able to answer. It is served where
@@ -158,7 +159,8 @@ bits, shown once). A password typed at the prompt is never printed.
 policy rule withholds from it. Rules guard values (showing, copying, setting), not
 names and details. Anyone (or any agent) who knows it, or can read it where it is
 stored, can then read the store. So it is off by default, for upgrades too, and only
-the config file turns it on: whoever has just the password cannot. Change the
+the config file allows it: whoever has just the password cannot. The Settings page
+can switch it off, and whoever has the password can switch it back on. Change the
 password if it was shared, and keep it away from agents, before turning it on.
 Off, the password can still approve an agent's request, and set a new value for a
 secret without seeing the old one.
@@ -168,7 +170,12 @@ default) and writes an audit line, which has no switch. The ping tells the owner
 a misuse; it does not prevent one. It is lost if the notification service is down,
 and someone with the password can break it by giving the secret named in
 `notify_token_ref` a new value. Both leave a line in the server log, and the new
-value one in the audit log. The address in a ping is the one in the audit log.
+value one in the audit log. Someone with the password can also switch these pings
+and the request alerts off on the Settings page. Each switch has an audit line,
+and turning an alert off always sends its own last alert first. Settings alerts
+can be switched off too (after their own last alert); later changes are then in
+the audit log only, except that turning another alert off still sends that
+alert's last one. The address in a ping is the one in the audit log.
 
 Showing values and approving access are the highest-risk actions.
 

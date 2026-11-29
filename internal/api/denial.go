@@ -50,6 +50,8 @@ const (
 // The rest are internal/machine's.
 const (
 	CodeMachineTLSRequired    = "MACHINE_TLS_REQUIRED"
+	CodeLocalServiceOff       = "LOCAL_SERVICE_OFF"
+	CodeSessionsOff           = "SESSIONS_OFF"
 	CodeCallerFactsInvalid    = "CALLER_FACTS_INVALID"
 	CodeMachineUnknown        = "MACHINE_UNKNOWN"
 	CodeMachineNotConfirmed   = "MACHINE_NOT_CONFIRMED"
@@ -150,6 +152,8 @@ var denialNextStep = map[string]string{
 
 	// Machine codes: only a human can fix any of them.
 	CodeMachineTLSRequired:          NextAskUser,
+	CodeLocalServiceOff:             NextAskUser,
+	CodeSessionsOff:                 NextAskUser,
 	CodeCallerFactsInvalid:          NextAskUser,
 	CodeMachineUnknown:              NextAskUser,
 	CodeMachineNotConfirmed:         NextAskUser,
@@ -240,10 +244,13 @@ func (s *Server) writeDataDenial(w http.ResponseWriter, r *http.Request, info *a
 			fmt.Sprintf("action %q is not permitted by session role %q", action, info.SessionRole),
 			"request a session with a role that includes this action",
 			s.denialNextStep(info, CodeActionDenied, path, action), http.StatusForbidden)
-	case "SESSION_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED":
+	case "SESSION_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED", CodeSessionsOff, CodeLocalServiceOff:
 		// The session stopped being valid while this request ran.
+		if reason == CodeSessionsOff || reason == CodeLocalServiceOff {
+			markRefused(r)
+		}
 		s.auditDenied(r, info, action, path, ip, reason)
-		handleAuthError(w, &sessionAuthError{code: reason, err: errors.New("the session is no longer valid")})
+		handleAuthError(w, &sessionAuthError{code: reason, err: errors.New(endedText(reason))})
 	case reasonTokenReplaced:
 		// The token stopped being the agent's while this request ran.
 		s.auditDenied(r, info, action, path, ip, reason)
@@ -269,6 +276,9 @@ func (s *Server) writeDataDenial(w http.ResponseWriter, r *http.Request, info *a
 			"a human revoked your temporary grant for this path",
 			"ask the user before requesting again",
 			NextAskUser, http.StatusForbidden)
+	case reasonRequestsOff: // as if the grant had not been there
+		s.auditDenied(r, info, action, path, ip, reason)
+		s.writeACLDenied(w, info, action, path)
 	case reasonIdentityChanged:
 		s.auditDenied(r, info, action, path, ip, reason)
 		writeIdentityChanged(w)
@@ -276,6 +286,17 @@ func (s *Server) writeDataDenial(w http.ResponseWriter, r *http.Request, info *a
 		s.auditDenied(r, info, action, path, ip, "acl")
 		s.writeACLDenied(w, info, action, path)
 	}
+}
+
+// endedText says why a login that was fine when the request came in no longer is.
+func endedText(reason string) string {
+	switch reason {
+	case CodeSessionsOff:
+		return errSessionsOff.Error()
+	case CodeLocalServiceOff:
+		return "the local service is switched off on this server"
+	}
+	return "the session is no longer valid"
 }
 
 // resolveDenial maps a dataAccess reason to the per-ref code and the legacy
@@ -286,8 +307,8 @@ func resolveDenial(reason string) (code, msg string) {
 		return CodeScopeExceeded, "path outside session scope"
 	case "session_action":
 		return CodeActionDenied, "action read_value not permitted by session role"
-	case "SESSION_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED":
-		return reason, "the session is no longer valid"
+	case "SESSION_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED", CodeSessionsOff, CodeLocalServiceOff:
+		return reason, endedText(reason)
 	case grant.ReasonGrantExpired:
 		return CodeGrantExpired, "access denied: temporary grant has ended"
 	case grant.ReasonGrantUsedUp:

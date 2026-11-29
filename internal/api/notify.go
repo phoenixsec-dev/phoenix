@@ -47,7 +47,8 @@ func notifyClient(timeout time.Duration) *http.Client {
 }
 
 // notifyAccessRequest starts the notification for a new request in the
-// background. cfg is the settings snapshot the request was created under.
+// background. cfg is the settings snapshot the request was created under,
+// switches included (createRequest).
 func (s *Server) notifyAccessRequest(cfg config.AccessRequestsSettings, rq grant.Request) {
 	if cfg.NotifyURL == "" {
 		return

@@ -60,9 +60,9 @@ not use bearer tokens or session tokens. Instead:
   HTML and never cached. On screen it hides after 20 seconds and when you leave
   the page or switch apps.
 - **Showing is off until its owner turns it on**, for new installs and upgrades
-  alike, and only in the config file: the dashboard has no switch for it, so a
-  stolen dashboard password cannot turn it on. See
-  [Showing and copying secrets](#showing-and-copying-secrets).
+  alike, and only the config file can allow it. The Settings page can switch
+  it off and on again within that, so a stolen dashboard password cannot go past
+  it. See [Showing and copying secrets](#showing-and-copying-secrets).
 - **Ping**: every secret shown or copied pings the owner (one ping per secret and
   login per 5 minutes).
 - **Headers**: every response forbids framing, runs only the dashboard's own
@@ -89,6 +89,7 @@ not use bearer tokens or session tokens. Instead:
 | Revoke grants | Medium | Immediate effect; does not recall values already used |
 | View audit log | Medium | Full access to audit trail |
 | View role config | Low | Read-only |
+| Switch features on the Settings page | **High** | Only what the config file allows. Recent password, audit line first, and an alert |
 
 Values and approvals are the highest-risk actions. Access-request approval goes through the API server's shared approval
 function (`ApproveAccessRequestAs`), so it applies exactly the API's
@@ -100,7 +101,7 @@ server rather than a store, and it is deliberate: one copy of the checks.
 
 - Delete secrets
 - Create or modify agents
-- Change server configuration
+- Change the config file, or go past it (see [Settings](#settings-dashboardsettings))
 - Modify ACLs or policies
 
 ## Transport security
@@ -229,6 +230,7 @@ Add the hash to your server config:
 | `trusted_proxies` | `[]string` | Reverse proxies (IPs or CIDRs) whose `X-Forwarded-For` is believed. Unset: nobody. See [TLS reverse proxy](#network-access-tls-reverse-proxy) |
 | `reveal` | `bool` | Show and copy secret values (default `false`) |
 | `notify_on_reveal` | `bool` | Ping the owner when a value is shown or copied (default `true`) |
+| `settings_path` | `string` | Where the Settings page saves what it switched off (default: `dashboard-settings.json` next to the ACL file) |
 
 `password_hash` is required (generate it with `phoenix-server
 --hash-password`). The old `pin` field was removed: it stored a short
@@ -269,8 +271,8 @@ login that did it. Never the value. One ping covers the same secret and login fo
 `access_requests.notify_url` (with its token and link settings), also when access
 requests are off. `notify_include_paths` does not apply: the secret's name is
 always in it, so anyone who can read the notification topic sees the name. Turn
-the ping off with `"notify_on_reveal": false`; request notifications are not
-affected. The audit line is always written and has no switch. A ping that fails
+the ping off with `"notify_on_reveal": false` or on the Settings page (Look
+alerts); request notifications are not affected. The audit line is always written and has no switch. A ping that fails
 never stops anything; the server logs it and the next show or copy tries again.
 With no `notify_url` the page says once that nobody is pinged.
 
@@ -386,6 +388,66 @@ Read-only cards for each configured role: name, namespace pills, action
 pills, bootstrap trust pills, and flags for seal key, max TTL, and
 attestation requirements.
 
+### Settings (`/dashboard/settings`)
+
+Every feature in plain words: whether it is on, what it does, where that comes
+from, what else is missing (such as a `notify_url` for alerts), and the exact
+config line that changes it. `phoenix status` shows admins the same list.
+
+**The config file allows; the page switches within it.** Every switch moves its
+feature to the safe side only: off for something that gives access, on for a
+protection the config leaves off. The page can undo its own switch, but a stolen
+dashboard password cannot get past what the config allows.
+
+| Switch | There when the config | Switched to the safe side |
+|--------|-----------------------|---------------------------|
+| Find secrets | has the dashboard on | The secrets pages are closed; nothing is shown or changed there |
+| Add and change secrets | has the dashboard on and Phoenix's own file | Read-only |
+| Show and copy secrets | has `dashboard.reveal: true` | Nothing is shown or copied |
+| Access requests | has `access_requests.enabled: true` | No requests or approvals; access approved for a time and open SSH logins stop; Always rules keep working |
+| Always as an answer | allows access requests | Only new Always answers stop |
+| Sealed delivery only | allows access requests and has `require_sealed: false` | On: answers from now on are sealed |
+| Same machine only | allows access requests and has `bind_source_ip: false` | On: answers from now on work only from the asking address |
+| Answering from the command line | lists `approvers` | Only the dashboard answers |
+| Request, look and settings alerts | has a `notify_url` (look alerts: `notify_on_reveal` not `false`) | No message. Turning one off sends a last one first |
+| Secret names in request alerts | has `notify_include_paths: true` | The names are left out |
+| Link in alerts | has a `notify_dashboard_url` | The link is left out |
+| Agent sessions and roles | has `session.enabled: true` | No new sessions; session tokens get `SESSIONS_OFF` until it is on again, also for a read already under way |
+| SSH logins | has `ssh_ca.enabled: true` | Nothing is signed; open logins end within about 30 seconds |
+| Local service | always | Every machine's local service gets `LOCAL_SERVICE_OFF` (its callers see `NOT_SET_UP`), also for a read already under way |
+| Reverse proxies | lists `trusted_proxies` | `X-Forwarded-For` is ignored; every visitor counts as the proxy |
+
+No switch: the audit log (always written), the dashboard and HTTPS (switching
+them off here could lock the page out), plain HTTP (the server's own tools use
+it), agent tokens (everybody signs in with one), policy rules and the deny list
+(only the config file holds them), the alert token (alerts without it could go
+to anyone), where the secrets are kept, and browser notifications (each browser
+decides). Their rows give the config line instead. Where following that line
+would make the server refuse the config, because something else in it is wrong,
+the row names what to fix first.
+
+Each change needs the password typed in the last 5 minutes, is written to the
+audit log first, and sends an alert wherever `notify_url` points, unless settings
+alerts are switched off. Turning an alert off sends that alert before it stops. An alert
+that fails does not block the change; the page and the audit log say it failed.
+Without a `notify_url` nobody is alerted, and the page says so.
+
+A change takes effect at once, without a restart. A secret being read or a
+request being answered at that moment is checked again before anything is handed
+over or saved. An open request card gains or loses its Always button within
+seconds; tapping an old one is refused. An alert about something that happened
+while alerts were on is still sent. The config file is read at start, so a change there needs a
+restart.
+
+**Where it is saved:** `dashboard-settings.json` next to the ACL file (mode 0600),
+only what was switched. There is no file until something is switched, so a
+read-only config is fine but the data folder must be writable. Deleting the file
+and restarting undoes every switch. A server older than v0.26.0 ignores it, so
+after a downgrade everything the config allows is on. If the file cannot be read,
+the server starts with every switch on its safe side (alerts and the link in
+them stay on), logs a warning, and the page says so; the first change writes a new file.
+Don't edit it by hand: any other layout counts as damaged.
+
 ## Audit trail
 
 All dashboard actions are logged to the same audit trail as API actions.
@@ -404,12 +466,15 @@ All dashboard actions are logged to the same audit trail as API actions.
 | `dashboard.logout` | allowed | `dashboard@<ip>` | Explicit logout |
 | `dashboard.auth` | denied | `dashboard` | Expired, invalid, or signed-out cookie |
 | `dashboard.csrf` | denied | `dashboard` | CSRF token mismatch on a POST action, or a POST from another site (`cross_site_request`) |
+| `settings.change.attempt` | allowed | `dashboard@<ip>` | A switch on the Settings page is about to change (path = the switch, metadata `to`) |
+| `settings.change` | allowed / denied | `dashboard@<ip>` | It changed, or was refused (`not_allowed_by_config`, `signed_out`, `password_too_old`, `store_write_failed`). Metadata `saved: unconfirmed` when the disk could not confirm it, `replaces_damaged_file` when the old file could not be read |
+| `settings.alert` | denied | `dashboard@<ip>` | The alert about a change could not be sent (`alert_failed`) |
 | `session.revoke` | allowed | `dashboard@<ip>` | Session revoked |
 | `access_request.approved` / `.denied` | allowed | `dashboard@<ip>` | Access request decided (plus an `.attempt` line before it) |
 | `access_request.approve` | denied | `dashboard@<ip>` | Approval refused by a re-check (reason = code) |
 | `grant.revoked` | allowed | `dashboard@<ip>` | Grant revoked |
 
-The secrets actions, `dashboard.login` and `dashboard.reauth` carry metadata
+The secrets and settings actions, `dashboard.login` and `dashboard.reauth` carry metadata
 `dashboard.login`: the ID of the login that did it, the same on every line.
 
 Post-login actions use `dashboard@<client_ip>` for per-operator forensic
@@ -443,7 +508,7 @@ Use this checklist when enabling the dashboard on an existing Phoenix server.
 
 6. Open browser, verify login page loads at `/dashboard/login`
 
-7. Login, verify all pages render (overview, secrets, approvals, grants, sessions, audit, roles), and
+7. Login, verify all pages render (overview, secrets, approvals, grants, sessions, audit, roles, settings), and
    open a secret. With `reveal` on, press Show and check that the ping arrives
 
 8. Test approval flow end-to-end if access requests are on:

@@ -34,6 +34,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/op"
 	"github.com/phoenixsec/phoenix/internal/policy"
 	"github.com/phoenixsec/phoenix/internal/session"
+	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/sshca"
 	"github.com/phoenixsec/phoenix/internal/store"
 	"github.com/phoenixsec/phoenix/internal/transport"
@@ -249,6 +250,14 @@ func main() {
 		log.Printf("  Policy: %s (%d rules)", cfg.Policy.Path, len(pe.Rules()))
 	}
 
+	// What the dashboard's Settings page switched off. It applies whether or not
+	// the dashboard is on now.
+	switches := settings.Open(cfg.SettingsStorePath())
+	logSwitches(switches)
+	shownConfig := realConfigPath(resolveConfigPath(*configPath))
+	features := func() settings.List { return settings.Features(cfg, switches, shownConfig) }
+	srv.SetSettings(switches, features)
+
 	// Initialize session identity if enabled
 	var sessionStore *session.Store
 	if cfg.Session.Enabled {
@@ -273,7 +282,7 @@ func main() {
 		}
 		srv.SetSessionRoles(cfg.Session.Roles)
 		defer sessionStore.Stop()
-		log.Printf("  Sessions: enabled (roles=%d, ttl=%s, saved in %s, %d loaded)",
+		log.Printf("  Sessions: %s (roles=%d, ttl=%s, saved in %s, %d loaded)", onUnless(switches.Off(settings.Sessions)),
 			len(cfg.Session.Roles), sessionTTL, cfg.SessionStorePath(), sessionStore.ActiveCount())
 		if sessionSigningKey == nil {
 			log.Printf("  WARNING: no master key (backend %s): role sessions use a random key and end at every restart; clients re-mint", cfg.Backend())
@@ -295,7 +304,8 @@ func main() {
 	defer stopGrants()
 	go grantStore.Run(grantCtx, 30*time.Second)
 	go a.RetrySaves(grantCtx, 30*time.Second)
-	logAccessRequests(cfg, a)
+	logAccessRequests(cfg, a, switches, srv.AccessRequestSettings())
+	logNotifyToken(cfg)
 	// Machines that run the local service. Always on: where --init did not make
 	// the file, adding the first machine does.
 	srv.SetMachineStore(machines)
@@ -309,7 +319,8 @@ func main() {
 			log.Fatalf("loading SSH CA key: %v", err)
 		default:
 			srv.SetSSHCA(ca, cfg.SSHCAHosts())
-			log.Printf("SSH certificates: enabled for %d host(s), new key=%v, CA %s", len(cfg.SSHCA.Hosts), created, sshca.PublicKey(ca))
+			log.Printf("SSH certificates: %s for %d host(s), new key=%v, CA %s", onUnless(switches.Off(settings.SSHLogins) || !srv.AccessRequestSettings().Enabled),
+				len(cfg.SSHCA.Hosts), created, sshca.PublicKey(ca))
 		}
 	}
 
@@ -328,7 +339,9 @@ func main() {
 			Access:       srv,
 			Machines:     machines,
 			Notify:       srv,
-			ConfigPath:   realConfigPath(resolveConfigPath(*configPath)),
+			Settings:     switches,
+			Features:     features,
+			ConfigPath:   shownConfig,
 		}
 		dash, err := dashboard.New(cfg.Dashboard, deps)
 		if err != nil {
@@ -336,7 +349,7 @@ func main() {
 		}
 		srv.SetDashboard(dash)
 		log.Printf("  Dashboard: enabled at /dashboard/")
-		logReveal(cfg)
+		logReveal(cfg, switches)
 	}
 
 	log.Printf("Phoenix server starting on %s", cfg.Server.Listen)
@@ -912,21 +925,28 @@ func openGrantStore(cfg *config.Config, a *acl.ACL, al *audit.Logger) (*grant.St
 
 // logAccessRequests prints the request-use status and the startup warnings
 // from plan section 6 (unknown approver names; nobody able to approve), plus
-// the notify hook summary and its plain-http token warning.
-func logAccessRequests(cfg *config.Config, a *acl.ACL) {
-	set := cfg.AccessRequestsSettings()
-	if !set.Enabled {
-		log.Printf("  Access requests: disabled (grants file: %s)", set.StorePath)
+// the notify hook summary. eff is what is in force, the Settings page's
+// switches included.
+func logAccessRequests(cfg *config.Config, a *acl.ACL, switches *settings.Store, eff config.AccessRequestsSettings) {
+	if !cfg.AccessRequestsSettings().Enabled {
+		log.Printf("  Access requests: disabled (grants file: %s)", eff.StorePath)
 		return
 	}
-	log.Printf("  Access requests: enabled (grants file: %s, approvers=%d, sealed=%v)",
-		set.StorePath, len(set.Approvers), set.RequireSealed)
-	for _, name := range set.Approvers {
+	state := "enabled"
+	if switches.Off(settings.Requests) {
+		state = "off on the Settings page"
+	}
+	set := eff
+	log.Printf("  Access requests: %s (grants file: %s, approvers=%d, sealed=%v)",
+		state, set.StorePath, len(set.Approvers), set.RequireSealed)
+	for _, name := range cfg.AccessRequestsSettings().Approvers {
 		if _, err := a.GetAgent(name); err != nil {
 			log.Printf("WARNING: access_requests.approvers: %q is not an agent in the ACL", name)
 		}
 	}
-	if set.NotifyURL != "" {
+	if set.NotifyURL != "" && switches.Off(settings.RequestAlerts) {
+		log.Printf("  Access request notifications: off on the Settings page")
+	} else if set.NotifyURL != "" {
 		// Host only: an ntfy topic name in the path works like a password.
 		host := "?"
 		if u, err := url.Parse(set.NotifyURL); err == nil {
@@ -934,9 +954,6 @@ func logAccessRequests(cfg *config.Config, a *acl.ACL) {
 		}
 		log.Printf("  Access request notifications: on (host %s, paths=%v, link=%v)",
 			host, set.NotifyIncludePaths, set.NotifyDashboardURL != "")
-		if set.NotifyTokenRef != "" && transport.IsPlaintextNonLoopbackURL(set.NotifyURL) {
-			log.Printf("WARNING: access_requests.notify_url uses plain http:// with notify_token_ref set: the notify token crosses the network unencrypted; use https://")
-		}
 	}
 	if !cfg.Dashboard.Enabled && len(set.Approvers) == 0 {
 		// Worded without "dashboard": e2e scenario 19 checks that the startup
@@ -945,24 +962,57 @@ func logAccessRequests(cfg *config.Config, a *acl.ACL) {
 	}
 }
 
+// logNotifyToken warns when the notify token would cross the network readable.
+// Requests, secrets shown and changes on the Settings page all send it.
+func logNotifyToken(cfg *config.Config) {
+	set := cfg.AccessRequestsSettings()
+	if (set.Enabled || cfg.Dashboard.Enabled) && set.NotifyTokenRef != "" && transport.IsPlaintextNonLoopbackURL(set.NotifyURL) {
+		log.Printf("WARNING: access_requests.notify_url uses plain http:// with notify_token_ref set: the notify token crosses the network unencrypted; use https://")
+	}
+}
+
+// onUnless is "enabled", or what the Settings page made of it.
+func onUnless(off bool) string {
+	if off {
+		return "off on the Settings page"
+	}
+	return "enabled"
+}
+
+// logSwitches says at startup what the Settings page switched off, or that its
+// file cannot be used.
+func logSwitches(switches *settings.Store) {
+	off, on := switches.SwitchedOff(), switches.SwitchedOn()
+	if p := switches.Problem(); p != "" {
+		log.Printf("WARNING: the settings file %s can't be used: %s. On the safe side until set again on the Settings page: off %v, on %v",
+			switches.Path(), p, off, on)
+		return
+	}
+	if len(off)+len(on) > 0 {
+		log.Printf("  Settings: switched on the Settings page: off %v, on %v (%s)", off, on, switches.Path())
+	}
+}
+
 // logReveal says at startup whether the dashboard may show secrets, and
 // whether doing so pings the owner.
-func logReveal(cfg *config.Config) {
+func logReveal(cfg *config.Config, switches *settings.Store) {
 	if !cfg.Dashboard.Reveal {
 		log.Printf("  Dashboard: showing secrets is off (dashboard.reveal)")
+		return
+	}
+	if switches.Off(settings.Reveal) || switches.Off(settings.FindSecrets) {
+		log.Printf("  Dashboard: showing secrets is off (Settings page)")
 		return
 	}
 	set := cfg.AccessRequestsSettings()
 	ping := "pings the owner"
 	switch {
+	case switches.Off(settings.RevealAlerts):
+		ping = "pings nobody (switched off on the Settings page)"
 	case !cfg.Dashboard.NotifyOnRevealEnabled():
 		ping = "pings nobody (dashboard.notify_on_reveal is off)"
 	case set.NotifyURL == "":
 		ping = "pings nobody (access_requests.notify_url is not set)"
 	}
 	log.Printf("  Dashboard: showing secrets is ON; a secret shown or copied %s", ping)
-	// With access requests on, logAccessRequests already says this.
-	if !set.Enabled && cfg.Dashboard.NotifyOnRevealEnabled() && set.NotifyTokenRef != "" && transport.IsPlaintextNonLoopbackURL(set.NotifyURL) {
-		log.Printf("WARNING: access_requests.notify_url uses plain http:// with notify_token_ref set: the notify token crosses the network unencrypted; use https://")
-	}
 }

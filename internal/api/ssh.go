@@ -11,6 +11,7 @@ import (
 
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/grant"
+	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/sshca"
 )
 
@@ -42,10 +43,26 @@ func (s *Server) sshRoutes() {
 	s.mux.HandleFunc("GET /v1/ssh/machines", s.handleSSHMachines)
 }
 
+// sshOn reports whether SSH logins are configured and not switched off on the
+// Settings page. Off, nothing is signed and every open login is told no.
+func (s *Server) sshOn() bool {
+	return s.sshCA != nil && !s.switches.Off(settings.SSHLogins)
+}
+
+// sshHostKnown is sshRequestAllowed without the switch: one configured machine.
+func (s *Server) sshHostKnown(paths []string) bool {
+	if s.sshCA == nil || len(paths) != 1 {
+		return false
+	}
+	name, ok := strings.CutPrefix(paths[0], sshPathPrefix)
+	_, known := s.sshHosts[name]
+	return ok && known
+}
+
 // sshRequestAllowed checks a login request: one configured machine per request,
 // so one approval can never carry a second machine or a secret along with it.
 func (s *Server) sshRequestAllowed(paths []string) bool {
-	if s.sshCA == nil || len(paths) != 1 {
+	if !s.sshOn() || len(paths) != 1 {
 		return false
 	}
 	name, ok := strings.CutPrefix(paths[0], sshPathPrefix)
@@ -58,7 +75,7 @@ func (s *Server) sshRequestAllowed(paths []string) bool {
 
 // sshHostFromRequest answers 404 unless host is a configured machine.
 func (s *Server) sshHostFromRequest(w http.ResponseWriter, name string) (config.SSHHost, bool) {
-	if s.sshCA != nil {
+	if s.sshOn() {
 		if h, ok := s.sshHosts[name]; ok {
 			return h, true
 		}
@@ -145,6 +162,14 @@ func (s *Server) denySSHSign(w http.ResponseWriter, r *http.Request, info *authI
 		s.auditDeniedMetadata(info, "ssh.sign", path, ip, reason, callerAuditMetadata(r))
 		writeAccessError(w, CodeRequestsDegraded, "your approval could not be used right now; no certificate was issued", http.StatusServiceUnavailable)
 		return
+	case reasonSSHOff:
+		s.auditDeniedMetadata(info, "ssh.sign", path, ip, reason, callerAuditMetadata(r))
+		writeAccessError(w, CodeNotFound, "no such SSH host on this server", http.StatusNotFound)
+		return
+	case reasonRequestsOff:
+		s.auditDeniedMetadata(info, "ssh.sign", path, ip, reason, callerAuditMetadata(r))
+		writeAccessError(w, CodeRequestsDisabled, "access requests are turned off on this server", http.StatusNotImplemented)
+		return
 	case grant.ReasonGrantRevoked:
 		code, step, detail = CodeGrantRevoked, NextAskUser, "a human revoked your access to this machine"
 	default:
@@ -181,7 +206,7 @@ func (s *Server) handleSSHMachines(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	s.auditAllowed(r, info, "ssh.list", sshPathPrefix, ip)
 	machines := []map[string]any{}
-	if s.sshCA == nil {
+	if !s.sshOn() {
 		jsonOK(w, map[string]any{
 			"agent": info.Agent, "enabled": false, "machines": machines,
 			"note": "SSH certificates are not enabled on this server",

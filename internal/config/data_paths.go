@@ -58,6 +58,7 @@ func (c *Config) dataFiles() []dataFile {
 		{field: "audit.path", path: c.Audit.Path, written: true, locks: auditLock, archives: c.AuditRotateBytes() > 0},
 		{field: grantsField, path: c.GrantStorePath(), written: true, locks: lock},
 		{field: "machines file", path: c.MachineStorePath(), written: true, locks: lock},
+		{field: "dashboard settings file", path: c.SettingsStorePath(), written: true, locks: lock},
 		{field: "config file", path: c.file},
 		{field: "policy.path", path: c.Policy.Path},
 		{field: "https_listener.cert", path: c.HTTPSListener.Cert},

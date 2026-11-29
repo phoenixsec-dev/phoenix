@@ -135,6 +135,15 @@ phoenix status
 Shows server health, secret count, agent count, policy summary, and recent
 audit activity. Use this to verify what an agent has set up.
 
+`Settings:` lists every feature: on or off, the config setting behind it, and
+what else is missing. "a person's switch" means someone can switch it on the
+dashboard's Settings page at once; everything else is a line in the server's
+config file, then a restart. Never switch one yourself, and never ask for the
+dashboard password. A feature set by "Settings page" was switched by a person on
+purpose: ask them, do not work around it. The same goes for `SESSIONS_OFF` (your
+session works again once a person switches sessions on; do not mint around it)
+and a local service that answers `NOT_SET_UP` while its owner has it switched off.
+
 ### Show attestation policy for a path
 
 ```bash
