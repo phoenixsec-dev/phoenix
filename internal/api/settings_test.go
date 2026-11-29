@@ -14,6 +14,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/crypto"
 	"github.com/phoenixsec/phoenix/internal/grant"
+	"github.com/phoenixsec/phoenix/internal/machine"
 	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/store"
 )
@@ -281,6 +282,76 @@ func TestLocalServiceSwitchedOff(t *testing.T) {
 	e.want(e.resolve("test/a"), http.StatusServiceUnavailable, CodeLocalServiceOff)
 	sw.Set(settings.LocalService, true)
 	e.want(e.resolve("test/a"), 200, "")
+}
+
+// Switched off before a machine asks, the refusal still has one audit line,
+// naming the machine: the switch is checked after the key and address.
+func TestLocalServiceSwitchedOffIsAudited(t *testing.T) {
+	e := newMachineEnv(t, false)
+	sw := settings.Open(filepath.Join(t.TempDir(), "s.json"))
+	e.srv.SetSettings(sw, nil)
+	sw.Set(settings.LocalService, false)
+	before := e.auditCount()
+	a := e.resolve("test/a")
+	e.want(a, http.StatusServiceUnavailable, CodeLocalServiceOff)
+	ref, _ := a.json()["ref"].(string)
+	if ref == "" {
+		t.Fatal("the answer names no audit line")
+	}
+	var found []audit.Entry
+	for _, l := range e.lines(audit.QueryOptions{})[before:] {
+		if l.Reason == CodeLocalServiceOff {
+			found = append(found, l)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("%d lines", len(found))
+	}
+	if l := found[0]; l.Metadata["ref"] != ref || l.Metadata["machine"] != e.id || l.Caller.Host != "nas" {
+		t.Errorf("line %+v", l)
+	}
+}
+
+// Switched off, a key or address that fails is answered as when on; a machine
+// whose key and address check out gets LOCAL_SERVICE_OFF and one audit line,
+// a pending one on its config from its enrolment address too.
+func TestLocalServiceOffAfterKeyAndAddress(t *testing.T) {
+	e := newMachineEnv(t, false)
+	sw := settings.Open(filepath.Join(t.TempDir(), "s.json"))
+	e.srv.SetSettings(sw, nil)
+	add, err := e.store.Add("box", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := machine.NewKey()
+	if _, err := e.store.Enroll(add.Code, crypto.HashToken(pending), "box", localAddr); err != nil {
+		t.Fatal(err)
+	}
+	sw.Set(settings.LocalService, false)
+	as := func(id, key string) http.Header {
+		h := e.headers("")
+		h.Set("Authorization", "PhoenixMachine "+id+":"+key)
+		return h
+	}
+	for _, c := range []struct {
+		name   string
+		h      http.Header
+		code   int
+		denial string
+	}{
+		{"wrong key", as(e.id, machine.NewKey()), http.StatusUnauthorized, CodeMachineUnknown},
+		{"active", as(e.id, e.key), http.StatusServiceUnavailable, CodeLocalServiceOff},
+		{"pending from its enrolment address", as(add.ID, pending), http.StatusServiceUnavailable, CodeLocalServiceOff},
+	} {
+		e.srv.machineRL = newRateLimiter()
+		n := e.auditCount()
+		a := e.send("GET", "/v1/machine/config", c.h, "")
+		e.want(a, c.code, c.denial)
+		lines := e.lines(audit.QueryOptions{})
+		if got := e.auditCount() - n; got != 1 || lines[len(lines)-1].Metadata["ref"] != a.json()["ref"] {
+			t.Errorf("%s: %d audit lines, last %+v", c.name, got, lines[len(lines)-1])
+		}
+	}
 }
 
 // A request already under way meets the switch at its last step.
