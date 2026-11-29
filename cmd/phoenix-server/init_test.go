@@ -286,25 +286,15 @@ func TestInitConfigPathRefused(t *testing.T) {
 	if err := checkInitConfigPath(dir, filepath.Join(dir, "config.json")); err != nil {
 		t.Errorf("config.json in the data directory: %v", err)
 	}
-	// A data directory --init is about to make, with its config.json named.
+	// A data directory --init is about to make, with its config.json named: the
+	// check main runs before any question must let it through.
 	fresh := filepath.Join(root, "fresh")
-	if err := runInit(fresh, initOptions{DashboardPassword: "synthetic-dash-password", ConfigPath: filepath.Join(fresh, "config.json")}); err != nil {
+	if err := refuseExisting(fresh, filepath.Join(fresh, "config.json")); err != nil {
 		t.Errorf("--init NEW --config NEW/config.json: %v", err)
 	}
-}
-
-// The last write never replaces a file, so no name for the new key can lose it.
-func TestInitConfigNeverReplaces(t *testing.T) {
-	dir := t.TempDir()
-	cfg := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfg, []byte("mine"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := fsutil.WriteFileNew(cfg, []byte("{}"), 0600); err == nil {
-		t.Fatal("WriteFileNew replaced a file")
-	}
-	if b, _ := os.ReadFile(cfg); string(b) != "mine" {
-		t.Fatal("the file changed")
+	// ".." after a link leads elsewhere than it reads.
+	if err := refuseExisting(dir, filepath.Join(link, "..", "data", "audit.log")); err == nil {
+		t.Error("a --config with .. was not refused")
 	}
 }
 

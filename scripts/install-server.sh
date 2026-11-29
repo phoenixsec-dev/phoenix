@@ -33,6 +33,9 @@ GUIDE="https://github.com/$REPO/blob/main/docs/single-machine.md"
 MARK="# Installed by Phoenix scripts/install-server.sh"
 # What this script made, kept through --uninstall so --purge removes only that.
 RECORD=$CONFIG_DIR/install-server.record
+# Where the docs keep this script: only root can change it there.
+SELF=/root/install-server.sh
+SELF_URL="https://raw.githubusercontent.com/$REPO/main/scripts/install-server.sh"
 TMP=""
 
 die() { printf 'install-server: %s\n' "$*" >&2; exit 1; }
@@ -88,15 +91,23 @@ check_login() {
   printf 'To make it a wall:\n'
   for line in "${fixes[@]}"; do printf '  - %s\n' "$line"; done
   printf 'A NOPASSWD rule for one command can still be a way to root (an editor, a package manager).\n'
-  printf 'Then check again: sudo bash %s --check %s\n' "$0" "$login"
+  printf 'Then check again: sudo bash %s --check %s\n' "$SELF" "$login"
   return 3
 }
 
 # ours: the unit is one this script wrote.
 ours() { [[ -f "$UNIT" ]] && grep -qxF "$MARK" "$UNIT"; }
 
-# recorded KEY: the record says KEY=yes.
-recorded() { [[ -f "$RECORD" && ! -L "$RECORD" ]] && grep -qx "$1=yes" "$RECORD"; }
+# record_trusted: the record is a plain file only root can have written, in a
+# folder only root can change.
+record_trusted() {
+  [[ -d "$CONFIG_DIR" && ! -L "$CONFIG_DIR" && -f "$RECORD" && ! -L "$RECORD" ]] || return 1
+  [[ "$(stat -c %u "$CONFIG_DIR")" == 0 && "$(stat -c %u "$RECORD")" == 0 ]] || return 1
+  (( (8#$(stat -c %a "$CONFIG_DIR") & 8#022) == 0 && (8#$(stat -c %a "$RECORD") & 8#022) == 0 ))
+}
+
+# recorded KEY[=VALUE]: the trusted record has the line KEY=yes (or KEY=VALUE).
+recorded() { record_trusted && grep -qx "$1$([[ "$1" == *=* ]] || printf '=yes')" "$RECORD"; }
 
 # write_record notes that this script installed here, and whether it made the
 # login and group (MADE_LOGIN, MADE_GROUP), keeping what an earlier run noted.
@@ -104,8 +115,9 @@ write_record() {
   local login=no group=no
   if recorded login_created || [[ "${MADE_LOGIN:-}" == 1 ]]; then login=yes; fi
   if recorded group_created || [[ "${MADE_GROUP:-}" == 1 ]]; then group=yes; fi
-  printf 'installed=yes\nlogin_created=%s\ngroup_created=%s\n' "$login" "$group" >"$TMP/record"
-  install -o root -g root -m 0600 "$TMP/record" "$RECORD"
+  [[ ! -e "$RECORD" || -f "$RECORD" ]] || die "$RECORD is not a plain file; remove it"
+  printf 'installed=yes\nlogin_created=%s\nlogin_uid=%s\ngroup_created=%s\n' "$login" "$(id -u "$NAME")" "$group" >"$TMP/record"
+  install -o root -g root -m 0600 -T "$TMP/record" "$RECORD"
 }
 
 # uninstall removes the service and the programs this script installed, and
@@ -118,22 +130,34 @@ uninstall() {
   systemctl daemon-reload || return 2
 }
 
+# no_mounts stops when anything is mounted at or under Phoenix's folders: it
+# holds something else's files.
+no_mounts() {
+  local mounts
+  mounts="$(awk -v a="$CONFIG_DIR" -v b="$DATA" '$5 == a || $5 == b || index($5, a "/") == 1 || index($5, b "/") == 1 {print $5}' /proc/self/mountinfo)"
+  [[ -z "$mounts" ]] || die "these are mounted inside Phoenix's folders: ${mounts//$'\n'/ }; unmount them first. Nothing was deleted"
+}
+
 # purge removes everything this script made, after a typed confirmation.
 purge() {
-  local answer="" rc=0 mounts
+  local answer="" rc=0
   ours || recorded installed || die "nothing here was installed by this script (no $UNIT or $RECORD from it); nothing was deleted"
+  if ! ours; then
+    # Only the record says this was ours: the unit must be gone, as --uninstall leaves it.
+    [[ ! -e "$UNIT" ]] || die "$UNIT is not from this script; nothing was deleted"
+    ! systemctl is-active --quiet "$NAME.service" || die "a $NAME service is running that this script did not install; nothing was deleted"
+  fi
   for path in "$CONFIG_DIR" "$DATA"; do
     [[ ! -L "$path" ]] || die "$path is a link, not a folder; remove it yourself"
   done
-  # A mount at or under either folder holds something else's files.
-  mounts="$(awk -v a="$CONFIG_DIR" -v b="$DATA" '$5 == a || $5 == b || index($5, a "/") == 1 || index($5, b "/") == 1 {print $5}' /proc/self/mountinfo)"
-  [[ -z "$mounts" ]] || die "these are mounted inside Phoenix's folders: ${mounts//$'\n'/ }; unmount them first. Nothing was deleted"
+  no_mounts
   printf 'This deletes %s and %s: every secret, the master key and the audit log.\n' "$DATA" "$CONFIG_DIR"
   printf 'There is no undo. Type "delete everything" to go on: '
   read -r answer || true
   [[ "$answer" == "delete everything" ]] || die "nothing was deleted"
+  no_mounts # again: the prompt may have waited a long time
   local login=no group=no
-  if recorded login_created; then login=yes; fi
+  if recorded login_created && id "$NAME" >/dev/null 2>&1 && recorded "login_uid=$(id -u "$NAME")"; then login=yes; fi
   if recorded group_created; then group=yes; fi
   uninstall || rc=$?
   [[ "$rc" != 2 ]] || die "stopping or removing the service failed (above); nothing else was deleted"
@@ -304,7 +328,8 @@ start_service() {
 # rollback puts back the programs and unit saved in $TMP/old and starts them.
 # Only called when there was an old unit.
 rollback() {
-  systemctl stop "$NAME.service" || true
+  systemctl stop "$NAME.service" || return 1
+  ! systemctl is-active --quiet "$NAME.service" || return 1
   if [[ -e "$TMP/old/phoenix-server" ]]; then install -o root -g root -m 0755 "$TMP/old/phoenix-server" "$BIN/phoenix-server" || return 1; fi
   if [[ -e "$TMP/old/phoenix" ]]; then install -o root -g root -m 0755 "$TMP/old/phoenix" "$BIN/phoenix" || return 1; fi
   install -o root -g root -m 0644 "$TMP/old/unit" "$UNIT" || return 1
@@ -318,14 +343,19 @@ rollback() {
 keep_backup() {
   local to
   to="/var/backups/phoenix-install-server-$(date +%Y%m%d-%H%M%S)"
-  mkdir -m 0700 "$to" && cp -p "$TMP/old/"* "$to/" && printf 'install-server: the old programs and unit are kept in %s\n' "$to" >&2
+  if mkdir -m 0700 "$to" && cp -p "$TMP/old/"* "$to/"; then
+    printf 'install-server: the old programs and unit are kept in %s\n' "$to" >&2
+  else
+    printf 'install-server: the old programs and unit are still in %s\n' "$TMP/old" >&2
+    TMP="" # not deleted at exit
+  fi
 }
 
 # wait_healthy waits up to 30 seconds for the service to answer, then checks
 # the answer was its own: a second later the same process still runs, never
 # restarted. A server that could not get its address exits at once.
 wait_healthy() {
-  local url i pid restarts
+  local url i pid restarts port
   url="$(health_url)"
   for i in $(seq 1 60); do
     pid="$(systemctl show -p MainPID --value "$NAME.service")"
@@ -333,8 +363,13 @@ wait_healthy() {
     if [[ "$pid" != 0 ]] && systemctl is-active --quiet "$NAME.service" && curl -fsS --max-time 2 -o /dev/null "$url" 2>/dev/null; then
       sleep 1
       systemctl is-active --quiet "$NAME.service" && [[ "$(systemctl show -p MainPID --value "$NAME.service")" == "$pid" ]] &&
-        [[ "$(systemctl show -p NRestarts --value "$NAME.service")" == "$restarts" ]] && return 0
-      return 1
+        [[ "$(systemctl show -p NRestarts --value "$NAME.service")" == "$restarts" ]] || return 1
+      # Where ss is there, the listening socket itself must be Phoenix's.
+      if command -v ss >/dev/null; then
+        port="${url##*:}"; port="${port%%/*}"
+        ss -Hltnp "sport = :$port" | grep -q "pid=$pid," || { printf 'install-server: another program, not Phoenix, answers on port %s\n' "$port" >&2; return 1; }
+      fi
+      return 0
     fi
     [[ "$i" -lt 60 ]] && sleep 0.5
   done
@@ -365,20 +400,25 @@ first_init() {
     die "setup stopped; nothing is running. Fix what it said and run this again"
   fi
   # Releases before 0.27 ignore --config with --init and write it next to the data.
-  # The folder is root's again first: from then on the phoenix login cannot
-  # swap what is in it, so the checks below hold for the chown after them.
-  chown root:"$NAME" "$CONFIG_DIR"
-  chmod 0750 "$CONFIG_DIR"
   if [[ ! -e "$CONFIG" && ! -L "$CONFIG" ]]; then
-    # Read as phoenix, never followed by root.
-    as_phoenix cat "$DATA/config.json" >"$TMP/config" || die "no config after setup; nothing is running"
-    install -o root -g "$NAME" -m 0640 "$TMP/config" "$CONFIG"
+    publish_config "$DATA/config.json" || die "no config after setup; nothing is running"
     as_phoenix rm -f "$DATA/config.json"
     printf '(This version wrote the config into %s; it is now %s.)\n' "$DATA" "$CONFIG"
+  else
+    publish_config "$CONFIG" || die "cannot read $CONFIG after setup; nothing is running"
   fi
-  [[ -f "$CONFIG" && ! -L "$CONFIG" && "$(stat -c %h "$CONFIG")" == 1 ]] || die "$CONFIG is not a plain file after setup; nothing is running"
-  chown root:"$NAME" "$CONFIG"
-  chmod 0640 "$CONFIG"
+}
+
+# publish_config SRC makes $CONFIG a new file of root's (group phoenix, 0640)
+# with SRC's content. The folder is root's first, so nothing can be swapped in
+# it; SRC is read as phoenix, so root never follows a path phoenix chose; and
+# the new file is a new inode, so nothing still holding the old one open can
+# change the config.
+publish_config() {
+  chown root:"$NAME" "$CONFIG_DIR" && chmod 0750 "$CONFIG_DIR" || return 1
+  as_phoenix cat "$1" >"$TMP/config" || return 1
+  install -o root -g "$NAME" -m 0640 -T "$TMP/config" "$CONFIG_DIR/.config.new" || return 1
+  mv -fT "$CONFIG_DIR/.config.new" "$CONFIG"
 }
 
 # install_or_upgrade is the default mode.
@@ -404,7 +444,8 @@ install_or_upgrade() {
   make_login
   install -d -o root -g "$NAME" -m 0750 "$CONFIG_DIR"
   install -d -o "$NAME" -g "$NAME" -m 0700 "$DATA"
-  [[ "$first" == 1 ]] || { chown root:"$NAME" "$CONFIG"; chmod 0640 "$CONFIG"; }
+  # A retry after a stopped first setup, or a moved install: root's own copy.
+  [[ "$first" == 1 ]] || publish_config "$CONFIG" || die "the phoenix login cannot read $CONFIG; give it group $NAME, mode 0640"
   # Next to the old programs, so the phoenix login can run the new one's check.
   install -o root -g root -m 0755 "$TMP/x/phoenix-server" "$BIN/phoenix-server.new"
   install -o root -g root -m 0755 "$TMP/x/phoenix" "$BIN/phoenix.new"
@@ -449,7 +490,7 @@ install_or_upgrade() {
   if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
     check_login "$SUDO_USER" || true
   else
-    printf '\nCheck the login your agents run as: sudo bash %s --check <login>\n' "$0"
+    printf '\nCheck the login your agents run as: sudo bash %s --check <login>\n' "$SELF"
   fi
   [[ "$first" == 1 ]] || return 0
   local url
@@ -477,7 +518,7 @@ NEXT
 case "${1:-}" in
   -h | --help) usage; exit 0 ;;
 esac
-[[ "$(id -u)" == 0 ]] || die "run it with sudo: sudo bash $0 ${*}"
+[[ "$(id -u)" == 0 ]] || die "run it as root from where only root can change it: sudo curl -fsSLo $SELF $SELF_URL, then sudo bash $SELF ${*}"
 need systemctl
 case "${1:-}" in
   "") install_or_upgrade ;;

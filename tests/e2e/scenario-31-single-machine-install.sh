@@ -47,6 +47,7 @@ RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/phoenix-e2e-s31.XXXXXX")"
 MADE_DOCKER_GROUP=""
 cleanup_root() {
   local rc=$? u
+  umount "$DATA/e2e-mount" >/dev/null 2>&1 || true # the purge test's, if it stopped there
   if [[ -e /etc/systemd/system/phoenix.service ]]; then systemctl disable --now phoenix.service >/dev/null 2>&1 || true; fi
   rm -rf /etc/systemd/system/phoenix.service /usr/local/bin/phoenix /usr/local/bin/phoenix-server /usr/local/bin/phoenix-server.new /usr/local/bin/phoenix.new /etc/phoenix "$DATA" "$SUDOERS"
   systemctl daemon-reload >/dev/null 2>&1 || true
@@ -273,6 +274,12 @@ for path in "$CONFIG" "$DATA/master.key" "$DATA/store.json" "$DATA/acl.json"; do
   [[ -e "$path" ]] || die "--uninstall removed $path"
 done
 getent passwd phoenix >/dev/null || die "--uninstall removed the login"
+# Only the record is left now: a unit this script did not write stops --purge.
+printf '[Service]\nExecStart=/bin/true\n' >/etc/systemd/system/phoenix.service
+if out="$(printf 'delete everything\n' | "$INSTALLER" --purge 2>&1)"; then die "--purge went ahead next to a foreign unit"; fi
+assert_contains "$out" "is not from this script"
+[[ -e "$DATA/master.key" ]] || die "a refused --purge deleted data"
+rm /etc/systemd/system/phoenix.service
 # Something else on Phoenix's address: no install, so nobody signs in to it.
 python3 -m http.server 9090 --bind 127.0.0.1 --directory "$RUN_DIR/release" >/dev/null 2>&1 &
 CHILDREN+=("$!")

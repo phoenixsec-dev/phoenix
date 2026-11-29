@@ -610,6 +610,12 @@ func checkInitConfigPath(dir, configPath string) error {
 	if configPath == "" {
 		return nil
 	}
+	// "link/.." is not "." to the kernel, and the checks below would clean it away.
+	for _, part := range strings.Split(filepath.ToSlash(configPath), "/") {
+		if part == ".." {
+			return fmt.Errorf("--config %s: give the path without \"..\"", configPath)
+		}
+	}
 	parent, err := filepath.Abs(filepath.Dir(configPath))
 	if err != nil {
 		return err

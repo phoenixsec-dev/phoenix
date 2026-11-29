@@ -118,6 +118,12 @@ answer clients and to send `notify_url` pings, and the clock device that
 Don't loosen it. Never add `ReadWritePaths`, `User=root` or capabilities to make
 something work; open an issue instead.
 
+Port 9090 is not reserved for Phoenix. While the service is stopped, any program
+on the machine could take it and show a page that looks like the dashboard. The
+installer checks that the listening socket is Phoenix's (with `ss`) before it
+says Phoenix runs; afterwards, `systemctl status phoenix` should say `active
+(running)` before you sign in.
+
 ## Wall or label
 
 The service keeps Phoenix's files away from every login that can't become
@@ -241,7 +247,8 @@ sudo systemctl restart phoenix
 ```
 
 Check your secrets are there (`phoenix list` with the admin token, from `sudo -i`
-with `PHOENIX_SERVER=http://127.0.0.1:9090`), then delete `~/.phoenix`: while it exists, your agents can still read the old copy
+with `PHOENIX_SERVER` set to your config's `server.listen`, by default
+`http://127.0.0.1:9090`), then delete `~/.phoenix`: while it exists, your agents can still read the old copy
 of every secret.
 
 ## Uninstall
