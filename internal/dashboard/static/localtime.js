@@ -21,18 +21,29 @@
 (function (root) {
     'use strict';
 
+    // formatter returns an Intl.DateTimeFormat, made once per language, zone
+    // and form: making one is slow, and the Audit page shows up to 500 times.
+    var formatters = {};
+    function formatter(form, locale, zone, options) {
+        var key = form + '|' + locale + '|' + zone;
+        if (!formatters[key]) {
+            formatters[key] = new Intl.DateTimeFormat(locale, Object.assign({ timeZone: zone }, options));
+        }
+        return formatters[key];
+    }
+
     // dayNumber is the calendar day of d in the zone, as a number to compare,
     // and its year.
     function dayNumber(d, zone) {
         var p = {};
-        new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: 'numeric', day: 'numeric' })
+        formatter('day', 'en-US', zone, { year: 'numeric', month: 'numeric', day: 'numeric' })
             .formatToParts(d).forEach(function (x) { p[x.type] = x.value; });
         return { day: Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day)) / 86400000, year: Number(p.year) };
     }
 
     // clock is "2:14 PM" or "14:14", as the locale writes it.
     function clock(d, opt) {
-        return new Intl.DateTimeFormat(opt.locale, { timeZone: opt.zone, hour: 'numeric', minute: '2-digit' }).format(d);
+        return formatter('clock', opt.locale, opt.zone, { hour: 'numeric', minute: '2-digit' }).format(d);
     }
 
     // short is the everyday form of d, seen at opt.now (a Date). opt.locale and
@@ -46,9 +57,9 @@
             var word = new Intl.RelativeTimeFormat(opt.locale, { numeric: 'auto' }).format(diff, 'day');
             return word + ' ' + clock(d, opt);
         }
-        var f = { timeZone: opt.zone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
+        var f = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
         if (a.year !== b.year) f.year = 'numeric';
-        return new Intl.DateTimeFormat(opt.locale, f).format(d);
+        return formatter(f.year ? 'date-year' : 'date', opt.locale, opt.zone, f).format(d);
     }
 
     // sameDay says whether two times fall on the same local day.
@@ -60,8 +71,8 @@
     // Eastern Standard Time".
     function full(d, opt) {
         opt = opt || {};
-        return new Intl.DateTimeFormat(opt.locale, {
-            timeZone: opt.zone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
+        return formatter('full', opt.locale, opt.zone, {
+            weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
             hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'long'
         }).format(d);
     }

@@ -324,8 +324,8 @@ at once. Tell the user in chat what you asked for, and that your first request
 brings a new key. A person may take up to an hour to answer (the request then
 expires), so don't sit on it: carry on with other work, and run
 `phoenix request status <req_id>` when the user says they answered, or every few
-minutes. `--wait` blocks until the answer; use it only when you have nothing
-else to do, and if your tool call times out the request stays open. The answer
+minutes. Don't use `--wait`: it blocks until a person answers, which can be an
+hour; it is for people at a terminal and for scripts. The answer
 says how far it goes, and `phoenix request status <req_id>` shows it again:
 
 - `one use left`: one read of each secret. Use it with
@@ -356,7 +356,9 @@ approves it. Use this whenever you need root or a shell somewhere else.
    Quote the whole command as one string. Use `sudo -n` inside it for root.
 3. A human approves on their side. That can take up to an hour; the command
    waits. If your tool call times out first, the request stays open: tell the
-   user, and run the same command again once they answer (it does not ask twice).
+   user the `req_...` id, and once they say they answered, check it with
+   `phoenix request status <req_id>`. If it was approved, run the same command
+   again; it uses that approval instead of asking again.
    Inside an active approval, later commands run at once and `--reason` is
    optional. If the human allowed it once, you got one
    certificate: run everything you need in that one command, because the next

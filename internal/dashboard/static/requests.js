@@ -106,10 +106,17 @@
         syncFacts(card, fresh);
         var key = fresh.querySelector('[data-card-key]');
         var oldKey = card.querySelector('[data-card-key]');
-        if (key && oldKey && !card.dataset.busy && !card.classList.contains('rq-done') && key.textContent !== oldKey.textContent) {
+        if (key && oldKey && !card.dataset.busy && !card.classList.contains('rq-done') && stableText(key) !== stableText(oldKey)) {
             oldKey.replaceWith(key);
             arm(card);
         }
+    }
+    // stableText is el's text with each time as the server wrote it, so a
+    // time someone tapped open does not count as a change.
+    function stableText(el) {
+        var c = el.cloneNode(true);
+        c.querySelectorAll('time[datetime]').forEach(function (t) { t.textContent = t.getAttribute('datetime'); });
+        return c.textContent;
     }
     // problems are a card's general warnings, not the ones about its key.
     function problems(el) {
@@ -227,8 +234,10 @@
     // --- sections below the list (Requests page) -------------------------------
     var waitingSections = null, shownSections = null;
     function showSections(html) {
-        // Not while someone is on a button in there.
-        if (sections.contains(document.activeElement) && document.activeElement !== document.body) {
+        // Not while someone is on a button or field in there. A time someone
+        // tapped open does not count: it would hold up every update.
+        var at = document.activeElement;
+        if (at && sections.contains(at) && at.matches('button, input, select, textarea, a, summary')) {
             waitingSections = html;
             return;
         }

@@ -102,7 +102,7 @@ func TestPagesWriteLocalizableTimes(t *testing.T) {
 	}
 	rq.Status, rq.OtherKeyIP, rq.OtherKeyAt = grant.StatusPending, "10.0.0.6", time.Now()
 	card := string(e.h.fragment("request-card", e.h.card(rq, e.csrf)))
-	if checkTimes(t, "card", card) != 2 || !strings.Contains(card, "from 10.0.0.6 <time") {
+	if checkTimes(t, "card", card) != 3 || !strings.Contains(card, `">until <time`) || !strings.Contains(card, "from 10.0.0.6 <time") {
 		t.Errorf("card with another key: %s", card)
 	}
 
@@ -112,7 +112,7 @@ func TestPagesWriteLocalizableTimes(t *testing.T) {
 		Changes:     []changeCard{{ID: "chr_1", Agent: "bot", What: "Change bot's permissions", AskedAt: now, ExpiresAt: now.Add(time.Hour)}},
 		PastChanges: []changeRow{{Agent: "bot", Outcome: "No, by me", Badge: "denied", Asked: now, Ended: "answered", When: now}},
 	}))
-	if checkTimes(t, "changes", changes) != 3 {
+	if checkTimes(t, "changes", changes) != 4 || !strings.Contains(changes, `">until <time`) {
 		t.Errorf("changes: %s", changes)
 	}
 
@@ -142,6 +142,9 @@ func TestLocalTimeScript(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
+	}
+	if exec.Command(node, "-e", "require('node:test')").Run() != nil {
+		t.Skip("this node has no test runner (needs 18 or later)")
 	}
 	out, err := exec.Command(node, "--test", filepath.Join("jstest", "localtime.test.js")).CombinedOutput()
 	if err != nil {

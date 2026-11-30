@@ -15,7 +15,7 @@ over a time to see the full date, time and zone name; tap again to go back.
   change rows say both, for example "asked 2:14 PM, nobody answered by 2:29 PM".
 - **Audit, Overview and Sessions:** "5m ago" now sits under the clock time
   instead of replacing it.
-- **CLI:** `phoenix audit` and `phoenix changes list` / `status` print times in
+- **CLI:** `phoenix audit`, `phoenix changes` and `phoenix changes status` print times in
   the machine's own zone, with the zone's name, as `phoenix request` already did.
   Scripts that read the time column of `phoenix audit` get
   `2026-11-29 14:14:05 EST` instead of `2026-11-29T19:14:05Z`.
