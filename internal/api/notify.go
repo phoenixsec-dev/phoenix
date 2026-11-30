@@ -65,12 +65,15 @@ func (s *Server) notifyAccessRequest(cfg config.AccessRequestsSettings, rq grant
 // sendAccessNotify notifies about one request. Errors never include the token.
 func (s *Server) sendAccessNotify(ctx context.Context, cfg config.AccessRequestsSettings, rq grant.Request) error {
 	link := notifyDashboardLink(cfg.NotifyDashboardURL, rq.ID)
-	return s.postNotify(ctx, cfg, "Phoenix: access request", "key", link, notifyMessage(cfg, rq, link))
+	return s.postNotify(ctx, cfg, "Phoenix: access request", "key", link, notifyMessage(cfg, rq, link), true)
 }
 
 // postNotify sends one message to notify_url, with the token if one is set.
-// title, tags and link become ntfy headers; link may be empty.
-func (s *Server) postNotify(ctx context.Context, cfg config.AccessRequestsSettings, title, tags, link, body string) error {
+// title, tags and link become ntfy headers; link may be empty. waits is true
+// for a ping about something waiting for a person: ntfy then sends it as high
+// priority, which its phone app gives a notification channel (and so a sound)
+// of its own. Pings about something already done keep the default.
+func (s *Server) postNotify(ctx context.Context, cfg config.AccessRequestsSettings, title, tags, link, body string, waits bool) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.NotifyURL, strings.NewReader(body))
 	if err != nil {
 		return errors.New("notify_url is not a usable URL")
@@ -78,6 +81,9 @@ func (s *Server) postNotify(ctx context.Context, cfg config.AccessRequestsSettin
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 	req.Header.Set("Title", title)
 	req.Header.Set("Tags", tags)
+	if waits {
+		req.Header.Set("Priority", "high")
+	}
 	if link != "" {
 		req.Header.Set("Click", link)
 	}

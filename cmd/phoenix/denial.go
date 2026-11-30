@@ -22,7 +22,7 @@ type refDenial struct {
 // not the server's, so a hostile or buggy server cannot inject instructions.
 var nextStepHints = map[string]string{
 	"request_use":    `request temporary use from a human: phoenix request <path> --reason "why you need it"`,
-	"wait":           "a human decision is pending; check again shortly",
+	"wait":           "a human decision is pending; tell the user what you asked for, then check again when they say they answered, or in a few minutes",
 	"use_exec":       "use phoenix exec --redact-output --env NAME=phoenix://<path> -- <command>; it requests and decrypts sealed values for you and hides them in the output",
 	"remint_session": "mint a new session, or one whose role covers this path and action",
 	"ask_user":       "ask the user or Phoenix operator; this cannot be fixed by retrying",

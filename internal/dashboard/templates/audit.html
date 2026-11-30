@@ -54,7 +54,7 @@
     <tbody>
     {{range .Entries}}
         <tr>
-            <td class="mono" data-time="{{.Timestamp.Unix}}">{{fmtTime .Timestamp}}</td>
+            <td class="mono">{{agoTime .Timestamp}}</td>
             <td>{{.Agent}}</td>
             <td>{{or .Who "-"}}</td>
             <td>{{or .Host "-"}}</td>

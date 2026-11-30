@@ -41,7 +41,7 @@ const approveMaybeOnDiskMsg = "could not confirm the approval was saved, and und
 
 // Defaults used when Options leaves a duration at zero.
 const (
-	DefaultRequestTTL  = 15 * time.Minute
+	DefaultRequestTTL  = time.Hour
 	DefaultGrantTTL    = time.Hour
 	DefaultMaxGrantTTL = 8 * time.Hour
 )

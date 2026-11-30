@@ -328,3 +328,8 @@ a.stat-card { text-decoration: none; }
 
 /* A permission or rule change on the Audit page: what changed, under the path. */
 .audit-change { font-family: inherit; font-size: .85em; color: var(--text-secondary); white-space: normal; margin-top: .15rem; }
+
+/* A time in the viewer's zone (localtime.js). A tap shows the full date and zone. */
+time[data-local] { cursor: pointer; text-decoration: underline dotted var(--text-secondary); text-underline-offset: 3px; }
+time[data-local][data-open] { text-decoration: none; }
+time[data-local="ago"] { white-space: pre-line; }

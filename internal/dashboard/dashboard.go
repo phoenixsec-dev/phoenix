@@ -227,7 +227,9 @@ func New(cfg config.DashboardConfig, deps Deps) (*Handler, error) {
 	// {{define "content"}} blocks don't collide across pages.
 	funcMap := template.FuncMap{
 		"truncate":  truncate,
-		"fmtTime":   fmtTime,
+		"localTime": localTime,
+		"agoTime":   agoTime,
+		"laterTime": laterTime,
 		"fmtAgo":    fmtAgo,
 		"ttlRemain": ttlRemain,
 		"join":      strings.Join,
@@ -773,11 +775,37 @@ func truncate(s string, n int) string {
 	return s[:n] + "..."
 }
 
-func fmtTime(t time.Time) string {
+// localTime writes a time for a person to read: a <time> element that
+// localtime.js turns into the viewer's own zone, with UTC until it has.
+// A zero time is "-".
+func localTime(t time.Time) template.HTML {
+	return timeElement(t, "", time.Time{})
+}
+
+// agoTime is localTime that also says how long ago, on a second line.
+func agoTime(t time.Time) template.HTML {
+	return timeElement(t, "ago", time.Time{})
+}
+
+// laterTime is localTime for a time that follows another one on the same
+// line: on the same day as before it shows only the clock ("asked today
+// 2:14 PM, answered 2:20 PM").
+func laterTime(t, before time.Time) template.HTML {
+	return timeElement(t, "", before)
+}
+
+// timeElement builds the element for the three above. Every part of it is a
+// formatted time or a fixed word, so nothing needs escaping.
+func timeElement(t time.Time, kind string, after time.Time) template.HTML {
 	if t.IsZero() {
 		return "-"
 	}
-	return t.Format("2006-01-02 15:04:05 UTC")
+	t = t.UTC()
+	attrs := `datetime="` + t.Format(time.RFC3339) + `" data-local="` + kind + `"`
+	if !after.IsZero() {
+		attrs += ` data-after="` + after.UTC().Format(time.RFC3339) + `"`
+	}
+	return template.HTML("<time " + attrs + ">" + t.Format("2006-01-02 15:04 UTC") + "</time>")
 }
 
 func fmtAgo(t time.Time) string {
