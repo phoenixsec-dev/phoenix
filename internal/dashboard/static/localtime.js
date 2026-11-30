@@ -94,17 +94,24 @@
         return kind === 'ago' ? s + '\n' + ago(when, opt) : s;
     }
 
+    // here is the browser's zone now, read on each pass rather than kept,
+    // so a phone that changes zone with the page open follows it.
+    function here() {
+        return { zone: new Intl.DateTimeFormat().resolvedOptions().timeZone };
+    }
+
     // apply rewrites every <time data-local> under el (default: the page).
     // One showing its full form is left as it is.
     function apply(el) {
+        var opt = here();
         (el || document).querySelectorAll('time[data-local]').forEach(function (t) {
             var when = new Date(t.getAttribute('datetime'));
             if (isNaN(when)) return;
-            t.title = full(when);
+            t.title = full(when, opt);
             if (!t.hasAttribute('tabindex')) t.tabIndex = 0;
             if (t.dataset.open) return;
             var after = t.dataset.after ? new Date(t.dataset.after) : null;
-            t.textContent = text(when, t.dataset.local, after && !isNaN(after) ? after : null);
+            t.textContent = text(when, t.dataset.local, after && !isNaN(after) ? after : null, opt);
         });
     }
 
@@ -117,7 +124,7 @@
             apply(t.parentNode);
         } else {
             t.dataset.open = '1';
-            t.textContent = full(when);
+            t.textContent = full(when, here());
         }
     }
 

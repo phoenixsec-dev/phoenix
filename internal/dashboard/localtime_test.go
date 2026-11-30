@@ -146,7 +146,9 @@ func TestLocalTimeScript(t *testing.T) {
 	if exec.Command(node, "-e", "require('node:test')").Run() != nil {
 		t.Skip("this node has no test runner (needs 18 or later)")
 	}
-	out, err := exec.Command(node, "--test", filepath.Join("jstest", "localtime.test.js")).CombinedOutput()
+	// Run as a plain script (node:test reports and sets the exit code): the
+	// --test flag only came in node 18.1.
+	out, err := exec.Command(node, filepath.Join("jstest", "localtime.test.js")).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}

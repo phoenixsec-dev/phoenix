@@ -1,5 +1,5 @@
 // Tests for static/localtime.js with a fixed zone, language and clock.
-// Run: node --test internal/dashboard/jstest/localtime.test.js
+// Run: node internal/dashboard/jstest/localtime.test.js
 // go test ./internal/dashboard runs it too, when node is installed.
 'use strict';
 const test = require('node:test');

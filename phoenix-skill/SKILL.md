@@ -357,8 +357,9 @@ approves it. Use this whenever you need root or a shell somewhere else.
 3. A human approves on their side. That can take up to an hour; the command
    waits. If your tool call times out first, the request stays open: tell the
    user the `req_...` id, and once they say they answered, check it with
-   `phoenix request status <req_id>`. If it was approved, run the same command
-   again; it uses that approval instead of asking again.
+   `phoenix request status <req_id>`. If it was approved, run the command again
+   without `--reason`: it uses the approval, and if that has ended it says so
+   instead of asking again. Then tell the user rather than asking again yourself.
    Inside an active approval, later commands run at once and `--reason` is
    optional. If the human allowed it once, you got one
    certificate: run everything you need in that one command, because the next
