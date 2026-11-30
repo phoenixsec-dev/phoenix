@@ -1,6 +1,16 @@
 # Release Notes
 
-## Unreleased
+## v0.27.1 (2026-11-30)
+
+In short: the dashboard shows every time in your own time zone and says when
+each request was asked. Pings about something waiting for you are now high
+priority, so your phone can give them their own sound. A request waits an hour
+for an answer by default instead of 15 minutes.
+
+**Before upgrading:** nothing is required. A config that sets
+`access_requests.request_ttl` keeps its value; remove it, or set `1h` or more,
+to get the longer wait. Scripts that read the time column of `phoenix audit`
+now get the machine's local time with its zone name instead of UTC.
 
 ### Changed: the dashboard shows times in your own time zone
 
