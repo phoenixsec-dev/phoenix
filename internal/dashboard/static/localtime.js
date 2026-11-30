@@ -101,7 +101,7 @@
     }
 
     // apply rewrites every <time data-local> under el (default: the page).
-    // One showing its full form is left as it is.
+    // One showing its full form stays full, in the zone of now.
     function apply(el) {
         var opt = here();
         (el || document).querySelectorAll('time[data-local]').forEach(function (t) {
@@ -109,7 +109,10 @@
             if (isNaN(when)) return;
             t.title = full(when, opt);
             if (!t.hasAttribute('tabindex')) t.tabIndex = 0;
-            if (t.dataset.open) return;
+            if (t.dataset.open) {
+                t.textContent = t.title;
+                return;
+            }
             var after = t.dataset.after ? new Date(t.dataset.after) : null;
             t.textContent = text(when, t.dataset.local, after && !isNaN(after) ? after : null, opt);
         });
