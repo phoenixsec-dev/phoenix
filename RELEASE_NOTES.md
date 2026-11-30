@@ -1,5 +1,28 @@
 # Release Notes
 
+## Unreleased
+
+### Changed: the dashboard shows times in your own time zone
+
+Every time on the dashboard was printed in UTC, so you had to work out when
+something happened. Now your browser shows each one in your device's own zone
+and its usual 12 or 24 hour clock: "today 2:14 PM", "yesterday 9:02 PM",
+"Nov 28, 2:14 PM", with the year only when it is not this year. Tap or hover
+over a time to see the full date, time and zone name; tap again to go back.
+
+- **Requests page:** every request says when it was asked. A waiting card shows
+  "asked today 2:14 PM" next to the time left; expired, answered and permission
+  change rows say both, for example "asked 2:14 PM, nobody answered by 2:29 PM".
+- **Audit, Overview and Sessions:** "5m ago" now sits next to the clock time
+  instead of replacing it.
+- **CLI:** `phoenix audit` and `phoenix changes list` / `status` print times in
+  the machine's own zone, with the zone's name, as `phoenix request` already did.
+  Scripts that read the time column of `phoenix audit` get
+  `2026-11-29 14:14:05 EST` instead of `2026-11-29T19:14:05Z`.
+
+Nothing to set: the device's zone is the answer. Without JavaScript the
+pages still show UTC.
+
 ## v0.27.0 (2026-11-29)
 
 In short: change agents' permissions and the policy rules live, without a

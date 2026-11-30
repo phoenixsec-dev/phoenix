@@ -67,3 +67,5 @@
 .ch-buttons form { flex: 1; display: flex; }
 .ch-buttons form .btn { flex: 1; }
 @media (max-width: 520px) { .ch-diff { grid-template-columns: 1fr; } }
+/* The countdown after "asked ...", filled in by requests.js. */
+.rq-until:not(:empty)::before { content: " \00b7 "; }

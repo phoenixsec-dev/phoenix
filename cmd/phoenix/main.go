@@ -1246,7 +1246,7 @@ func cmdAudit(args []string) error {
 			status += " (" + e.Reason + ")"
 		}
 		fmt.Printf("%s  %-10s %-8s %-40s %s  %s%s%s\n",
-			e.Timestamp, e.Agent, e.Action, e.Path, status, e.IP, e.suffix(), e.changeSuffix())
+			auditTime(e.Timestamp), e.Agent, e.Action, e.Path, status, e.IP, e.suffix(), e.changeSuffix())
 	}
 	if result.Truncated {
 		fmt.Fprintln(os.Stderr, "note: only the newest part of the audit log was searched; older entries may match (see the archived audit-*.log files)")

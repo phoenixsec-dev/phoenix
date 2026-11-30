@@ -56,7 +56,7 @@
     <tbody>
     {{range .RecentAudit}}
         <tr>
-            <td data-label="Time" class="mono" data-time="{{.Timestamp.Unix}}">{{fmtTime .Timestamp}}</td>
+            <td data-label="Time" class="mono">{{agoTime .Timestamp}}</td>
             <td data-label="Agent">{{.Agent}}</td>
             <td data-label="Action" class="mono">{{.Action}}</td>
             <td class="mono path-full">{{.Path}}</td>

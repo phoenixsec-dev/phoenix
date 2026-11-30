@@ -303,6 +303,22 @@ func clockTime(s string) string {
 	return t.Format("2006-01-02 15:04 MST")
 }
 
+// auditTime shows an audit entry's time in this machine's zone, to the
+// second. Text that is not a time is shown cleaned.
+func auditTime(s string) string {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return cleanServerText(s)
+	}
+	return t.Local().Format("2006-01-02 15:04:05 MST")
+}
+
+// localStamp shows a time from the server as a date and clock in this
+// machine's zone.
+func localStamp(t time.Time) string {
+	return t.Local().Format("2006-01-02 15:04 MST")
+}
+
 // requestNextHint is the client-authored "what now" for a request. For an
 // active grant it names the exact phoenix exec command.
 func requestNextHint(rq accessRequestView) string {

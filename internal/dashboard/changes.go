@@ -43,6 +43,7 @@ type changeCard struct {
 	After     []string // one line each, as it would be
 	Reason    string
 	UndoOf    string
+	AskedAt   time.Time
 	ExpiresAt time.Time
 	Reload    bool // a hand-edited file: After lists everything it changes
 }
@@ -53,6 +54,8 @@ type changeRow struct {
 	Summary string
 	Outcome string
 	Badge   string
+	Asked   time.Time
+	Ended   string // see endWord
 	When    time.Time
 	Note    string
 }
@@ -70,7 +73,7 @@ func (h *Handler) changeCards(csrf string) []changeCard {
 	var out []changeCard
 	for _, rq := range h.deps.Changes.PendingChanges() {
 		c := changeCard{ID: rq.ID, CSRF: csrf, Agent: rq.Agent, IP: rq.IP, Summary: cleanDisplayText(rq.Summary, 600),
-			Reason: cleanDisplayText(rq.Reason, maxReasonDisplay), UndoOf: rq.UndoOf, ExpiresAt: rq.ExpiresAt}
+			Reason: cleanDisplayText(rq.Reason, maxReasonDisplay), UndoOf: rq.UndoOf, AskedAt: rq.CreatedAt, ExpiresAt: rq.ExpiresAt}
 		switch rq.Kind {
 		case change.Permissions:
 			c.What = "Change " + rq.Target + "'s permissions"
@@ -142,7 +145,9 @@ func (h *Handler) changeHistory() []changeRow {
 	}
 	var out []changeRow
 	for _, rq := range h.deps.Changes.RecentChangeRequests(maxChangeRows) {
-		row := changeRow{Agent: rq.Agent, Summary: cleanDisplayText(rq.Summary, 600), When: rq.DecidedAt, Note: cleanDisplayText(rq.Note, maxReasonDisplay)}
+		row := changeRow{Agent: rq.Agent, Summary: cleanDisplayText(rq.Summary, 600), Asked: rq.CreatedAt, When: rq.DecidedAt, Note: cleanDisplayText(rq.Note, maxReasonDisplay)}
+		// Failed with nobody named: another change made it stale before anybody answered.
+		row.Ended = endWord(rq.Status == change.Expired || (rq.Status == change.Failed && rq.DecidedBy == ""), rq.Status == change.Expired)
 		switch rq.Status {
 		case change.Approved:
 			row.Outcome, row.Badge = "Approved by "+rq.DecidedBy+", applied as "+rq.ChangeID, "approved"
