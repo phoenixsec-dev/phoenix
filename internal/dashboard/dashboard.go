@@ -782,7 +782,7 @@ func localTime(t time.Time) template.HTML {
 	return timeElement(t, "", time.Time{})
 }
 
-// agoTime is localTime that also says how long ago ("today 2:14 PM · 5m ago").
+// agoTime is localTime that also says how long ago, on a second line.
 func agoTime(t time.Time) template.HTML {
 	return timeElement(t, "ago", time.Time{})
 }

@@ -9,7 +9,8 @@
 //   Nov 28, 2:14 PM                                       this year
 //   Nov 28, 2025, 2:14 PM                                 another year
 //
-// data-local="ago" adds how long ago: "today 2:14 PM · 5m ago".
+// data-local="ago" adds how long ago on a line of its own: "today 2:14 PM",
+// then "5m ago" (these sit in narrow table columns).
 // data-after="<datetime>": when it falls on the same day as that time, only the
 // clock is shown ("asked today 2:14 PM, answered 2:20 PM").
 // A tap (or Enter) shows the full date, time and zone name; a second tap goes
@@ -79,7 +80,7 @@
     function text(when, kind, after, opt) {
         if (after && sameDay(when, after, opt)) return clock(when, opt || {});
         var s = short(when, opt);
-        return kind === 'ago' ? s + ' · ' + ago(when, opt) : s;
+        return kind === 'ago' ? s + '\n' + ago(when, opt) : s;
     }
 
     // apply rewrites every <time data-local> under el (default: the page).

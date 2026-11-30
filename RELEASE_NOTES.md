@@ -13,7 +13,7 @@ over a time to see the full date, time and zone name; tap again to go back.
 - **Requests page:** every request says when it was asked. A waiting card shows
   "asked today 2:14 PM" next to the time left; expired, answered and permission
   change rows say both, for example "asked 2:14 PM, nobody answered by 2:29 PM".
-- **Audit, Overview and Sessions:** "5m ago" now sits next to the clock time
+- **Audit, Overview and Sessions:** "5m ago" now sits under the clock time
   instead of replacing it.
 - **CLI:** `phoenix audit` and `phoenix changes list` / `status` print times in
   the machine's own zone, with the zone's name, as `phoenix request` already did.

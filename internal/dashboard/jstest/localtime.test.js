@@ -35,7 +35,7 @@ test('24 hour clock follows the language', () => {
 
 test('ago, and a second time on the same day', () => {
     const when = new Date('2026-11-29T14:55:00Z');
-    assert.strictEqual(s(T.text(when, 'ago', null, ny)), 'today 9:55 AM · 5m ago');
+    assert.strictEqual(s(T.text(when, 'ago', null, ny)), 'today 9:55 AM\n5m ago');
     const asked = new Date('2026-11-29T14:14:00Z');
     assert.strictEqual(s(T.text(new Date('2026-11-29T14:29:00Z'), '', asked, ny)), '9:29 AM');
     assert.strictEqual(s(T.text(new Date('2026-11-30T14:29:00Z'), '', asked, ny)), 'tomorrow 9:29 AM');
