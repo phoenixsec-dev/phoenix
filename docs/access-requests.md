@@ -19,7 +19,7 @@ listed in `approvers`, with `phoenix approve req_...`. Agents ask with
 
 ```bash
 # Agent: told ACL_DENIED with "next: ... phoenix request infra/b2/app-key ..."
-phoenix request infra/b2/app-key --reason "nightly backup fails auth" --ttl 30m --wait
+phoenix request infra/b2/app-key --reason "nightly backup fails auth" --ttl 30m
 
 # Human: dashboard -> Requests -> No / Once / 15 minutes / Always
 #   (or, as an approver identity:  phoenix approve req_... --ttl 15m --uses 1)
@@ -53,7 +53,7 @@ Check it with `phoenix whoami` as the agent: the `Requests:` line shows
 ```json
 "access_requests": {
   "enabled": true,
-  "request_ttl": "15m",
+  "request_ttl": "1h",
   "default_grant_ttl": "1h",
   "max_grant_ttl": "8h",
   "grantable_actions": ["read_value"],
@@ -72,7 +72,7 @@ Check it with `phoenix whoami` as the agent: the `Requests:` line shows
 | Key | Meaning |
 |---|---|
 | `enabled` | Off when the whole block is missing (every upgraded install). `phoenix-server --init` and `config.example.json` turn it on. |
-| `request_ttl` | How long a request waits for a decision (min `1m`). |
+| `request_ttl` | How long a request waits for a decision (default `1h`, min `1m`). A request only asks: nothing is given until a person says yes. |
 | `default_grant_ttl` / `max_grant_ttl` | Grant length when the agent does not ask / the ceiling. `1m <= default <= max <= 24h`. |
 | `grantable_actions` | Must be `["read_value"]`. `write` is a startup error ("write grants are not supported yet"); `list`, `delete`, `admin` are never grantable. |
 | `require_sealed` | Granted values are served only sealed to the agent's **registered** seal key. An agent without one brings it with its first request; a request that brings none gets `SEAL_KEY_NOT_REGISTERED`. |
@@ -106,8 +106,11 @@ Always and the request alerts.
    hyphens), so every path looks exactly like what it is when a human approves
    it. The answer is a `req_...` id.
 3. It tells the user in chat what it asked for and why.
-4. It waits. `--wait` polls every 5 seconds;
-   `phoenix request status req_...` checks once. Each status has a
+4. It waits, without blocking on it: a request waits up to `request_ttl` (an
+   hour by default) for a person. `phoenix request status req_...` checks once;
+   an agent checks when the user says they answered, or every few minutes.
+   `--wait` polls every 5 seconds until the answer, for a script or a person at
+   a terminal; stopping it leaves the request open. Each status has a
    `next_step`: `wait` (pending), `use_exec` (approved), `ask_user`
    (denied, expired or revoked) or `request_use` (the grant's time or uses
    ran out). An approval says how far it goes: `one use left`, `until 14:32`

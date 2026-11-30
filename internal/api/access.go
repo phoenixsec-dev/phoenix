@@ -486,7 +486,7 @@ func fmtTime(t time.Time) string {
 func requestNextStep(rq grant.Request, g *grant.Grant, now time.Time) (step, msg string) {
 	switch rq.Status {
 	case grant.StatusPending:
-		return NextWait, fmt.Sprintf("Waiting for a human to approve in Phoenix. Check again in 15s. Request expires at %s UTC.",
+		return NextWait, fmt.Sprintf("Waiting for a human to answer in Phoenix. Tell the user what you asked for, then check again when they say they answered, or in a few minutes; do not check in a tight loop. The request expires at %s UTC.",
 			rq.ExpiresAt.UTC().Format("15:04"))
 	case grant.StatusDenied:
 		return NextAskUser, "A human said no. Do not ask again; ask the user in chat if it is really needed."

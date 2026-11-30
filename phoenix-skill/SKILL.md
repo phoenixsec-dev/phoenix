@@ -316,12 +316,17 @@ job.
 A denial that says `next: request temporary use` means a human can allow it:
 
 ```bash
-phoenix request <namespace/key> --reason "what you need it for" --wait
+phoenix request <namespace/key> --reason "what you need it for"
 ```
 
-Nothing has to be set up first, not even a seal key. Tell the user in chat what
-you asked for, and that your first request brings a new key. The answer says how far it goes, and
-`phoenix request status <req_id>` shows it again:
+Nothing has to be set up first, not even a seal key. It returns a `req_...` id
+at once. Tell the user in chat what you asked for, and that your first request
+brings a new key. A person may take up to an hour to answer (the request then
+expires), so don't sit on it: carry on with other work, and run
+`phoenix request status <req_id>` when the user says they answered, or every few
+minutes. `--wait` blocks until the answer; use it only when you have nothing
+else to do, and if your tool call times out the request stays open. The answer
+says how far it goes, and `phoenix request status <req_id>` shows it again:
 
 - `one use left`: one read of each secret. Use it with
   `phoenix exec --redact-output --env NAME=phoenix://<namespace/key> -- <command>`.
@@ -349,7 +354,9 @@ approves it. Use this whenever you need root or a shell somewhere else.
 2. If the machine is listed:
    `phoenix ssh <machine> --reason "<why>" -- '<command>'`
    Quote the whole command as one string. Use `sudo -n` inside it for root.
-3. A human approves on their side. That can take minutes; the command waits.
+3. A human approves on their side. That can take up to an hour; the command
+   waits. If your tool call times out first, the request stays open: tell the
+   user, and run the same command again once they answer (it does not ask twice).
    Inside an active approval, later commands run at once and `--reason` is
    optional. If the human allowed it once, you got one
    certificate: run everything you need in that one command, because the next

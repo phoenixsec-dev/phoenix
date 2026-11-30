@@ -364,11 +364,12 @@ func waitForDecisionTo(w io.Writer, rq accessRequestView) error {
 		return fmt.Errorf("server returned an invalid request id %q", cleanServerText(rq.ID))
 	}
 	id := rq.ID
-	deadline := time.Now().Add(16 * time.Minute)
+	deadline := time.Now().Add(time.Hour + time.Minute) // the default wait, if the server did not say
 	if t, err := time.Parse(time.RFC3339, rq.ExpiresAt); err == nil {
 		deadline = t.Add(5 * time.Second)
 	}
-	fmt.Fprintln(os.Stderr, "Waiting for a human to decide...")
+	// A request can wait an hour. Say that stopping is safe.
+	fmt.Fprintf(os.Stderr, "Waiting for a human to decide, at most until %s. Stopping this wait (Ctrl-C) leaves the request open: phoenix request status %s checks it later.\n", clockTime(rq.ExpiresAt), id)
 	for rq.Status == "pending" {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("request %s was not decided in time", id)

@@ -33,6 +33,19 @@ so you can give "an agent is waiting on you" its own sound;
 [Access requests](docs/access-requests.md#a-sound-of-its-own-for-an-agent-is-waiting-on-you)
 says how. Nothing to set on the server.
 
+### Changed: a request waits an hour for an answer
+
+People missed requests because 15 minutes is short when you are away from your
+phone. A request now waits for a person for an hour by default
+(`access_requests.request_ttl`, was 15 minutes). A request only asks: nothing is
+given until a person says yes, and a yes still lasts only as long as the person
+picks. **An existing config that sets `request_ttl` keeps its value;** new
+installs and configs without it get `1h`. Agents are told not to sit on the
+wait: `phoenix request` returns at once, and a pending status now says to check
+again when the user says they answered or every few minutes. `--wait` and
+`phoenix ssh` say that stopping the wait leaves the request open. An agent can
+still have at most 3 requests waiting at once.
+
 ## v0.27.0 (2026-11-29)
 
 In short: change agents' permissions and the policy rules live, without a
