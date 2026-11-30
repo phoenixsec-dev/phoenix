@@ -1,5 +1,61 @@
 # Release Notes
 
+## v0.27.1 (2026-11-30)
+
+In short: the dashboard shows every time in your own time zone and says when
+each request was asked. Pings about something waiting for you are now high
+priority, so your phone can give them their own sound. A request waits an hour
+for an answer by default instead of 15 minutes.
+
+**Before upgrading:** nothing is required. A config that sets
+`access_requests.request_ttl` keeps its value; remove it, or set `1h` or more,
+to get the longer wait. Scripts that read the time column of `phoenix audit`
+now get the machine's local time with its zone name instead of UTC.
+
+### Changed: the dashboard shows times in your own time zone
+
+Every time on the dashboard was printed in UTC, so you had to work out when
+something happened. Now your browser shows each one in your device's own zone
+and its usual 12 or 24 hour clock: "today 2:14 PM", "yesterday 9:02 PM",
+"Nov 28, 2:14 PM", with the year only when it is not this year. Tap or hover
+over a time to see the full date, time and zone name; tap again to go back.
+
+- **Requests page:** every request says when it was asked. A waiting card shows
+  "asked today 2:14 PM" next to the time left; expired, answered and permission
+  change rows say both, for example "asked 2:14 PM, nobody answered by 2:29 PM".
+- **Audit, Overview and Sessions:** "5m ago" now sits under the clock time
+  instead of replacing it.
+- **CLI:** `phoenix audit`, `phoenix changes` and `phoenix changes status` print times in
+  the machine's own zone, with the zone's name, as `phoenix request` already did.
+  Scripts that read the time column of `phoenix audit` get
+  `2026-11-29 14:14:05 EST` instead of `2026-11-29T19:14:05Z`.
+
+Nothing to set: the device's zone is the answer. Without JavaScript the
+pages still show UTC.
+
+### Changed: pings that wait for you are high priority
+
+A ping about something waiting for a person (a secret request, a root login
+request, a permission change an agent asks for) now goes to ntfy with
+`Priority: high`. Pings that only report something already done keep the
+default. The ntfy Android app gives each priority its own notification channel,
+so you can give "an agent is waiting on you" its own sound;
+[Access requests](docs/access-requests.md#a-sound-of-its-own-for-an-agent-is-waiting-on-you)
+says how. Nothing to set on the server.
+
+### Changed: a request waits an hour for an answer
+
+People missed requests because 15 minutes is short when you are away from your
+phone. A request now waits for a person for an hour by default
+(`access_requests.request_ttl`, was 15 minutes). A request only asks: nothing is
+given until a person says yes, and a yes still lasts only as long as the person
+picks. **An existing config that sets `request_ttl` keeps its value;** new
+installs and configs without it get `1h`. Agents are told not to sit on the
+wait: `phoenix request` returns at once, and a pending status now says to check
+again when the user says they answered or every few minutes. `--wait` and
+`phoenix ssh` say that stopping the wait leaves the request open. An agent can
+still have at most 3 requests waiting at once.
+
 ## v0.27.0 (2026-11-29)
 
 In short: change agents' permissions and the policy rules live, without a

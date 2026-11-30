@@ -1332,7 +1332,7 @@ func (s *Server) notifyChangeApplied(c change.Change) {
 	} else {
 		body += "Undo: phoenix changes undo " + c.ID + "\n"
 	}
-	s.sendChangePing(cfg, "Phoenix: permissions changed", "/dashboard/audit", body)
+	s.sendChangePing(cfg, "Phoenix: permissions changed", "/dashboard/audit", body, false)
 }
 
 // notifyChangeAsked pings the owner about a change waiting for them, as a
@@ -1343,11 +1343,12 @@ func (s *Server) notifyChangeAsked(rq change.Request) {
 		return
 	}
 	body := fmt.Sprintf("%s asks to change %s\n", rq.Agent, alertText(cfg, rq.Proposal))
-	s.sendChangePing(cfg, "Phoenix: permission change request", "/dashboard/requests", body)
+	s.sendChangePing(cfg, "Phoenix: permission change request", "/dashboard/requests", body, true)
 }
 
 // sendChangePing posts one alert in the background; a failure is only logged.
-func (s *Server) sendChangePing(cfg config.AccessRequestsSettings, title, page, body string) {
+// waits marks one that waits for a person (see postNotify).
+func (s *Server) sendChangePing(cfg config.AccessRequestsSettings, title, page, body string, waits bool) {
 	link := ""
 	if cfg.NotifyDashboardURL != "" {
 		link = strings.TrimRight(cfg.NotifyDashboardURL, "/") + page
@@ -1356,7 +1357,7 @@ func (s *Server) sendChangePing(cfg config.AccessRequestsSettings, title, page, 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), s.notifyTimeout)
 		defer cancel()
-		if err := s.postNotify(ctx, cfg, title, "lock", link, body); err != nil {
+		if err := s.postNotify(ctx, cfg, title, "lock", link, body, waits); err != nil {
 			log.Printf("permission changes: alert failed: %v", err)
 		}
 	}()

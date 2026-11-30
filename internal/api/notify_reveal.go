@@ -94,7 +94,7 @@ func (s *Server) sendRevealNotify(ctx context.Context, cfg config.AccessRequests
 	if link != "" {
 		body += link + "\n"
 	}
-	return s.postNotify(ctx, cfg, "Phoenix: secret "+verb, "eyes", link, body)
+	return s.postNotify(ctx, cfg, "Phoenix: secret "+verb, "eyes", link, body, false)
 }
 
 // quoteOdd quotes a name with invisible characters, quotes or backslashes in it,

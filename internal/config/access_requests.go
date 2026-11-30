@@ -17,7 +17,7 @@ import (
 // See docs/access-requests.md. Durations are strings like "15m".
 type AccessRequestsConfig struct {
 	Enabled          bool     `json:"enabled"`
-	RequestTTL       string   `json:"request_ttl,omitempty"`       // how long a request waits for a human (default 15m)
+	RequestTTL       string   `json:"request_ttl,omitempty"`       // how long a request waits for a human (default 1h)
 	DefaultGrantTTL  string   `json:"default_grant_ttl,omitempty"` // grant length when the agent does not ask (default 1h)
 	MaxGrantTTL      string   `json:"max_grant_ttl,omitempty"`     // ceiling for any grant (default 8h, at most 24h)
 	GrantableActions []string `json:"grantable_actions,omitempty"` // must be ["read_value"] in this version
@@ -57,7 +57,7 @@ type AccessRequestsSettings struct {
 
 // Access-request defaults and limits (plan section 6).
 const (
-	DefaultAccessRequestTTL  = 15 * time.Minute
+	DefaultAccessRequestTTL  = time.Hour
 	DefaultAccessGrantTTL    = time.Hour
 	DefaultAccessMaxGrantTTL = 8 * time.Hour
 	maxAccessGrantTTLLimit   = 24 * time.Hour
@@ -75,7 +75,7 @@ func NewInstallAccessRequests() *AccessRequestsConfig {
 	t := true
 	return &AccessRequestsConfig{
 		Enabled:          true,
-		RequestTTL:       "15m",
+		RequestTTL:       "1h",
 		DefaultGrantTTL:  "1h",
 		MaxGrantTTL:      "8h",
 		GrantableActions: []string{"read_value"},

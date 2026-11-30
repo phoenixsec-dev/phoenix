@@ -98,7 +98,7 @@ troubleshooting: [Access Requests](access-requests.md).
 {
   "access_requests": {
     "enabled": true,
-    "request_ttl": "15m",
+    "request_ttl": "1h",
     "default_grant_ttl": "1h",
     "max_grant_ttl": "8h",
     "grantable_actions": ["read_value"],

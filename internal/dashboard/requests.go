@@ -75,15 +75,17 @@ type requestCard struct {
 	Machine    string // the machine of an SSH login, else ""
 	Reason     string
 	Paths      []pathFact
+	AskedAt    time.Time
 	ExpiresAt  time.Time
 	QuickLabel string // "15 minutes"
 	OnceWithin string // how long a single use stays open
 	AlwaysOK   bool
-	TTLs       []string // choices under "Other limits"; the last is the default
-	Problems   []string // why a yes would fail right now
-	NewKey     string   // the public key a yes would register, else ""
-	OtherKey   string   // the same token also asked with a different key, else ""
-	KeyBlocked string   // why the key it brings makes a yes fail, else ""
+	TTLs       []string  // choices under "Other limits"; the last is the default
+	Problems   []string  // why a yes would fail right now
+	NewKey     string    // the public key a yes would register, else ""
+	OtherKeyIP string    // the same token also asked with a different key, from here,
+	OtherKeyAt time.Time // at this time; zero when it did not
+	KeyBlocked string    // why the key it brings makes a yes fail, else ""
 	Delivery   string
 	Attest     []attestFact
 	RecentAsks int // this agent's other requests in the last 24h
@@ -116,6 +118,8 @@ type pastRow struct {
 	What    string
 	Outcome string
 	Badge   string // CSS state: approved, denied, expired, revoked
+	Asked   time.Time
+	Ended   string // how When ended it: "answered", "nobody answered by" or "ended"
 	When    time.Time
 	Note    string
 }
@@ -148,7 +152,7 @@ func (h *Handler) card(rq grant.Request, csrf string) requestCard {
 	sshLogin := rq.Action == grant.ActionSSHLogin
 	c := requestCard{
 		ID: rq.ID, CSRF: csrf, Agent: rq.Agent, SourceIP: rq.SourceIP, AuthMethod: rq.AuthMethod,
-		Reason: cleanDisplayText(rq.Reason, maxReasonDisplay), ExpiresAt: rq.ExpiresAt,
+		Reason: cleanDisplayText(rq.Reason, maxReasonDisplay), AskedAt: rq.CreatedAt, ExpiresAt: rq.ExpiresAt,
 		AlwaysOK: rq.Action == grant.ActionReadValue && !h.deps.Settings.Off(settings.Always),
 	}
 	switch {
@@ -185,10 +189,7 @@ func (h *Handler) card(rq grant.Request, csrf string) requestCard {
 	if blocked {
 		c.KeyBlocked = "It brings a new key, but the agent has a different one now. A request never replaces a key, so only No works here."
 	}
-	if !rq.OtherKeyAt.IsZero() {
-		c.OtherKey = fmt.Sprintf("Somebody with the same token also asked with a different key, from %s at %s UTC. That was refused. If you do not know why there are two, answer No and give the agent a new token.",
-			rq.OtherKeyIP, rq.OtherKeyAt.UTC().Format("15:04"))
-	}
+	c.OtherKeyIP, c.OtherKeyAt = rq.OtherKeyIP, rq.OtherKeyAt
 	sealKeyOK = sealKeyOK || newKey != ""
 	if cfg.RequireSealed && !sealKeyOK && !sshLogin {
 		c.Problems = append(c.Problems, "The agent has no registered seal key, and this server only hands out sealed values.")
@@ -304,7 +305,21 @@ func (h *Handler) pastRow(rq grant.Request, now time.Time) pastRow {
 	}
 	row := pastRow{ID: rq.ID, Agent: rq.Agent, What: what(rq.Action, paths), Note: cleanDisplayText(rq.Note, maxReasonDisplay)}
 	row.Outcome, row.Badge, row.When = h.outcome(rq, now)
+	row.Asked, row.Ended = rq.CreatedAt, endWord(rq.Status == grant.StatusExpired, rq.DecidedAt.IsZero())
 	return row
+}
+
+// endWord says how a request stopped waiting, for "asked 2:14 PM, <word>
+// 2:29 PM": a person answered, nobody did before it ran out, or something else
+// ended it (the server's note then says what).
+func endWord(expired, undecided bool) string {
+	switch {
+	case !expired:
+		return "answered"
+	case undecided:
+		return "nobody answered by"
+	}
+	return "ended"
 }
 
 // outcome says how a request that is no longer waiting ended, with a CSS state

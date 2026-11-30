@@ -360,7 +360,7 @@ func cmdChanges(args []string) error {
 		if c.ApprovedBy != "" {
 			by += ", approved by " + cleanServerText(c.ApprovedBy)
 		}
-		fmt.Printf("  %s  %s  %s (%s)\n", c.ID, c.At.UTC().Format("2006-01-02 15:04"), cleanServerText(c.Summary), by)
+		fmt.Printf("  %s  %s  %s (%s)\n", c.ID, localStamp(c.At), cleanServerText(c.Summary), by)
 	}
 	if waiting == 0 && len(v.Changes) == 0 {
 		fmt.Println("No changes.")
@@ -385,7 +385,7 @@ func cmdChangeStatus(args []string) error {
 	r := v.Request
 	fmt.Printf("Request: %s\nAsked:   %s by %s\nStatus:  %s\n", r.ID, cleanServerText(r.Summary), cleanPath(r.Agent), r.Status)
 	if r.DecidedBy != "" {
-		fmt.Printf("By:      %s at %s\n", cleanServerText(r.DecidedBy), r.DecidedAt.UTC().Format("2006-01-02 15:04 UTC"))
+		fmt.Printf("By:      %s at %s\n", cleanServerText(r.DecidedBy), localStamp(r.DecidedAt))
 	}
 	if r.ChangeID != "" {
 		fmt.Printf("Change:  %s\n", r.ChangeID)

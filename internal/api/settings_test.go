@@ -178,6 +178,9 @@ func TestAlertSwitches(t *testing.T) {
 			t.Errorf("body lacks %q", want)
 		}
 	}
+	if p := h.header.Get("Priority"); p != "" {
+		t.Errorf("a setting change waits for nobody, so Priority = %q", p)
+	}
 	bad, _ := fakeNtfy(t, http.StatusInternalServerError)
 	e.set(func(s *config.AccessRequestsSettings) { s.NotifyURL = bad.URL })
 	if e.srv.NotifySetting(c) == nil {

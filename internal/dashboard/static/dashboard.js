@@ -12,31 +12,7 @@
         });
     });
 
-    // Relative time display
-    function updateTimes() {
-        document.querySelectorAll('[data-time]').forEach(function(el) {
-            var ts = parseInt(el.getAttribute('data-time'), 10);
-            if (!ts) return;
-            var diff = Math.floor(Date.now() / 1000) - ts;
-            if (diff < 0) diff = 0;
-            var text;
-            if (diff < 60) {
-                text = diff + 's ago';
-            } else if (diff < 3600) {
-                text = Math.floor(diff / 60) + 'm ago';
-            } else if (diff < 86400) {
-                var h = Math.floor(diff / 3600);
-                var m = Math.floor((diff % 3600) / 60);
-                text = h + 'h ' + m + 'm ago';
-            } else {
-                var d = Math.floor(diff / 86400);
-                text = d + 'd ago';
-            }
-            el.textContent = text;
-        });
-    }
-    updateTimes();
-    setInterval(updateTimes, 15000);
+    // Times are shown in the viewer's own zone by localtime.js.
 
     // Auto-refresh audit page every 30s
     var auditTable = document.getElementById('audit-table');
@@ -51,7 +27,7 @@
                     var newTable = doc.getElementById('audit-table');
                     if (newTable) {
                         auditTable.innerHTML = newTable.innerHTML;
-                        updateTimes();
+                        if (window.PhoenixTime) window.PhoenixTime.apply(auditTable);
                     }
                 })
                 .catch(function() {}); // silently fail

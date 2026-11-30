@@ -22,8 +22,8 @@
         <tr>
             <td data-label="Device" title="{{.UserAgent}}">{{.Device}}{{if eq .ID $.CurrentLogin}} <span class="pill pill-action">this device</span>{{end}}</td>
             <td data-label="IP" class="mono">{{.IP}}</td>
-            <td data-label="Signed in" data-time="{{.Started.Unix}}">{{fmtTime .Started}}</td>
-            <td data-label="Last used" data-time="{{.LastUsed.Unix}}">{{fmtTime .LastUsed}}</td>
+            <td data-label="Signed in">{{agoTime .Started}}</td>
+            <td data-label="Last used">{{agoTime .LastUsed}}</td>
             <td data-label="Expires in" class="ttl-active">{{ttlRemain .Expires}}</td>
             <td>
                 <form method="POST" action="/dashboard/logins/{{.ID}}/revoke">
@@ -71,7 +71,7 @@
             <td data-label="Agent">{{.Agent}}</td>
             <td data-label="Source IP" class="mono">{{.SourceIP}}</td>
             <td data-label="Bootstrap">{{.BootstrapMethod}}</td>
-            <td data-label="Created" data-time="{{.CreatedAt.Unix}}">{{fmtTime .CreatedAt}}</td>
+            <td data-label="Created">{{agoTime .CreatedAt}}</td>
             <td data-label="Time left" class="ttl-{{if .Revoked}}expired{{else}}active{{end}}">
                 {{if .Revoked}}revoked{{else}}{{ttlRemain .ExpiresAt}}{{end}}
             </td>
