@@ -307,12 +307,13 @@ func TestSetNeedsAList(t *testing.T) {
 	}
 }
 
-// Alerts name secret paths only where request alerts may.
+// Alerts name secret paths only where request alerts may. One that asks is
+// high priority; one that reports a change is not.
 func TestChangeAlertsHideNames(t *testing.T) {
 	bodies := make(chan string, 4)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		bodies <- string(b)
+		bodies <- r.Header.Get("Priority") + "|" + string(b)
 	}))
 	defer ts.Close()
 	e := newChangeEnv(t, config.PermissionChangesConfig{})
@@ -327,6 +328,9 @@ func TestChangeAlertsHideNames(t *testing.T) {
 		case b := <-bodies:
 			if strings.Contains(b, "secret-place") || !strings.Contains(b, "worker's permissions") {
 				t.Errorf("alert: %q", b)
+			}
+			if asks := strings.Contains(b, "asks to change"); asks != strings.HasPrefix(b, "high|") {
+				t.Errorf("priority of %q", b)
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("no alert")

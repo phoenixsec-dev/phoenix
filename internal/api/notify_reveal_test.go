@@ -26,8 +26,8 @@ func TestNotifySecretUsed(t *testing.T) {
 			t.Errorf("body missing %q", want)
 		}
 	}
-	if h.header.Get("Title") != "Phoenix: secret shown" || h.header.Get("Click") == "" {
-		t.Errorf("title %q, click %q", h.header.Get("Title"), h.header.Get("Click"))
+	if h.header.Get("Title") != "Phoenix: secret shown" || h.header.Get("Click") == "" || h.header.Get("Priority") != "" {
+		t.Errorf("title %q, click %q, priority %q", h.header.Get("Title"), h.header.Get("Click"), h.header.Get("Priority"))
 	}
 
 	e.srv.NotifySecretUsed("shop/pet\nstore", "copied", "login1", "d", "ip")

@@ -437,6 +437,7 @@ POST <notify_url>
 Content-Type: text/plain; charset=utf-8
 Title: Phoenix: access request
 Tags: key
+Priority: high                                                    (only on pings that wait for a person)
 Click: https://phoenix.example.net/dashboard/requests/req_...   (only with notify_dashboard_url)
 Authorization: Bearer <token>                                     (only with notify_token_ref)
 
@@ -447,6 +448,11 @@ https://phoenix.example.net/dashboard/requests/req_...
 
 Any webhook that accepts a plain-text POST works too; it can ignore the
 headers.
+
+A ping about something waiting for you (a secret request, a root login request,
+a permission change an agent asks for) is sent with ntfy's `Priority: high`.
+Pings that only report something already done (a setting changed, a secret
+shown, permissions changed) keep the default priority.
 
 At startup the server logs that notifications are on and the notify host
 (not the full URL: an ntfy topic name works like a password). It warns when
@@ -484,6 +490,20 @@ time a message is sent, so rotating it needs no restart. If the reference
 cannot be read, nothing is sent (an unauthenticated post could land on a
 public topic) and the server logs why, without the token. Consider adding
 `phoenix/**` to `deny_paths` so no agent can request the token itself.
+
+### A sound of its own for "an agent is waiting on you"
+
+The ntfy Android app gives each priority its own notification channel, so a
+high priority ping can make a different sound from your other alerts. Long-press
+the ntfy app, tap **Notifications**, open **High priority** and pick a sound
+(or use **Settings > Channel settings** in the app). See
+[ntfy: from your phone](https://docs.ntfy.sh/subscribe/phone/).
+
+That channel is shared by every topic you follow, so other high priority alerts
+get the same sound. To keep the rest as they are, give Phoenix a topic of its
+own (like `phoenix-approvals` above) and, in that topic's settings in the ntfy
+app, turn on custom notification settings: the topic then gets channels of its
+own, and you set the sound there.
 
 ## Limits
 

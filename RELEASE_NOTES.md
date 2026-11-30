@@ -23,6 +23,16 @@ over a time to see the full date, time and zone name; tap again to go back.
 Nothing to set: the device's zone is the answer. Without JavaScript the
 pages still show UTC.
 
+### Changed: pings that wait for you are high priority
+
+A ping about something waiting for a person (a secret request, a root login
+request, a permission change an agent asks for) now goes to ntfy with
+`Priority: high`. Pings that only report something already done keep the
+default. The ntfy Android app gives each priority its own notification channel,
+so you can give "an agent is waiting on you" its own sound;
+[Access requests](docs/access-requests.md#a-sound-of-its-own-for-an-agent-is-waiting-on-you)
+says how. Nothing to set on the server.
+
 ## v0.27.0 (2026-11-29)
 
 In short: change agents' permissions and the policy rules live, without a

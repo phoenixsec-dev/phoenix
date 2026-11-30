@@ -128,6 +128,9 @@ func TestNotifyDefaultPayload(t *testing.T) {
 	if h.header.Get("Title") == "" || h.header.Get("Tags") == "" {
 		t.Error("missing ntfy Title/Tags headers")
 	}
+	if p := h.header.Get("Priority"); p != "high" {
+		t.Errorf("a request waits for a person, so Priority = %q, want high", p)
+	}
 	if a := h.header.Get("Authorization"); a != "" {
 		t.Error("Authorization sent without notify_token_ref")
 	}

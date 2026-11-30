@@ -36,7 +36,7 @@ func (s *Server) NotifySetting(c settings.Change) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.notifyTimeout)
 	defer cancel()
-	err := s.postNotify(ctx, cfg, "Phoenix: setting changed", "gear", link, body)
+	err := s.postNotify(ctx, cfg, "Phoenix: setting changed", "gear", link, body, false)
 	if err != nil {
 		log.Printf("dashboard: notify about a settings change failed: %v", err)
 	}
