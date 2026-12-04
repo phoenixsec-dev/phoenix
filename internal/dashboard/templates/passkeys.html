@@ -1,7 +1,7 @@
 {{template "layout" .}}
 {{define "content"}}
 <h1 class="page-title">Passkeys</h1>
-<p class="hint">A passkey is your fingerprint, face or phone PIN. With one added, showing or copying a secret asks for it instead of the password. The key never leaves your phone or computer, so there is nothing to type and nothing to steal.</p>
+<p class="hint">A passkey is a key kept by your phone or computer, unlocked with your fingerprint, face or PIN. There is nothing to type and nothing to steal. In this trial version, a secret's page gets a <strong>Show with passkey</strong> button; the ordinary Show and Copy still ask for the password.</p>
 
 {{if .Off}}
 <div class="hint" id="passkeys-off">
@@ -22,10 +22,10 @@
     {{range .Passkeys}}
         <tr>
             <td data-label="Name">{{.Name}}</td>
-            <td data-label="Kind">{{if .Synced}}Synced (phone account){{else}}This device only{{end}}</td>
+            <td data-label="Kind">{{.Kind}}</td>
             <td data-label="Added">{{agoTime .Added}}</td>
             <td data-label="Last used">{{if .LastUsed.IsZero}}never{{else}}{{agoTime .LastUsed}}{{end}}</td>
-            <td><button type="button" class="btn btn-revoke btn-sm" data-remove="{{.ID}}" data-name="{{.Name}}">Remove</button></td>
+            <td>{{if $.Here}}<button type="button" class="btn btn-revoke btn-sm" data-remove="{{.ID}}" data-name="{{.Name}}">Remove</button>{{end}}</td>
         </tr>
     {{else}}
         <tr><td colspan="5" class="hint">No passkeys yet.</td></tr>

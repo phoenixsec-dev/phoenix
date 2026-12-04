@@ -404,8 +404,12 @@ const settingsFileName = "dashboard-settings.json"
 // passkeysFileName holds the dashboard's passkeys (public keys only). SPIKE.
 const passkeysFileName = "dashboard-passkeys.json"
 
-// PasskeyStorePath is the passkey file, next to the ACL file. SPIKE.
+// PasskeyStorePath is the passkey file, next to the ACL file. "" when
+// passkeys are not set up. SPIKE.
 func (c *Config) PasskeyStorePath() string {
+	if !c.Dashboard.Enabled || c.Dashboard.PasskeyOrigin == "" {
+		return ""
+	}
 	return parentResolved(rawDir(c.ACL.Path) + "/" + passkeysFileName)
 }
 

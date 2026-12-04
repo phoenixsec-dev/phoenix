@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"slices"
@@ -50,8 +51,8 @@ func (s Saved) Credential() Credential {
 }
 
 type storeFile struct {
-	Version  int     `json:"version"`
-	Passkeys []Saved `json:"passkeys"`
+	Version  int      `json:"version"`
+	Passkeys *[]Saved `json:"passkeys"` // a pointer, so a missing list is damage, not "none"
 }
 
 // Store is the passkey file. Safe for concurrent use.
@@ -83,21 +84,32 @@ func OpenStore(path string) (*Store, error) {
 	var f storeFile
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&f); err != nil {
+	if err := dec.Decode(&f); err != nil || dec.Decode(&struct{}{}) != io.EOF {
 		return nil, errors.New("passkey file: damaged")
 	}
 	if f.Version != storeVersion {
 		return nil, fmt.Errorf("passkey file: written by another version of Phoenix (layout %d)", f.Version)
 	}
-	for _, k := range f.Passkeys {
+	if f.Passkeys == nil || len(*f.Passkeys) > maxPasskeys {
+		return nil, errors.New("passkey file: damaged")
+	}
+	for i, k := range *f.Passkeys {
 		if len(k.ID) == 0 || len(k.ID) > maxCredentialID {
 			return nil, errors.New("passkey file: damaged")
+		}
+		for _, other := range (*f.Passkeys)[:i] {
+			if bytes.Equal(other.ID, k.ID) {
+				return nil, errors.New("passkey file: damaged (a passkey is listed twice)")
+			}
 		}
 		if key, rest, err := parseCOSEKey(k.PublicKey); err != nil || len(rest) != 0 || key.alg != k.Alg {
 			return nil, errors.New("passkey file: damaged key")
 		}
+		if k.BackedUp && !k.BackupEligible {
+			return nil, errors.New("passkey file: damaged")
+		}
 	}
-	s.keys = f.Passkeys
+	s.keys = *f.Passkeys
 	return s, nil
 }
 
@@ -139,19 +151,24 @@ func (s *Store) Add(c *Credential, name string, now time.Time) error {
 	return s.save(next)
 }
 
-// Used records a sign-in: the new counter and the time. The counter only
-// moves up, under the lock, so two taps at once can't both pass with the
-// same count.
-func (s *Store) Used(id []byte, oldCount, newCount uint32, now time.Time) error {
+// Used records a verified sign-in made with the key publicKey: the new
+// counter, the backup state and the time. The counter is checked again here,
+// under the lock, against what is stored now, so two taps at once can't
+// both pass with the same count, while two genuine ones in order both do.
+// A passkey removed or replaced since it was checked is refused.
+func (s *Store) Used(id, publicKey []byte, u Use, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := slices.Clone(s.keys)
 	for i := range next {
 		if bytes.Equal(next[i].ID, id) {
-			if next[i].SignCount != oldCount {
-				return ErrCounter // another sign-in got there first
+			if !bytes.Equal(next[i].PublicKey, publicKey) {
+				break
 			}
-			next[i].SignCount, next[i].LastUsed = newCount, now
+			if !CounterMovedOn(next[i].SignCount, u.SignCount) {
+				return ErrCounter
+			}
+			next[i].SignCount, next[i].BackedUp, next[i].LastUsed = u.SignCount, u.BackedUp, now
 			return s.save(next)
 		}
 	}
@@ -169,15 +186,27 @@ func (s *Store) Remove(id []byte) error {
 	return s.save(next)
 }
 
+// writeFile is the atomic write; tests replace it to inject failures.
+var writeFile = fsutil.WriteFileAtomicStrict
+
 // save writes next and only then puts it in force. Called with mu held.
+//
+// An error wrapping fsutil.ErrDirSyncFailed means the new file is in place
+// but the disk did not confirm it: next is in force, since that is what the
+// file says, and the caller must say the change may not survive a power cut.
+// Any other error leaves the old file and the old list.
 func (s *Store) save(next []Saved) error {
-	data, err := json.MarshalIndent(storeFile{Version: storeVersion, Passkeys: next}, "", "  ")
+	data, err := json.MarshalIndent(storeFile{Version: storeVersion, Passkeys: &next}, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := fsutil.WriteFileAtomicStrict(s.path, append(data, '\n'), 0600); err != nil && !errors.Is(err, fsutil.ErrDirSyncFailed) {
+	if len(data) >= maxStoreSize {
+		return errors.New("too much to save") // the next start would not read it
+	}
+	err = writeFile(s.path, append(data, '\n'), 0600)
+	if err != nil && !errors.Is(err, fsutil.ErrDirSyncFailed) {
 		return err
 	}
 	s.keys = next
-	return nil
+	return err
 }

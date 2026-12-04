@@ -3,7 +3,6 @@ package passkey
 import (
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -14,17 +13,29 @@ import (
 
 // COSE algorithm numbers (IANA "COSE Algorithms") the dashboard accepts.
 // The registration options list them in this order of preference.
+// EdDSA (-8) is left out: only some security keys make such keys, and they
+// fall back to ES256 when it is not offered.
 const (
 	AlgES256 = -7   // ECDSA P-256 with SHA-256: phones, iCloud, Google, most keys
-	AlgEdDSA = -8   // Ed25519: some security keys
-	AlgRS256 = -257 // RSA PKCS#1 v1.5 with SHA-256: older Windows Hello
+	AlgRS256 = -257 // RSA PKCS#1 v1.5 with SHA-256: Windows Hello on Windows 10 and some 11
 )
 
 // Algs is the list offered to the browser, best first.
-var Algs = []int{AlgES256, AlgEdDSA, AlgRS256}
+var Algs = []int{AlgES256, AlgRS256}
 
-// minRSABits refuses weak RSA keys.
-const minRSABits = 2048
+// RSA key sizes accepted. The upper bound keeps the passkey file small and
+// a crafted key cheap to check.
+const (
+	minRSABits = 2048
+	maxRSABits = 4096
+)
+
+// coseLabels are the only labels each key type may carry. Anything else
+// (a private key part, say) is refused rather than stored.
+var coseLabels = map[int64][]int64{
+	2: {1, 3, -1, -2, -3}, // EC2: kty, alg, crv, x, y
+	3: {1, 3, -1, -2},     // RSA: kty, alg, n, e
+}
 
 var errKey = errors.New("passkey: unsupported or malformed public key")
 
@@ -32,12 +43,11 @@ var errKey = errors.New("passkey: unsupported or malformed public key")
 type publicKey struct {
 	alg int
 	ec  *ecdsa.PublicKey
-	ed  ed25519.PublicKey
 	rsa *rsa.PublicKey
 }
 
 // parseCOSEKey reads a COSE_Key map (RFC 9053) and returns the key and the
-// bytes after it. Only the three algorithms above, with their one curve each.
+// bytes after it. Only the algorithms above, with exactly their own labels.
 func parseCOSEKey(b []byte) (*publicKey, []byte, error) {
 	v, rest, err := decodeCBOR(b)
 	if err != nil {
@@ -49,6 +59,15 @@ func parseCOSEKey(b []byte) (*publicKey, []byte, error) {
 	}
 	kty, _ := m.get(int64(1))
 	alg, _ := m.get(int64(3))
+	allowed, ok := coseLabels[asInt(kty)]
+	if !ok || len(m) != len(allowed) {
+		return nil, nil, errKey
+	}
+	for _, l := range allowed {
+		if _, ok := m.get(l); !ok {
+			return nil, nil, errKey
+		}
+	}
 	switch {
 	case kty == int64(2) && alg == int64(AlgES256):
 		crv, _ := m.get(int64(-1))
@@ -65,28 +84,21 @@ func parseCOSEKey(b []byte) (*publicKey, []byte, error) {
 			return nil, nil, fmt.Errorf("%w: %v", errKey, err)
 		}
 		return &publicKey{alg: AlgES256, ec: pk}, rest, nil
-	case kty == int64(1) && alg == int64(AlgEdDSA):
-		crv, _ := m.get(int64(-1))
-		x, _ := m.get(int64(-2))
-		xb, ok := x.([]byte)
-		if crv != int64(6) || !ok || len(xb) != ed25519.PublicKeySize {
-			return nil, nil, errKey
-		}
-		return &publicKey{alg: AlgEdDSA, ed: ed25519.PublicKey(xb)}, rest, nil
 	case kty == int64(3) && alg == int64(AlgRS256):
 		n, _ := m.get(int64(-1))
 		e, _ := m.get(int64(-2))
 		nb, nok := n.([]byte)
 		eb, eok := e.([]byte)
-		if !nok || !eok || len(eb) == 0 || len(eb) > 4 {
+		// Length first, so a huge modulus is refused before it is converted.
+		if !nok || !eok || len(nb) > maxRSABits/8 || len(eb) == 0 || len(eb) > 4 {
 			return nil, nil, errKey
 		}
-		var exp int
+		var exp int64
 		for _, c := range eb {
-			exp = exp<<8 | int(c)
+			exp = exp<<8 | int64(c)
 		}
-		pk := &rsa.PublicKey{N: new(big.Int).SetBytes(nb), E: exp}
-		if pk.N.BitLen() < minRSABits || exp < 3 || exp%2 == 0 {
+		pk := &rsa.PublicKey{N: new(big.Int).SetBytes(nb), E: int(exp)}
+		if pk.N.BitLen() < minRSABits || pk.N.Bit(0) == 0 || exp < 3 || exp%2 == 0 || exp > 1<<31-1 {
 			return nil, nil, errKey
 		}
 		return &publicKey{alg: AlgRS256, rsa: pk}, rest, nil
@@ -101,11 +113,15 @@ func (k *publicKey) verify(data, sig []byte) bool {
 	case AlgES256:
 		h := sha256.Sum256(data)
 		return ecdsa.VerifyASN1(k.ec, h[:], sig)
-	case AlgEdDSA:
-		return ed25519.Verify(k.ed, data, sig)
 	case AlgRS256:
 		h := sha256.Sum256(data)
 		return rsa.VerifyPKCS1v15(k.rsa, crypto.SHA256, h[:], sig) == nil
 	}
 	return false
+}
+
+// asInt is v as an integer key, or 0.
+func asInt(v any) int64 {
+	n, _ := v.(int64)
+	return n
 }

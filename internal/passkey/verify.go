@@ -18,6 +18,9 @@ type RP struct {
 	// Origin is the exact address the dashboard is opened at, such as
 	// "https://phoenix.example.com" (with ":port" if it is not 443).
 	Origin string
+	// UserID is the user handle passkeys were registered with. A sign-in
+	// that names another one is refused.
+	UserID []byte
 }
 
 // Credential is what is kept about one registered passkey: never a secret,
@@ -55,6 +58,7 @@ var (
 	ErrSignature = errors.New("passkey: bad signature")
 	ErrCounter   = errors.New("passkey: counter went backwards (a copied key?)")
 	ErrMalformed = errors.New("passkey: malformed answer from the browser")
+	ErrUser      = errors.New("passkey: belongs to another user")
 )
 
 // clientData is the browser's own record of the ceremony. The authenticator
@@ -182,8 +186,15 @@ func (rp RP) VerifyRegistration(challenge, clientDataJSON, attestationObject []b
 	if !ok {
 		return nil, fmt.Errorf("%w: no authData", ErrMalformed)
 	}
-	if _, ok := m.get("fmt"); !ok {
+	// The statement itself is not checked (see above), but it must have the
+	// shape every format has: a format name and a map.
+	f, _ := m.get("fmt")
+	st, _ := m.get("attStmt")
+	if _, ok := f.(string); !ok {
 		return nil, fmt.Errorf("%w: no fmt", ErrMalformed)
+	}
+	if _, ok := st.(cborMap); !ok || len(m) != 3 {
+		return nil, fmt.Errorf("%w: attestation object shape", ErrMalformed)
 	}
 	ad, err := parseAuthData(adBytes)
 	if err != nil {
@@ -212,42 +223,60 @@ type Assertion struct {
 	ClientDataJSON    []byte
 	AuthenticatorData []byte
 	Signature         []byte
+	UserHandle        []byte // optional; checked when the browser sends it
 }
 
-// VerifyAssertion checks a sign-in with a registered passkey and returns the
-// new counter to store. challenge is the one this server issued, already
-// taken from the one-use list. cred must be the stored passkey whose ID the
-// browser sent; the caller looks it up.
-func (rp RP) VerifyAssertion(challenge []byte, cred Credential, a Assertion) (uint32, error) {
+// Use is what a verified sign-in reports, to be stored with the passkey.
+type Use struct {
+	SignCount uint32
+	BackedUp  bool // the authenticator's latest word on whether it is backed up
+}
+
+// VerifyAssertion checks a sign-in with a registered passkey. challenge is
+// the one this server issued, already taken from the one-use list. cred must
+// be the stored passkey whose ID the browser sent; the caller looks it up.
+func (rp RP) VerifyAssertion(challenge []byte, cred Credential, a Assertion) (Use, error) {
 	if !bytes.Equal(a.CredentialID, cred.ID) {
-		return 0, fmt.Errorf("%w: credential ID", ErrMalformed)
+		return Use{}, fmt.Errorf("%w: credential ID", ErrMalformed)
+	}
+	if len(a.UserHandle) > 0 && !bytes.Equal(a.UserHandle, rp.UserID) {
+		return Use{}, ErrUser
 	}
 	if err := rp.checkClientData(a.ClientDataJSON, "webauthn.get", challenge); err != nil {
-		return 0, err
+		return Use{}, err
 	}
 	ad, err := parseAuthData(a.AuthenticatorData)
 	if err != nil {
-		return 0, err
+		return Use{}, err
 	}
 	if ad.flags&flagAT != 0 {
-		return 0, fmt.Errorf("%w: sign-in carries a new key", ErrMalformed)
+		return Use{}, fmt.Errorf("%w: sign-in carries a new key", ErrMalformed)
 	}
 	if err := rp.checkFlags(ad); err != nil {
-		return 0, err
+		return Use{}, err
+	}
+	// Whether a key can be backed up never changes (WebAuthn §6.1.3).
+	if (ad.flags&flagBE != 0) != cred.BackupEligible {
+		return Use{}, fmt.Errorf("%w: backup eligibility changed", ErrMalformed)
 	}
 	key, rest, err := parseCOSEKey(cred.PublicKey)
 	if err != nil || len(rest) != 0 || key.alg != cred.Alg {
-		return 0, fmt.Errorf("%w: stored key", errKey)
+		return Use{}, fmt.Errorf("%w: stored key", errKey)
 	}
 	h := sha256.Sum256(a.ClientDataJSON)
 	signed := append(append([]byte(nil), a.AuthenticatorData...), h[:]...)
 	if !key.verify(signed, a.Signature) {
-		return 0, ErrSignature
+		return Use{}, ErrSignature
 	}
-	// Synced passkeys always send 0. A key that counts must count up; if it
-	// went backwards, two copies of the key exist (WebAuthn §6.1.1).
-	if (ad.signCount != 0 || cred.SignCount != 0) && ad.signCount <= cred.SignCount {
-		return 0, ErrCounter
+	if !CounterMovedOn(cred.SignCount, ad.signCount) {
+		return Use{}, ErrCounter
 	}
-	return ad.signCount, nil
+	return Use{SignCount: ad.signCount, BackedUp: ad.flags&flagBS != 0}, nil
+}
+
+// CounterMovedOn reports whether a sign-in's counter is acceptable after the
+// stored one. Synced passkeys always send 0. A key that counts must count up;
+// if it went backwards, two copies of the key exist (WebAuthn §6.1.1).
+func CounterMovedOn(stored, got uint32) bool {
+	return (stored == 0 && got == 0) || got > stored
 }

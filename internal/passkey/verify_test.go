@@ -3,7 +3,6 @@ package passkey
 import (
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -52,7 +51,6 @@ func (e cborEnc) text(s string) cborEnc  { return append(e.head(3, uint64(len(s)
 type fakeKey struct {
 	alg  int
 	ec   *ecdsa.PrivateKey
-	ed   ed25519.PrivateKey
 	rsa  *rsa.PrivateKey
 	cose []byte
 }
@@ -67,10 +65,6 @@ func newFakeKey(t *testing.T, alg int) *fakeKey {
 		k.ec.X.FillBytes(x)
 		k.ec.Y.FillBytes(y)
 		k.cose = cborEnc{}.head(5, 5).int(1).int(2).int(3).int(AlgES256).int(-1).int(1).int(-2).bytes(x).int(-3).bytes(y)
-	case AlgEdDSA:
-		pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-		k.ed = priv
-		k.cose = cborEnc{}.head(5, 4).int(1).int(1).int(3).int(AlgEdDSA).int(-1).int(6).int(-2).bytes(pub)
 	case AlgRS256:
 		k.rsa, _ = rsa.GenerateKey(rand.Reader, 2048)
 		e := big.NewInt(int64(k.rsa.E)).Bytes()
@@ -85,8 +79,6 @@ func (k *fakeKey) sign(data []byte) []byte {
 	case AlgES256:
 		s, _ := ecdsa.SignASN1(rand.Reader, k.ec, h[:])
 		return s
-	case AlgEdDSA:
-		return ed25519.Sign(k.ed, data)
 	}
 	s, _ := rsa.SignPKCS1v15(rand.Reader, k.rsa, crypto.SHA256, h[:])
 	return s
@@ -147,9 +139,9 @@ func TestRegisterAndSignInEachAlgorithm(t *testing.T) {
 			t.Fatalf("alg %d: stored %+v", alg, c)
 		}
 		ch := []byte("sign-in-challenge")
-		n, err := testRP.VerifyAssertion(ch, *c, assertion(k, ch, testOrigin, testRP.ID, flagUP|flagUV, 1))
-		if err != nil || n != 1 {
-			t.Fatalf("alg %d: sign-in: %d %v", alg, n, err)
+		u, err := testRP.VerifyAssertion(ch, *c, assertion(k, ch, testOrigin, testRP.ID, flagUP|flagUV, 1))
+		if err != nil || u.SignCount != 1 {
+			t.Fatalf("alg %d: sign-in: %+v %v", alg, u, err)
 		}
 	}
 }
@@ -360,12 +352,14 @@ func TestRecordedChromeVectors(t *testing.T) {
 	first, second := recordedAssertion(t, rec.Assertions[0]), recordedAssertion(t, rec.Assertions[1])
 
 	// Both sign-ins pass in order, and the counter goes up.
-	n1, err := rp.VerifyAssertion(challengeOf(t, first.ClientDataJSON), *cred, first)
+	u1, err := rp.VerifyAssertion(challengeOf(t, first.ClientDataJSON), *cred, first)
 	if err != nil {
 		t.Fatalf("first sign-in: %v", err)
 	}
+	n1 := u1.SignCount
 	cred.SignCount = n1
-	n2, err := rp.VerifyAssertion(challengeOf(t, second.ClientDataJSON), *cred, second)
+	u2, err := rp.VerifyAssertion(challengeOf(t, second.ClientDataJSON), *cred, second)
+	n2 := u2.SignCount
 	if err != nil || n2 <= n1 {
 		t.Fatalf("second sign-in: %d %d %v", n1, n2, err)
 	}
@@ -424,5 +418,109 @@ func TestRecordedReplay(t *testing.T) {
 	}
 	if tries != 1 {
 		t.Fatalf("answer accepted %d times, want once", tries)
+	}
+}
+
+func TestCOSEKeyRefusesExtraLabels(t *testing.T) {
+	k := newFakeKey(t, AlgES256)
+	// The same key with a "d" (private key, label -4) added: never stored.
+	x, y := make([]byte, 32), make([]byte, 32)
+	k.ec.X.FillBytes(x)
+	k.ec.Y.FillBytes(y)
+	withPrivate := cborEnc{}.head(5, 6).int(1).int(2).int(3).int(AlgES256).int(-1).int(1).int(-2).bytes(x).int(-3).bytes(y).int(-4).bytes([]byte("dummy-not-a-key"))
+	if _, _, err := parseCOSEKey(withPrivate); err == nil {
+		t.Fatal("key with an extra label accepted")
+	}
+	k.cose = withPrivate
+	ch := []byte("c")
+	ad := authDataFor(testRP.ID, flagUP|flagUV|flagAT, 0, attestedData(k))
+	if _, err := testRP.VerifyRegistration(ch, clientJSON("webauthn.create", ch, testOrigin), attestationObject(ad)); err == nil {
+		t.Fatal("registration with a private key part accepted")
+	}
+}
+
+func TestRSAKeyBounds(t *testing.T) {
+	e := []byte{1, 0, 1}
+	rsaKey := func(n, e []byte) []byte {
+		return cborEnc{}.head(5, 4).int(1).int(3).int(3).int(AlgRS256).int(-1).bytes(n).int(-2).bytes(e)
+	}
+	even := make([]byte, 256)
+	even[0] = 0x80
+	huge := make([]byte, 4096/8+1)
+	huge[0], huge[len(huge)-1] = 0x80, 1
+	odd := make([]byte, 256)
+	odd[0], odd[255] = 0x80, 1
+	for name, key := range map[string][]byte{
+		"even modulus":   rsaKey(even, e),
+		"over 4096 bits": rsaKey(huge, e),
+		"exponent 1":     rsaKey(odd, []byte{1}),
+		"even exponent":  rsaKey(odd, []byte{1, 0, 0}),
+		"huge exponent":  rsaKey(odd, []byte{0xff, 0xff, 0xff, 0xff}),
+	} {
+		if _, _, err := parseCOSEKey(key); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if _, _, err := parseCOSEKey(rsaKey(odd, e)); err != nil {
+		t.Errorf("good shape refused: %v", err)
+	}
+}
+
+func TestBackupFlags(t *testing.T) {
+	k := newFakeKey(t, AlgES256)
+	ch := []byte("c")
+	ad := authDataFor(testRP.ID, flagUP|flagUV|flagAT|flagBE, 0, attestedData(k))
+	c, err := testRP.VerifyRegistration(ch, clientJSON("webauthn.create", ch, testOrigin), attestationObject(ad))
+	if err != nil || !c.BackupEligible || c.BackedUp {
+		t.Fatalf("eligible, not yet backed up: %+v %v", c, err)
+	}
+	// Later backed up: reported, so the page can say so.
+	u, err := testRP.VerifyAssertion(ch, *c, assertion(k, ch, testOrigin, testRP.ID, flagUP|flagUV|flagBE|flagBS, 0))
+	if err != nil || !u.BackedUp {
+		t.Fatalf("backed up later: %+v %v", u, err)
+	}
+	// Eligibility can't change.
+	if _, err := testRP.VerifyAssertion(ch, *c, assertion(k, ch, testOrigin, testRP.ID, flagUP|flagUV, 0)); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("eligibility dropped: %v", err)
+	}
+	// Backed up without being eligible is nonsense.
+	if _, err := testRP.VerifyAssertion(ch, *c, assertion(k, ch, testOrigin, testRP.ID, flagUP|flagUV|flagBS, 0)); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("BS without BE: %v", err)
+	}
+}
+
+func TestUserHandle(t *testing.T) {
+	k := newFakeKey(t, AlgES256)
+	c := register(t, k)
+	rp := testRP
+	rp.UserID = []byte("dashboard-user")
+	ch := []byte("c")
+	for name, tc := range map[string]struct {
+		handle []byte
+		ok     bool
+	}{"absent": {nil, true}, "matching": {[]byte("dashboard-user"), true}, "another user": {[]byte("someone-else"), false}} {
+		a := assertion(k, ch, testOrigin, testRP.ID, flagUP|flagUV, 0)
+		a.UserHandle = tc.handle
+		if _, err := rp.VerifyAssertion(ch, *c, a); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestAttestationObjectShape(t *testing.T) {
+	k := newFakeKey(t, AlgES256)
+	ch := []byte("c")
+	cd := clientJSON("webauthn.create", ch, testOrigin)
+	ad := authDataFor(testRP.ID, flagUP|flagUV|flagAT, 0, attestedData(k))
+	for name, ao := range map[string][]byte{
+		"no attStmt":      cborEnc{}.head(5, 2).text("fmt").text("none").text("authData").bytes(ad),
+		"fmt not text":    cborEnc{}.head(5, 3).text("fmt").int(1).text("attStmt").head(5, 0).text("authData").bytes(ad),
+		"attStmt not map": cborEnc{}.head(5, 3).text("fmt").text("none").text("attStmt").int(0).text("authData").bytes(ad),
+		"extra field":     cborEnc{}.head(5, 4).text("fmt").text("none").text("attStmt").head(5, 0).text("authData").bytes(ad).text("x").int(0),
+		"text not UTF-8":  cborEnc{}.head(5, 3).text("fmt").text("\xff").text("attStmt").head(5, 0).text("authData").bytes(ad),
+	} {
+		if _, err := testRP.VerifyRegistration(ch, cd, ao); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

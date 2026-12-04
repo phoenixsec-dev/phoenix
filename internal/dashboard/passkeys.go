@@ -21,10 +21,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/phoenixsec/phoenix/internal/fsutil"
 	"github.com/phoenixsec/phoenix/internal/passkey"
 )
 
@@ -51,10 +53,23 @@ func passkeyRP(origin string) (*passkey.RP, error) {
 	bad := func(why string) error {
 		return fmt.Errorf("dashboard.passkey_origin: %s; it should look like https://phoenix.example.com", why)
 	}
-	if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
 		return nil, bad("not an address of the form scheme://host[:port]")
 	}
 	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, bad("the port is not a number from 1 to 65535")
+		}
+		// Browsers leave the default port out of an origin, so must we.
+		if (u.Scheme == "https" && n == 443) || (u.Scheme == "http" && n == 80) {
+			port = ""
+		} else {
+			port = strconv.Itoa(n)
+		}
+	}
 	switch {
 	case net.ParseIP(host) != nil:
 		return nil, bad("passkeys need a host name, not an IP address")
@@ -63,7 +78,11 @@ func passkeyRP(origin string) (*passkey.RP, error) {
 	case u.Scheme != "https" && u.Scheme != "http":
 		return nil, bad("passkeys need https")
 	}
-	return &passkey.RP{ID: host, Origin: u.Scheme + "://" + strings.ToLower(u.Host)}, nil
+	origin = u.Scheme + "://" + host
+	if port != "" {
+		origin += ":" + port
+	}
+	return &passkey.RP{ID: host, Origin: origin, UserID: passkeyUserID}, nil
 }
 
 // passkeyRoutes sets passkeys up and adds their routes. A passkey file that
@@ -97,7 +116,8 @@ func (h *Handler) passkeyRoutes(origin string) error {
 	post("/dashboard/passkeys/options", h.requireRecent(h.handlePasskeyAddOptions))
 	post("/dashboard/passkeys/add", h.requireRecent(h.handlePasskeyAdd))
 	post("/dashboard/passkeys/remove", h.requireRecent(h.handlePasskeyRemove))
-	// Showing a value: the passkey replaces the recent password.
+	// Showing a value: the passkey replaces the recent password. Show only
+	// in the spike; copy and the rest come with the build.
 	post("/dashboard/secrets/value/options", h.findingOn(h.handleValueOptions))
 	post("/dashboard/secrets/value/passkey", h.findingOn(h.requirePasskey(h.handleSecretValue)))
 	return nil
@@ -124,9 +144,21 @@ func (h *Handler) atPasskeyOrigin(r *http.Request) bool {
 type passkeyRow struct {
 	ID       string // hex, for the remove button
 	Name     string
-	Synced   bool
+	Kind     string // what the authenticator last said about backups
 	Added    time.Time
 	LastUsed time.Time
+}
+
+// passkeyKind says whether a passkey would survive losing the device, going
+// by what its authenticator last reported.
+func passkeyKind(k passkey.Saved) string {
+	switch {
+	case k.BackedUp:
+		return "Synced: backed up to the phone's account"
+	case k.BackupEligible:
+		return "Can sync, but not backed up yet"
+	}
+	return "This device only"
 }
 
 // handlePasskeys: GET /dashboard/passkeys lists the passkeys and adds new ones.
@@ -134,7 +166,7 @@ func (h *Handler) handlePasskeys(w http.ResponseWriter, r *http.Request) {
 	var rows []passkeyRow
 	if h.pk.store != nil {
 		for _, k := range h.pk.store.List() {
-			rows = append(rows, passkeyRow{ID: hex.EncodeToString(k.ID), Name: k.Name, Synced: k.BackupEligible, Added: k.Added, LastUsed: k.LastUsed})
+			rows = append(rows, passkeyRow{ID: hex.EncodeToString(k.ID), Name: k.Name, Kind: passkeyKind(k), Added: k.Added, LastUsed: k.LastUsed})
 		}
 	}
 	origin := ""
@@ -191,6 +223,10 @@ func (h *Handler) handlePasskeyAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l, _ := requestLogin(r)
+	if h.deps.Audit == nil {
+		writeError(w, http.StatusServiceUnavailable, "The audit log is off, so passkeys can't be changed.")
+		return
+	}
 	name := strings.TrimSpace(r.PostFormValue("name"))
 	if name == "" || utf8.RuneCountInString(name) > 40 {
 		writeError(w, http.StatusBadRequest, "Give the passkey a short name, such as the phone it is on.")
@@ -209,22 +245,45 @@ func (h *Handler) handlePasskeyAdd(w http.ResponseWriter, r *http.Request) {
 	if h.pk.ch.Take(ch, "add:"+l.ID) {
 		c, err = h.pk.rp.VerifyRegistration(ch, cd, ao)
 	}
-	if err == nil {
-		err = h.pk.store.Add(c, name, time.Now())
-	}
 	if err != nil {
 		h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, "dashboard.passkey_add", name, ip, passkeyReason(err), h.auditMeta(r))
 		writeError(w, http.StatusForbidden, "The passkey was not added: "+passkeyText(err))
 		return
 	}
-	h.deps.Audit.LogAllowedWithMetadata("dashboard@"+ip, "dashboard.passkey_add", name, ip, h.auditMeta(r, "passkey.synced", fmt.Sprint(c.BackupEligible)))
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+	// The audit line comes first, as for a value: no line, no change.
+	md := h.auditMeta(r, "passkey.backup_eligible", fmt.Sprint(c.BackupEligible), "passkey.backed_up", fmt.Sprint(c.BackedUp))
+	if err := h.deps.Audit.LogAllowedWithMetadata("dashboard@"+ip, "dashboard.passkey_add", name, ip, md); err != nil {
+		writeError(w, http.StatusInternalServerError, "The audit log can't be written, so the passkey was not added.")
+		return
+	}
+	h.passkeySaved(w, h.pk.store.Add(c, name, time.Now()), "added", "dashboard.passkey_add", name, ip, r)
+}
+
+// passkeySaved answers an add or remove that was already logged. A failure
+// gets its own audit line, so the log never shows a change that didn't
+// happen without saying so.
+func (h *Handler) passkeySaved(w http.ResponseWriter, err error, done, action, name, ip string, r *http.Request) {
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+	case errors.Is(err, fsutil.ErrDirSyncFailed):
+		log.Printf("dashboard: passkey %s, but the disk did not confirm it: %v", done, err)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true,
+			"warning": "The passkey was " + done + ", but the disk did not confirm the save. After a power cut, check this page again."})
+	default:
+		log.Printf("dashboard: passkey not %s: %v", done, err)
+		h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, action, name, ip, "save_failed", h.auditMeta(r))
+		writeError(w, http.StatusInternalServerError, "The passkey was not "+done+": it could not be saved.")
+	}
 }
 
 // handlePasskeyRemove: POST /dashboard/passkeys/remove with id (hex).
 func (h *Handler) handlePasskeyRemove(w http.ResponseWriter, r *http.Request) {
-	if h.pk.store == nil {
-		writeError(w, http.StatusServiceUnavailable, "Passkeys are off.")
+	if !h.passkeysUsable(w, r) {
+		return
+	}
+	if h.deps.Audit == nil {
+		writeError(w, http.StatusServiceUnavailable, "The audit log is off, so passkeys can't be changed.")
 		return
 	}
 	id, err := hex.DecodeString(r.PostFormValue("id"))
@@ -233,18 +292,19 @@ func (h *Handler) handlePasskeyRemove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "There is no such passkey.")
 		return
 	}
-	if err := h.pk.store.Remove(id); err != nil {
-		writeError(w, http.StatusInternalServerError, "The passkey could not be removed.")
+	ip := extractClientIP(r)
+	if err := h.deps.Audit.LogAllowedWithMetadata("dashboard@"+ip, "dashboard.passkey_remove", k.Name, ip, h.auditMeta(r)); err != nil {
+		writeError(w, http.StatusInternalServerError, "The audit log can't be written, so the passkey was not removed.")
 		return
 	}
-	ip := extractClientIP(r)
-	h.deps.Audit.LogAllowedWithMetadata("dashboard@"+ip, "dashboard.passkey_remove", k.Name, ip, h.auditMeta(r))
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+	h.passkeySaved(w, h.pk.store.Remove(id), "removed", "dashboard.passkey_remove", k.Name, ip, r)
 }
 
-// valuePurpose ties a challenge to one login, one secret and show-or-copy.
-func valuePurpose(loginID, use, path string) string {
-	return "value:" + loginID + ":" + use + ":" + path
+// valuePurpose ties a challenge to one login and showing one secret. Each
+// part goes in with its length, so no two different inputs give the same
+// text, whatever a secret's name contains.
+func valuePurpose(loginID, path string) string {
+	return fmt.Sprintf("show:%d:%s:%d:%s", len(loginID), loginID, len(path), path)
 }
 
 // handleValueOptions: POST /dashboard/secrets/value/options with path and
@@ -258,12 +318,17 @@ func (h *Handler) handleValueOptions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "You are signed out.")
 		return
 	}
+	path := r.PostFormValue("path")
+	if r.PostFormValue("use") != "show" || path == "" {
+		writeError(w, http.StatusBadRequest, "Bad request.")
+		return
+	}
 	allow := []map[string]string{}
 	for _, k := range h.pk.store.List() {
 		allow = append(allow, map[string]string{"type": "public-key", "id": b64.EncodeToString(k.ID)})
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"challenge":        b64.EncodeToString(h.pk.ch.New(valuePurpose(l.ID, r.PostFormValue("use"), r.PostFormValue("path")))),
+		"challenge":        b64.EncodeToString(h.pk.ch.New(valuePurpose(l.ID, path))),
 		"rpId":             h.pk.rp.ID,
 		"allowCredentials": allow,
 		"userVerification": "required",
@@ -286,16 +351,22 @@ func (h *Handler) requirePasskey(next http.HandlerFunc) http.HandlerFunc {
 		}
 		ip := extractClientIP(r)
 		path := r.PostFormValue("path")
+		if r.PostFormValue("use") != "show" {
+			writeError(w, http.StatusBadRequest, "Bad request.")
+			return
+		}
 		a, ch, err := sentAssertion(r)
 		var k passkey.Saved
 		if err == nil {
 			err = passkey.ErrChallenge
-			if h.pk.ch.Take(ch, valuePurpose(l.ID, r.PostFormValue("use"), path)) {
+			if h.pk.ch.Take(ch, valuePurpose(l.ID, path)) {
 				err = errors.New("passkey: not registered here")
 				if k, ok = h.pk.store.Find(a.CredentialID); ok {
-					var n uint32
-					if n, err = h.pk.rp.VerifyAssertion(ch, k.Credential(), a); err == nil {
-						err = h.pk.store.Used(k.ID, k.SignCount, n, time.Now())
+					var u passkey.Use
+					if u, err = h.pk.rp.VerifyAssertion(ch, k.Credential(), a); err == nil {
+						// The new counter must reach the disk: a lost one lets a
+						// copied key's older count pass later.
+						err = h.pk.store.Used(k.ID, k.PublicKey, u, time.Now())
 					}
 				}
 			}
@@ -348,6 +419,12 @@ func sentAssertion(r *http.Request) (passkey.Assertion, []byte, error) {
 	a.ClientDataJSON, errs[1] = b64.DecodeString(r.PostFormValue("clientDataJSON"))
 	a.AuthenticatorData, errs[2] = b64.DecodeString(r.PostFormValue("authenticatorData"))
 	a.Signature, errs[3] = b64.DecodeString(r.PostFormValue("signature"))
+	if uh := r.PostFormValue("userHandle"); uh != "" {
+		var err error
+		if a.UserHandle, err = b64.DecodeString(uh); err != nil {
+			errs[0] = errors.Join(errs[0], err)
+		}
+	}
 	if err := errors.Join(errs[:]...); err != nil {
 		return a, nil, fmt.Errorf("%w: %v", passkey.ErrMalformed, err)
 	}
@@ -366,7 +443,7 @@ func passkeyReason(err error) string {
 	}{
 		{passkey.ErrChallenge, "challenge"}, {passkey.ErrOrigin, "origin"}, {passkey.ErrRPID, "rp_id"},
 		{passkey.ErrNoUser, "no_user_verification"}, {passkey.ErrSignature, "signature"},
-		{passkey.ErrCounter, "counter"}, {passkey.ErrMalformed, "malformed"},
+		{passkey.ErrCounter, "counter"}, {passkey.ErrMalformed, "malformed"}, {passkey.ErrUser, "user"},
 	} {
 		if errors.Is(err, e.err) {
 			return e.reason

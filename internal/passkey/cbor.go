@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"unicode/utf8"
 )
 
 // A small CBOR reader. CBOR is the binary JSON-like format authenticators
@@ -101,6 +102,9 @@ func decodeItem(b []byte, depth int) (any, []byte, error) {
 		}
 		s := b[:arg:arg]
 		if major == 3 {
+			if !utf8.Valid(s) {
+				return nil, nil, fmt.Errorf("%w: text is not UTF-8", errCBOR)
+			}
 			return string(s), b[arg:], nil
 		}
 		return append([]byte(nil), s...), b[arg:], nil

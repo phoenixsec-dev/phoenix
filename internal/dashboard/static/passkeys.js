@@ -47,11 +47,12 @@
                 o.user.id = fromB64(o.user.id);
                 o.excludeCredentials = ids(o.excludeCredentials);
                 var cred = await navigator.credentials.create({ publicKey: o });
-                await PhoenixSecrets.post('/dashboard/passkeys/add', {
+                var done = await PhoenixSecrets.post('/dashboard/passkeys/add', {
                     _csrf: csrf, name: el('passkey-name').value,
                     clientDataJSON: toB64(cred.response.clientDataJSON),
                     attestationObject: toB64(cred.response.attestationObject)
                 });
+                if (done.warning) alert(done.warning);
                 location.reload();
             } catch (err) {
                 if (cancelled(err)) say(msg, 'No passkey was added.', true);
@@ -62,7 +63,8 @@
             btn.addEventListener('click', async function() {
                 if (!confirm('Remove the passkey "' + btn.getAttribute('data-name') + '"? It stops working here at once.')) return;
                 try {
-                    await PhoenixSecrets.post('/dashboard/passkeys/remove', { _csrf: csrf, id: btn.getAttribute('data-remove') });
+                    var done = await PhoenixSecrets.post('/dashboard/passkeys/remove', { _csrf: csrf, id: btn.getAttribute('data-remove') });
+                    if (done.warning) alert(done.warning);
                     location.reload();
                 } catch (err) {
                     if (err && err.message) say(msg, err.message, true);
@@ -95,7 +97,8 @@
                     _csrf: scsrf, path: path, use: 'show', id: toB64(a.rawId),
                     clientDataJSON: toB64(a.response.clientDataJSON),
                     authenticatorData: toB64(a.response.authenticatorData),
-                    signature: toB64(a.response.signature)
+                    signature: toB64(a.response.signature),
+                    userHandle: a.response.userHandle ? toB64(a.response.userHandle) : ''
                 });
                 if (document.hidden) return;
                 box.textContent = answer.value;
