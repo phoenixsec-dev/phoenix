@@ -196,7 +196,7 @@ func TestSameOriginDefaultPort(t *testing.T) {
 		want         bool
 	}{
 		{true, "phoenix.example.com:443", "https://phoenix.example.com", true},
-		{true, "phoenix.example.com", "https://phoenix.example.com", true},
+		{true, "phoenix.example.com", "https://phoenix.example.com:443", true},
 		{false, "localhost:80", "http://localhost", true},
 		// A TLS proxy that doesn't say so: same host as written, as before.
 		{false, "phoenix.example.com", "https://phoenix.example.com", true},

@@ -160,7 +160,10 @@ func TestStoreFollowsALink(t *testing.T) {
 		target := filepath.Join(dir, "real.json")
 		want := 1
 		if exists { // one passkey already there, which must survive
-			seed, _ := OpenStore(target)
+			seed, err := OpenStore(target)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := seed.Add(register(t, newFakeKey(t, AlgES256)), "first", time.Now()); err != nil {
 				t.Fatal(err)
 			}
