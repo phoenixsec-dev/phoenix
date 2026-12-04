@@ -136,15 +136,11 @@ func (h *Handler) passkeyReady(r *http.Request) bool {
 // passkeys belong to. Elsewhere (the IP address, another name) the browser
 // would refuse, so the page says where to go instead.
 func (h *Handler) atPasskeyOrigin(r *http.Request) bool {
-	scheme, host := "http", r.Host
+	scheme := "http"
 	if isTLS(r) {
 		scheme = "https"
 	}
-	// A proxy may forward "host:443"; the browser's origin leaves it out.
-	if (scheme == "https" && strings.HasSuffix(host, ":443")) || (scheme == "http" && strings.HasSuffix(host, ":80")) {
-		host = host[:strings.LastIndexByte(host, ':')]
-	}
-	return h.pk.rp != nil && strings.EqualFold(scheme+"://"+host, h.pk.rp.Origin)
+	return h.pk.rp != nil && strings.EqualFold(scheme+"://"+canonicalAuthority(scheme, r.Host), h.pk.rp.Origin)
 }
 
 // passkeyRow is one line of the Passkeys page.
@@ -385,13 +381,18 @@ func (h *Handler) requirePasskey(next http.HandlerFunc) http.HandlerFunc {
 		meta := map[string]string{"dashboard.login": l.ID, "passkey.name": k.Name}
 		if err != nil {
 			if h.deps.Audit != nil {
-				h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, "dashboard.passkey", path, ip, passkeyReason(err), meta)
+				if aerr := h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, "dashboard.passkey", path, ip, passkeyReason(err), meta); aerr != nil {
+					log.Printf("dashboard: audit write failed for a refused passkey tap: %v", aerr)
+				}
 			}
 			writeError(w, http.StatusForbidden, "The passkey was not accepted: "+passkeyText(err))
 			return
 		}
 		if h.deps.Audit != nil {
-			h.deps.Audit.LogAllowedWithMetadata("dashboard@"+ip, "dashboard.passkey", path, ip, meta)
+			// The value itself is only sent after its own read_value line.
+			if aerr := h.deps.Audit.LogAllowedWithMetadata("dashboard@"+ip, "dashboard.passkey", path, ip, meta); aerr != nil {
+				log.Printf("dashboard: audit write failed for a passkey tap: %v", aerr)
+			}
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), loginKey{}, l)))
 	}

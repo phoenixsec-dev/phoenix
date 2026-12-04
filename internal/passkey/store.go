@@ -66,11 +66,11 @@ type Store struct {
 // that can't be read is an error: the caller keeps passkeys off and says why,
 // and the password keeps working.
 func OpenStore(path string) (*Store, error) {
-	s := &Store{path: path}
-	// Lstat: a link here would be replaced by the first save, leaving the
-	// passkeys in its target behind, so it is refused like anything else
-	// that is not a plain file.
-	fi, err := os.Lstat(path)
+	// A link the owner put here is followed, as for the other data files: the
+	// server's lock, its leftover-file sweep and every save all act on the
+	// file it points to, and the link stays.
+	s := &Store{path: fsutil.RealPath(path)}
+	fi, err := os.Stat(s.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, nil
 	}
@@ -80,7 +80,7 @@ func OpenStore(path string) (*Store, error) {
 	if !fi.Mode().IsRegular() || fi.Size() > maxStoreSize {
 		return nil, errors.New("passkey file: not a passkey file")
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(s.path)
 	if err != nil {
 		return nil, fmt.Errorf("passkey file: %w", err)
 	}
@@ -206,9 +206,11 @@ func (s *Store) save(next []Saved) error {
 	if len(data) >= maxStoreSize {
 		return errors.New("too much to save") // the next start would not read it
 	}
-	// Something that turned up at the path since the start (a link, a pipe)
-	// is not replaced.
-	if fi, err := os.Lstat(s.path); err == nil && !fi.Mode().IsRegular() {
+	// Something that turned up at the path since the start (a pipe, a
+	// socket) is not replaced.
+	if fi, err := os.Lstat(s.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	} else if err == nil && !fi.Mode().IsRegular() {
 		return errors.New("something that is not a passkey file is at its path")
 	}
 	err = writeFile(s.path, append(data, '\n'), 0600)

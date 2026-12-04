@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -44,7 +43,7 @@ func TestStoreRoundTripAndCounter(t *testing.T) {
 		t.Fatal("use checked against an older record recorded")
 	}
 	// Checked against a key that has since been replaced.
-	if err := s.Used(c.ID, []byte("another key"), Use{SignCount: 9}, time.Now()); err == nil {
+	if err := s.Used(c.ID, []byte("another key"), Use{SignCount: 9, BackupEligible: true}, time.Now()); err == nil {
 		t.Fatal("use with a replaced key recorded")
 	}
 	again, err := OpenStore(path)
@@ -152,30 +151,33 @@ func TestStoreDirSyncFailureIsReported(t *testing.T) {
 	}
 }
 
-// A link at the passkey file's path would be replaced by the first save,
-// leaving the passkeys in its target: refused, whether or not it points
-// anywhere.
-func TestStoreRefusesALink(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "real.json")
-	os.WriteFile(target, []byte(`{"version":1,"passkeys":[]}`), 0600)
-	for name, to := range map[string]string{"to a file": target, "dangling": filepath.Join(dir, "gone.json")} {
-		link := filepath.Join(dir, "link-"+strings.ReplaceAll(name, " ", "-"))
-		if err := os.Symlink(to, link); err != nil {
+// A link at the passkey file's path is followed, as for the other data
+// files: saves go to the file it points to (made if missing) and the link
+// stays.
+func TestStoreFollowsALink(t *testing.T) {
+	for _, exists := range []bool{true, false} {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "real.json")
+		if exists {
+			os.WriteFile(target, []byte(`{"version":1,"passkeys":[]}`), 0600)
+		}
+		link := filepath.Join(dir, "dashboard-passkeys.json")
+		if err := os.Symlink(target, link); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := OpenStore(link); err == nil {
-			t.Errorf("%s: opened", name)
+		s, err := OpenStore(link)
+		if err != nil {
+			t.Fatalf("exists=%v: %v", exists, err)
 		}
-	}
-	// One that turns up after the start is not replaced either.
-	path := filepath.Join(dir, "p.json")
-	s, _ := OpenStore(path)
-	os.Symlink(target, path)
-	if err := s.Add(register(t, newFakeKey(t, AlgES256)), "a", time.Now()); err == nil {
-		t.Fatal("save replaced a link")
-	}
-	if fi, _ := os.Lstat(path); fi.Mode()&os.ModeSymlink == 0 {
-		t.Fatal("link gone")
+		if err := s.Add(register(t, newFakeKey(t, AlgES256)), "a", time.Now()); err != nil {
+			t.Fatalf("exists=%v: save: %v", exists, err)
+		}
+		if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("exists=%v: link replaced", exists)
+		}
+		again, err := OpenStore(target)
+		if err != nil || len(again.List()) != 1 {
+			t.Fatalf("exists=%v: target not written: %v", exists, err)
+		}
 	}
 }

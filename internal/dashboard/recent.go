@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -108,12 +109,30 @@ func sameOrigin(r *http.Request) bool {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+	if err != nil || u.Host == "" || !strings.EqualFold(canonicalAuthority(u.Scheme, u.Host), canonicalAuthority(u.Scheme, r.Host)) {
 		return false
 	}
 	// An http page must not post to an https dashboard. The other way round is
 	// a TLS proxy that does not say X-Forwarded-Proto.
 	return u.Scheme == "https" || !isTLS(r)
+}
+
+// canonicalAuthority writes host[:port] the way a browser writes it in an
+// origin: without the scheme's default port. A proxy may forward
+// "host:443" while the browser says "https://host". An authority that does
+// not parse is returned as it is, so it matches nothing it shouldn't.
+func canonicalAuthority(scheme, authority string) string {
+	host, port, err := net.SplitHostPort(authority)
+	if err != nil {
+		return authority // no port, or malformed
+	}
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		if strings.Contains(host, ":") {
+			return "[" + host + "]"
+		}
+		return host
+	}
+	return authority
 }
 
 // handleReauth: POST /dashboard/reauth with "password". It takes the same

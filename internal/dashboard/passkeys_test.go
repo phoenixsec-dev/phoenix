@@ -169,10 +169,35 @@ func TestPasskeyOriginOfARequest(t *testing.T) {
 	for host, want := range map[string]bool{
 		"phoenix.example.com": true, "phoenix.example.com:443": true, "PHOENIX.example.com": true,
 		"phoenix.example.com:8443": false, "phoenix.example.com:80": false, "other.example.com": false,
+		"phoenix.example.com:8443:443": false,
 	} {
 		r := httptest.NewRequest("GET", "https://"+host+"/dashboard/passkeys", nil)
 		if got := h.atPasskeyOrigin(r); got != want {
 			t.Errorf("%s: %v", host, got)
+		}
+	}
+}
+
+// The same-site check on every POST agrees: a proxy forwarding host:443
+// with the browser's Origin https://host and no Sec-Fetch-Site is the same
+// site; another port is not.
+func TestSameOriginDefaultPort(t *testing.T) {
+	for _, tc := range []struct {
+		host, origin string
+		want         bool
+	}{
+		{"phoenix.example.com:443", "https://phoenix.example.com", true},
+		{"phoenix.example.com", "https://phoenix.example.com:443", true},
+		{"localhost:80", "http://localhost", true},
+		{"phoenix.example.com:8443", "https://phoenix.example.com", false},
+		{"phoenix.example.com:443", "https://phoenix.example.com:8443", false},
+		{"phoenix.example.com:8443:443", "https://phoenix.example.com:8443", false},
+	} {
+		r := httptest.NewRequest("POST", "/dashboard/login", nil)
+		r.Host = tc.host
+		r.Header.Set("Origin", tc.origin)
+		if got := sameOrigin(r); got != tc.want {
+			t.Errorf("Host %s, Origin %s: %v", tc.host, tc.origin, got)
 		}
 	}
 }
