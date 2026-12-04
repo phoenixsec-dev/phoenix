@@ -169,11 +169,19 @@ func TestPasskeyOriginOfARequest(t *testing.T) {
 	for host, want := range map[string]bool{
 		"phoenix.example.com": true, "phoenix.example.com:443": true, "PHOENIX.example.com": true,
 		"phoenix.example.com:8443": false, "phoenix.example.com:80": false, "other.example.com": false,
-		"phoenix.example.com:8443:443": false,
+		"[phoenix.example.com]:443": false,
 	} {
 		r := httptest.NewRequest("GET", "https://"+host+"/dashboard/passkeys", nil)
 		if got := h.atPasskeyOrigin(r); got != want {
 			t.Errorf("%s: %v", host, got)
+		}
+	}
+	// With a port of its own: only that port, and never a malformed host.
+	h.pk.rp.Origin = "https://phoenix.example.com:8443"
+	for host, want := range map[string]bool{"phoenix.example.com:8443": true, "phoenix.example.com:8443:443": false, "phoenix.example.com": false} {
+		r := httptest.NewRequest("GET", "https://"+host+"/dashboard/passkeys", nil)
+		if got := h.atPasskeyOrigin(r); got != want {
+			t.Errorf("port 8443, %s: %v", host, got)
 		}
 	}
 }
@@ -183,17 +191,28 @@ func TestPasskeyOriginOfARequest(t *testing.T) {
 // site; another port is not.
 func TestSameOriginDefaultPort(t *testing.T) {
 	for _, tc := range []struct {
+		tls          bool
 		host, origin string
 		want         bool
 	}{
-		{"phoenix.example.com:443", "https://phoenix.example.com", true},
-		{"phoenix.example.com", "https://phoenix.example.com:443", true},
-		{"localhost:80", "http://localhost", true},
-		{"phoenix.example.com:8443", "https://phoenix.example.com", false},
-		{"phoenix.example.com:443", "https://phoenix.example.com:8443", false},
-		{"phoenix.example.com:8443:443", "https://phoenix.example.com:8443", false},
+		{true, "phoenix.example.com:443", "https://phoenix.example.com", true},
+		{true, "phoenix.example.com", "https://phoenix.example.com", true},
+		{false, "localhost:80", "http://localhost", true},
+		// A TLS proxy that doesn't say so: same host as written, as before.
+		{false, "phoenix.example.com", "https://phoenix.example.com", true},
+		// Plain http with an https page: :443 is not dropped.
+		{false, "phoenix.example.com:443", "https://phoenix.example.com", false},
+		{true, "phoenix.example.com:8443", "https://phoenix.example.com", false},
+		{true, "phoenix.example.com:443", "https://phoenix.example.com:8443", false},
+		{true, "phoenix.example.com:8443:443", "https://phoenix.example.com:8443", false},
+		{true, "[phoenix.example.com]:443", "https://phoenix.example.com", false},
+		{true, "[::1]:443", "https://[::1]", true},
 	} {
-		r := httptest.NewRequest("POST", "/dashboard/login", nil)
+		target := "http://x/dashboard/login"
+		if tc.tls {
+			target = "https://x/dashboard/login"
+		}
+		r := httptest.NewRequest("POST", target, nil)
 		r.Host = tc.host
 		r.Header.Set("Origin", tc.origin)
 		if got := sameOrigin(r); got != tc.want {

@@ -158,8 +158,13 @@ func TestStoreFollowsALink(t *testing.T) {
 	for _, exists := range []bool{true, false} {
 		dir := t.TempDir()
 		target := filepath.Join(dir, "real.json")
-		if exists {
-			os.WriteFile(target, []byte(`{"version":1,"passkeys":[]}`), 0600)
+		want := 1
+		if exists { // one passkey already there, which must survive
+			seed, _ := OpenStore(target)
+			if err := seed.Add(register(t, newFakeKey(t, AlgES256)), "first", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			want = 2
 		}
 		link := filepath.Join(dir, "dashboard-passkeys.json")
 		if err := os.Symlink(target, link); err != nil {
@@ -169,14 +174,16 @@ func TestStoreFollowsALink(t *testing.T) {
 		if err != nil {
 			t.Fatalf("exists=%v: %v", exists, err)
 		}
-		if err := s.Add(register(t, newFakeKey(t, AlgES256)), "a", time.Now()); err != nil {
+		second := register(t, newFakeKey(t, AlgES256))
+		second.ID = []byte("second-credential")
+		if err := s.Add(second, "a", time.Now()); err != nil {
 			t.Fatalf("exists=%v: save: %v", exists, err)
 		}
 		if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 			t.Fatalf("exists=%v: link replaced", exists)
 		}
 		again, err := OpenStore(target)
-		if err != nil || len(again.List()) != 1 {
+		if err != nil || len(again.List()) != want {
 			t.Fatalf("exists=%v: target not written: %v", exists, err)
 		}
 	}
