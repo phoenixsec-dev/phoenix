@@ -226,6 +226,10 @@ type DashboardConfig struct {
 	// SettingsPath is where the Settings page saves what it switched off.
 	// Empty = dashboard-settings.json next to the ACL file.
 	SettingsPath string `json:"settings_path,omitempty"`
+	// PasskeyOrigin is the exact address people open the dashboard at, such
+	// as "https://phoenix.example.com". Passkeys work only there: WebAuthn
+	// ties each one to that host name. Empty = no passkeys. SPIKE.
+	PasskeyOrigin string `json:"passkey_origin,omitempty"`
 }
 
 // NotifyOnRevealEnabled reports whether showing or copying a value pings the
@@ -396,6 +400,14 @@ func (c *Config) Raw() []byte { return c.raw }
 
 // settingsFileName is the settings file, kept next to the ACL file.
 const settingsFileName = "dashboard-settings.json"
+
+// passkeysFileName holds the dashboard's passkeys (public keys only). SPIKE.
+const passkeysFileName = "dashboard-passkeys.json"
+
+// PasskeyStorePath is the passkey file, next to the ACL file. SPIKE.
+func (c *Config) PasskeyStorePath() string {
+	return parentResolved(rawDir(c.ACL.Path) + "/" + passkeysFileName)
+}
 
 // SettingsStorePath is where the Settings page saves what it switched off:
 // dashboard.settings_path, or dashboard-settings.json next to the ACL file.
