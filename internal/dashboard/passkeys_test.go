@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -37,7 +38,7 @@ func TestPasskeyOrigin(t *testing.T) {
 		"https://192.168.1.5", "http://phoenix.example.com", "https://[::1]:9443",
 		"https://phoenix.example.com/dashboard", "phoenix.example.com", "ftp://phoenix.example.com",
 		"https://user@phoenix.example.com", "https://:8443", "https://phoenix.example.com:0",
-		"https://phoenix.example.com:99999",
+		"https://phoenix.example.com:99999", "https://phoenix.example.com:443:8443",
 	} {
 		if _, err := passkeyRP(origin); err == nil {
 			t.Errorf("%q accepted", origin)
@@ -157,5 +158,21 @@ func TestPasskeyChangesNeedTheAuditLog(t *testing.T) {
 	}
 	if _, ok := e.h.pk.store.Find(p.id); !ok {
 		t.Fatal("passkey removed without an audit line")
+	}
+}
+
+// A proxy that forwards "host:443" is at the same origin as the browser's
+// "https://host"; another port is not.
+func TestPasskeyOriginOfARequest(t *testing.T) {
+	h := &Handler{}
+	h.pk.rp = &passkey.RP{ID: "phoenix.example.com", Origin: "https://phoenix.example.com"}
+	for host, want := range map[string]bool{
+		"phoenix.example.com": true, "phoenix.example.com:443": true, "PHOENIX.example.com": true,
+		"phoenix.example.com:8443": false, "phoenix.example.com:80": false, "other.example.com": false,
+	} {
+		r := httptest.NewRequest("GET", "https://"+host+"/dashboard/passkeys", nil)
+		if got := h.atPasskeyOrigin(r); got != want {
+			t.Errorf("%s: %v", host, got)
+		}
 	}
 }

@@ -1,11 +1,11 @@
 package dashboard
 
 // SPIKE (branch spike/passkeys, never merged as is): a passkey — fingerprint,
-// face or device PIN — instead of typing the password again to show or copy a
-// secret value. The design is /dashboard/passkeys page + passkey package.
+// face or device PIN — instead of typing the password again to show a secret
+// value. Phoenix keeps only each passkey's public key (passkey package).
 //
 // The flow for one value: the page asks /dashboard/secrets/value/options for
-// a challenge tied to this login, this secret and show-or-copy; the browser
+// a challenge tied to this login and this secret; the browser
 // has the phone sign it; /dashboard/secrets/value/passkey checks the signature
 // and then runs the same handleSecretValue the password path runs, with the
 // same audit line, policy checks and ping.
@@ -57,6 +57,9 @@ func passkeyRP(origin string) (*passkey.RP, error) {
 		return nil, bad("not an address of the form scheme://host[:port]")
 	}
 	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") { // "host:443:8443"; IPv6 is refused below anyway
+		return nil, bad("not an address of the form scheme://host[:port]")
+	}
 	port := u.Port()
 	if port != "" {
 		n, err := strconv.Atoi(port)
@@ -133,11 +136,15 @@ func (h *Handler) passkeyReady(r *http.Request) bool {
 // passkeys belong to. Elsewhere (the IP address, another name) the browser
 // would refuse, so the page says where to go instead.
 func (h *Handler) atPasskeyOrigin(r *http.Request) bool {
-	scheme := "http"
+	scheme, host := "http", r.Host
 	if isTLS(r) {
 		scheme = "https"
 	}
-	return h.pk.rp != nil && strings.EqualFold(scheme+"://"+r.Host, h.pk.rp.Origin)
+	// A proxy may forward "host:443"; the browser's origin leaves it out.
+	if (scheme == "https" && strings.HasSuffix(host, ":443")) || (scheme == "http" && strings.HasSuffix(host, ":80")) {
+		host = host[:strings.LastIndexByte(host, ':')]
+	}
+	return h.pk.rp != nil && strings.EqualFold(scheme+"://"+host, h.pk.rp.Origin)
 }
 
 // passkeyRow is one line of the Passkeys page.
@@ -246,7 +253,9 @@ func (h *Handler) handlePasskeyAdd(w http.ResponseWriter, r *http.Request) {
 		c, err = h.pk.rp.VerifyRegistration(ch, cd, ao)
 	}
 	if err != nil {
-		h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, "dashboard.passkey_add", name, ip, passkeyReason(err), h.auditMeta(r))
+		if aerr := h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, "dashboard.passkey_add", name, ip, passkeyReason(err), h.auditMeta(r)); aerr != nil {
+			log.Printf("dashboard: audit write failed for a refused passkey: %v", aerr)
+		}
 		writeError(w, http.StatusForbidden, "The passkey was not added: "+passkeyText(err))
 		return
 	}
@@ -272,7 +281,9 @@ func (h *Handler) passkeySaved(w http.ResponseWriter, err error, done, action, n
 			"warning": "The passkey was " + done + ", but the disk did not confirm the save. After a power cut, check this page again."})
 	default:
 		log.Printf("dashboard: passkey not %s: %v", done, err)
-		h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, action, name, ip, "save_failed", h.auditMeta(r))
+		if aerr := h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, action, name, ip, "save_failed", h.auditMeta(r)); aerr != nil {
+			log.Printf("dashboard: audit write failed: passkey %q logged as %s but not saved: %v", name, done, aerr)
+		}
 		writeError(w, http.StatusInternalServerError, "The passkey was not "+done+": it could not be saved.")
 	}
 }

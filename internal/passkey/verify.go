@@ -30,8 +30,8 @@ type Credential struct {
 	PublicKey      []byte // the COSE key exactly as registered
 	Alg            int
 	SignCount      uint32
-	BackupEligible bool // a synced passkey (iCloud, Google), not one tied to one device
-	BackedUp       bool
+	BackupEligible bool   // may be synced (iCloud, Google); fixed for the key's life
+	BackedUp       bool   // the authenticator's latest word: it is backed up now
 	AAGUID         []byte // which kind of authenticator, as it claims; unverified
 }
 
@@ -228,8 +228,9 @@ type Assertion struct {
 
 // Use is what a verified sign-in reports, to be stored with the passkey.
 type Use struct {
-	SignCount uint32
-	BackedUp  bool // the authenticator's latest word on whether it is backed up
+	SignCount      uint32
+	BackupEligible bool // as signed; Store.Used checks it against the stored key
+	BackedUp       bool // the authenticator's latest word on whether it is backed up
 }
 
 // VerifyAssertion checks a sign-in with a registered passkey. challenge is
@@ -271,7 +272,7 @@ func (rp RP) VerifyAssertion(challenge []byte, cred Credential, a Assertion) (Us
 	if !CounterMovedOn(cred.SignCount, ad.signCount) {
 		return Use{}, ErrCounter
 	}
-	return Use{SignCount: ad.signCount, BackedUp: ad.flags&flagBS != 0}, nil
+	return Use{SignCount: ad.signCount, BackupEligible: ad.flags&flagBE != 0, BackedUp: ad.flags&flagBS != 0}, nil
 }
 
 // CounterMovedOn reports whether a sign-in's counter is acceptable after the

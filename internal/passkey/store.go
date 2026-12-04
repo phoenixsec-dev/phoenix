@@ -67,7 +67,10 @@ type Store struct {
 // and the password keeps working.
 func OpenStore(path string) (*Store, error) {
 	s := &Store{path: path}
-	fi, err := os.Stat(path)
+	// Lstat: a link here would be replaced by the first save, leaving the
+	// passkeys in its target behind, so it is refused like anything else
+	// that is not a plain file.
+	fi, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, nil
 	}
@@ -162,8 +165,8 @@ func (s *Store) Used(id, publicKey []byte, u Use, now time.Time) error {
 	next := slices.Clone(s.keys)
 	for i := range next {
 		if bytes.Equal(next[i].ID, id) {
-			if !bytes.Equal(next[i].PublicKey, publicKey) {
-				break
+			if !bytes.Equal(next[i].PublicKey, publicKey) || next[i].BackupEligible != u.BackupEligible {
+				break // removed and added again since it was checked
 			}
 			if !CounterMovedOn(next[i].SignCount, u.SignCount) {
 				return ErrCounter
@@ -202,6 +205,11 @@ func (s *Store) save(next []Saved) error {
 	}
 	if len(data) >= maxStoreSize {
 		return errors.New("too much to save") // the next start would not read it
+	}
+	// Something that turned up at the path since the start (a link, a pipe)
+	// is not replaced.
+	if fi, err := os.Lstat(s.path); err == nil && !fi.Mode().IsRegular() {
+		return errors.New("something that is not a passkey file is at its path")
 	}
 	err = writeFile(s.path, append(data, '\n'), 0600)
 	if err != nil && !errors.Is(err, fsutil.ErrDirSyncFailed) {

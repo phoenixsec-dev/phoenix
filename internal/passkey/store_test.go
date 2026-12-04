@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,16 +27,21 @@ func TestStoreRoundTripAndCounter(t *testing.T) {
 	if err := s.Add(c, "again", time.Now()); err == nil {
 		t.Fatal("same passkey added twice")
 	}
-	if err := s.Used(c.ID, c.PublicKey, Use{SignCount: 2}, time.Now()); err != nil {
+	if err := s.Used(c.ID, c.PublicKey, Use{SignCount: 2, BackupEligible: true}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	// Two taps checked against the same old count: the higher one, later,
 	// is still good; the same count again is not.
-	if err := s.Used(c.ID, c.PublicKey, Use{SignCount: 3, BackedUp: true}, time.Now()); err != nil {
+	if err := s.Used(c.ID, c.PublicKey, Use{SignCount: 3, BackupEligible: true, BackedUp: true}, time.Now()); err != nil {
 		t.Fatalf("later, higher count: %v", err)
 	}
-	if err := s.Used(c.ID, c.PublicKey, Use{SignCount: 3}, time.Now()); !errors.Is(err, ErrCounter) {
+	if err := s.Used(c.ID, c.PublicKey, Use{SignCount: 3, BackupEligible: true}, time.Now()); !errors.Is(err, ErrCounter) {
 		t.Fatalf("same count twice: %v", err)
+	}
+	// Checked against the same key, since removed and added back as a
+	// different kind: refused, so the file stays one the next start reads.
+	if err := s.Used(c.ID, c.PublicKey, Use{SignCount: 9, BackedUp: false}, time.Now()); err == nil {
+		t.Fatal("use checked against an older record recorded")
 	}
 	// Checked against a key that has since been replaced.
 	if err := s.Used(c.ID, []byte("another key"), Use{SignCount: 9}, time.Now()); err == nil {
@@ -143,5 +149,33 @@ func TestStoreDirSyncFailureIsReported(t *testing.T) {
 	}
 	if len(s.List()) != 0 {
 		t.Fatal("list in force does not match the file")
+	}
+}
+
+// A link at the passkey file's path would be replaced by the first save,
+// leaving the passkeys in its target: refused, whether or not it points
+// anywhere.
+func TestStoreRefusesALink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real.json")
+	os.WriteFile(target, []byte(`{"version":1,"passkeys":[]}`), 0600)
+	for name, to := range map[string]string{"to a file": target, "dangling": filepath.Join(dir, "gone.json")} {
+		link := filepath.Join(dir, "link-"+strings.ReplaceAll(name, " ", "-"))
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenStore(link); err == nil {
+			t.Errorf("%s: opened", name)
+		}
+	}
+	// One that turns up after the start is not replaced either.
+	path := filepath.Join(dir, "p.json")
+	s, _ := OpenStore(path)
+	os.Symlink(target, path)
+	if err := s.Add(register(t, newFakeKey(t, AlgES256)), "a", time.Now()); err == nil {
+		t.Fatal("save replaced a link")
+	}
+	if fi, _ := os.Lstat(path); fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("link gone")
 	}
 }
