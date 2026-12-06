@@ -103,16 +103,16 @@ func (s *Server) requestable(path, action, ip string) bool {
 
 // sourceBlocked reports whether the path's policy rule allows only source
 // addresses that ip is not one of, with that rule's pattern. An unknown ip
-// ("") is not checked here; the read itself still is.
+// ("") is blocked by an address rule, as a read from it would be.
 //
 // The machine rule wins over a request: a person's yes says who may use a
 // secret, the rule says from where, and a yes cannot widen the where. So a
 // request from a blocked address is refused before anyone is asked, and the
 // way to say yes to a new machine is a rule change (phoenix policy set).
 // Sealed-only rules are not checked: they are about how a value is
-// delivered, and approved values reach the agent sealed through phoenix exec.
+// delivered, and a path's own require_sealed still applies to every read.
 func (s *Server) sourceBlocked(path, ip string) (pattern string, blocked bool) {
-	if s.policy == nil || ip == "" {
+	if s.policy == nil {
 		return "", false
 	}
 	return s.policy.SourceBlocked(path, ip)
@@ -1216,10 +1216,12 @@ func (s *Server) approveRequest(id, approver, ip string, apiApprover bool, label
 				return reject(CodeNotRequestable, "a path in this request is now on this server's never-ask list (access_requests.deny_paths in its config file); only a person can change that list", http.StatusForbidden)
 			}
 		}
-		// Filed before this check existed, or the rule changed since.
+		// Filed before this check existed, or the rule changed since. Only a
+		// waiting request: one already answered is the store's to report.
 		for _, p := range check {
-			if _, blocked := s.sourceBlocked(p, rq.SourceIP); blocked {
-				return reject(CodeAddressNotAllowed, addressNotAllowedDetail(p, rq.SourceIP)+" Saying yes would not let it read the secret.", http.StatusForbidden)
+			if _, blocked := s.sourceBlocked(p, rq.SourceIP); blocked && rq.Status == grant.StatusPending {
+				return reject(CodeAddressNotAllowed, fmt.Sprintf("%s asked from %s, and a rule on %s does not let that address read it, so a yes would not let it read the secret. "+
+					"The rule has to change instead (phoenix policy add-source-ip)", rq.Agent, rq.SourceIP, p), http.StatusForbidden)
 			}
 		}
 		if cfg.RequireSealed && rq.SealKey == "" && !s.hasSealKey(rq.Agent) {

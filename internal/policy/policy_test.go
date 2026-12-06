@@ -128,6 +128,7 @@ func TestSourceBlocked(t *testing.T) {
 	}{
 		{"a/x", "10.0.0.5", false},
 		{"a/x", "192.0.2.1", true},
+		{"a/x", "", true}, // an unknown address is not let past an address rule
 		{"s/x", "192.0.2.1", false},
 		{"none/x", "192.0.2.1", false},
 	} {

@@ -375,12 +375,29 @@ func TestRequestFromBlockedAddressRefused(t *testing.T) {
 	}
 }
 
-// A request filed before the rule blocked its address cannot be approved.
+// A request filed before the rule blocked its address cannot be approved. The
+// check is on the address that asked, not the approver's, and the answer
+// says so. An approval already given is not reported as failed.
 func TestApproveRefusedWhenAddressNowBlocked(t *testing.T) {
 	e := newGrantEnv(t)
 	id := e.request(t, courierTok, "infra/other")
+	done := e.request(t, courierTok, "infra/b2/app-key")
+	e.approve(t, done, "")
 	e.srv.SetPolicy(blockOtherAddresses(t))
-	expect(t, e.do("POST", "/v1/access-requests/"+id+"/approve", approverTok, ""), http.StatusForbidden, CodeAddressNotAllowed)
+	// From the allowed address the approver itself would pass; the agent's would not.
+	d := expect(t, e.do("POST", "/v1/access-requests/"+id+"/approve", approverTok, "", "RemoteAddr: 10.9.9.9"), http.StatusForbidden, CodeAddressNotAllowed)
+	if detail, _ := d["detail"].(string); !strings.Contains(detail, "courier asked from 192.0.2.1") || strings.Contains(detail, "your address") {
+		t.Fatalf("detail = %q", detail)
+	}
+	// infra/b2/app-key is under infra/**, not infra/*; block it too, then replay.
+	pe, err := policy.Load([]byte(`{"attestation":{"infra/**":{"source_ip":["10.9.9.9"]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.SetPolicy(pe)
+	if w := e.do("POST", "/v1/access-requests/"+done+"/approve", approverTok, ""); w.Code == http.StatusForbidden {
+		t.Fatalf("replayed approval reported as refused: %s", failBody(w.Body.String()))
+	}
 }
 
 // Sealed-only rules are about delivery, not place: requests for such a path
