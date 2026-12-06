@@ -41,7 +41,11 @@ func TestInitTurnsDashboardOn(t *testing.T) {
 	defer func() { os.Stdout = stdout }()
 	for _, https := range []bool{false, true} {
 		dir := filepath.Join(t.TempDir(), "data")
-		if err := runInit(dir, initOptions{DashboardPassword: password, HTTPS: https, Reveal: https}); err != nil {
+		origin := ""
+		if https {
+			origin = "https://phoenix.example.com"
+		}
+		if err := runInit(dir, initOptions{DashboardPassword: password, HTTPS: https, Reveal: https, PasskeyOrigin: origin}); err != nil {
 			t.Fatal(err)
 		}
 		cfg, err := config.Load(filepath.Join(dir, "config.json"))
@@ -56,6 +60,9 @@ func TestInitTurnsDashboardOn(t *testing.T) {
 		}
 		if !cfg.AccessRequestsSettings().Enabled || cfg.HTTPSListener.Enabled != https {
 			t.Fatalf("access requests %v, https %v (want %v)", cfg.AccessRequestsSettings().Enabled, cfg.HTTPSListener.Enabled, https)
+		}
+		if cfg.Dashboard.PasskeyOrigin != origin {
+			t.Fatalf("passkey_origin %q, want %q", cfg.Dashboard.PasskeyOrigin, origin)
 		}
 		if cfg.Dashboard.Reveal != https || !cfg.Dashboard.NotifyOnRevealEnabled() {
 			t.Fatalf("showing secrets %v (want %v), ping %v (want true)", cfg.Dashboard.Reveal, https, cfg.Dashboard.NotifyOnRevealEnabled())
@@ -132,6 +139,23 @@ func TestAskReveal(t *testing.T) {
 	}
 	if initReveal() { // tests have no terminal
 		t.Error("on without a terminal")
+	}
+}
+
+// The passkey address is asked again until it is one passkeys can work at, or
+// skipped with Enter.
+func TestAskPasskeyOrigin(t *testing.T) {
+	for answer, want := range map[string]string{
+		"https://phoenix.example.com\n": "https://phoenix.example.com", "\n": "", "": "",
+		"https://192.0.2.1\nhttps://phoenix.example.com\n":            "https://phoenix.example.com",
+		"http://x\nhttp://y\nhttp://z\nhttps://phoenix.example.com\n": "",
+	} {
+		if got := askPasskeyOrigin(strings.NewReader(answer)); got != want {
+			t.Errorf("%q: %q", answer, got)
+		}
+	}
+	if initPasskeyOrigin() != "" { // tests have no terminal
+		t.Error("an address without a terminal")
 	}
 }
 

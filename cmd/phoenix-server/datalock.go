@@ -174,7 +174,7 @@ func sweepTemps(p string, follow bool, inUse func(os.FileInfo) bool, logf func(s
 func namedFiles(cfg *config.Config) (files []os.FileInfo, unsure string) {
 	h := cfg.HTTPSListener
 	paths := []string{cfg.File(), cfg.Store.Path, cfg.Store.MasterKey, cfg.ACL.Path, cfg.Audit.Path,
-		cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.SettingsStorePath(), cfg.SessionStorePath(), cfg.ChangesStorePath(), cfg.PasskeyStorePath(),
+		cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.SettingsStorePath(), cfg.SessionStorePath(), cfg.ChangesStorePath(), cfg.PasskeyStorePath(), cfg.PasskeyCodePath(),
 		cfg.SSHCAKeyPath(), cfg.Policy.Path, h.Cert, h.Key, h.CACert, h.CAKey,
 		// Also as written: where a folder can't be resolved those helpers
 		// clean the path, and the cleaned one may hide the folder's error.
@@ -202,9 +202,7 @@ func namedFiles(cfg *config.Config) (files []os.FileInfo, unsure string) {
 	if cfg.SSHCA == nil || cfg.SSHCA.KeyPath == "" {
 		defaults = append(defaults, cfg.SSHCAKeyPath())
 	}
-	if p := cfg.PasskeyStorePath(); p != "" {
-		defaults = append(defaults, p)
-	}
+	defaults = append(defaults, cfg.PasskeyStorePath(), cfg.PasskeyCodePath())
 	for _, p := range defaults {
 		paths = append(paths, aclDir+filepath.Base(p))
 	}

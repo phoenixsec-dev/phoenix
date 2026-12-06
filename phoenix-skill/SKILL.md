@@ -52,6 +52,7 @@ Never:
 - add yourself to the `docker` group or to sudoers, or ask for passwordless sudo;
 - store, copy or remember the admin token or the dashboard password;
 - run `phoenix-server --init` or the installer yourself;
+- make, ask for or pass on a passkey one-time code (`phoenix-server --passkey-code`);
 - edit `phoenix.service` or `/etc/phoenix/config.json` to loosen them.
 
 ## Commands
@@ -382,6 +383,12 @@ machine as the one that asked. An approval belongs to one agent, token and IP.
 - Use `phoenix verify --dry-run` to validate references without exposing values
 - Use `phoenix status` to review the security posture after setup
 - All secret access is logged — use `phoenix audit` to review
+- **Passkeys are for people, not agents.** On the dashboard a person may use a
+  passkey (fingerprint, face or phone PIN) to sign in, open secrets and approve
+  your requests. You can't use one and never need to. Never run
+  `phoenix-server --passkey-code`, and never ask the person for its code: only
+  root or the server's own account can make it, and it lets someone add a
+  passkey. If they want passkeys, point them to `docs/passkeys.md`.
 
 ## Runbook: Add a Secret and Grant Agent Access
 

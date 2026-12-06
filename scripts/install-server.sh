@@ -586,6 +586,11 @@ Next, yourself (not through an agent):
        phoenix exec --env KEY=phoenix://demo/api-key -- sh -c 'echo "KEY has \${#KEY} characters"'
        exit
   3. Give each agent its own token: $GUIDE#your-agents
+  4. Passkeys (fingerprint, face or phone PIN instead of the password): they
+     need the dashboard at an https host name, set as "passkey_origin" in
+     $CONFIG. Open the Passkeys page there and add the first one with a
+     one-time code, made as root (agents can't make one):
+       sudo $BIN/phoenix-server --passkey-code --config $CONFIG
   Keep the admin token in a password manager, not in a file an agent can read.
 
 Status: systemctl status $NAME    Logs: journalctl -u $NAME    Config: $CONFIG (sudoedit, then: sudo systemctl restart $NAME)

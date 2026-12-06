@@ -48,9 +48,11 @@ not use bearer tokens or session tokens. Instead:
   token from the signed cookie. Validated with `hmac.Equal`. A POST a browser
   marks as coming from another site (`Sec-Fetch-Site`, or `Origin` in older
   browsers) is refused before that.
-- **Recent password**: showing, copying, adding or changing a secret needs the
-  password to have been typed in this browser in the last 5 minutes. A login
-  counts; after that the page asks again. The window does not grow with use.
+- **Recent password, or a passkey tap**: showing, copying, adding or changing a
+  secret needs the password to have been typed in this browser in the last 5
+  minutes. A login counts; after that the page asks again. Once you added a
+  [passkey](passkeys.md), each of these, every approval and every Settings
+  switch takes one passkey tap instead (or the password, logged and pinged). The window does not grow with use.
   Typing it again moves the login to a new cookie, so a copied old cookie stops
   working. Wrong passwords count in the same rate limit as logins, per address
   and per login, and parallel guesses count one by one.
@@ -231,7 +233,8 @@ Add the hash to your server config:
 | `reveal` | `bool` | Show and copy secret values (default `false`) |
 | `notify_on_reveal` | `bool` | Ping the owner when a value is shown or copied (default `true`) |
 | `settings_path` | `string` | Where the Settings page saves what it switched off (default: `dashboard-settings.json` next to the ACL file) |
-| `passkey_origin` | `string` | **Spike branch only.** The exact address the dashboard is opened at, such as `https://phoenix.example.com`. Turns on passkeys; see [Passkeys (spike)](#passkeys-spike) |
+| `passkey_origin` | `string` | The exact https address the dashboard is opened at, such as `https://phoenix.example.com`. Turns on passkeys; see [passkeys.md](passkeys.md) |
+| `passkey_password_fallback` | `bool` | Let the password do what a passkey tap does, logged and pinged each time (default `true`). The Settings page can switch it off within this; see [passkeys.md](passkeys.md#the-password-fallback) |
 
 `password_hash` is required (generate it with `phoenix-server
 --hash-password`). The old `pin` field was removed: it stored a short
@@ -282,24 +285,13 @@ in config. Config validation rejects non-bcrypt values in `password_hash`
 to prevent accidental plaintext storage. An agent reading the config file
 sees only the hash, which cannot be used to authenticate.
 
-### Passkeys (spike)
+### Passkeys
 
-Only on the `spike/passkeys` branch, to try the idea; the real feature will
-differ. With `passkey_origin` set, More > Passkeys adds a passkey (a key kept
-by your phone or computer, unlocked with a fingerprint, face or PIN), and a
-secret's page gets a **Show with passkey** button that shows the value after
-one tap, without typing the password again. The ordinary Show and Copy still
-use the password. Adding or removing a passkey needs the password typed in
-the last 5 minutes.
-
-Passkeys need an https address with a host name and a certificate the
-device trusts; an IP address never works. `http://localhost` works for
-trying it on one machine. Opened at any other address, the Passkeys page
-says where they work. The public keys are kept in
-`dashboard-passkeys.json` next to the ACL file (mode 0600, written
-atomically); a file that can't be read turns passkeys off and the page says
-why. Audit actions: `dashboard.passkey_add`, `dashboard.passkey_remove`,
-`dashboard.passkey` (a tap, allowed or refused with the reason).
+With `passkey_origin` set, you can add passkeys (fingerprint, face or phone
+PIN) on the **Passkeys** page, sign in with one, and from then on each show,
+copy, change, approval and Settings switch takes one tap. The first one needs a
+one-time code from `phoenix-server --passkey-code`. Everything about them,
+the password fallback and what an operator needs: [passkeys.md](passkeys.md).
 
 ## Pages
 
@@ -454,8 +446,8 @@ decides). Their rows give the config line instead. Where following that line
 would make the server refuse the config, because something else in it is wrong,
 the row names what to fix first.
 
-Each change needs the password typed in the last 5 minutes, is written to the
-audit log first, and sends an alert wherever `notify_url` points, unless settings
+Each change needs the password typed in the last 5 minutes (with
+[passkeys](passkeys.md), a tap), is written to the audit log first, and sends an alert wherever `notify_url` points, unless settings
 alerts are switched off. Turning an alert off sends that alert before it stops. An alert
 that fails does not block the change; the page and the audit log say it failed.
 Without a `notify_url` nobody is alerted, and the page says so.
@@ -482,7 +474,7 @@ All dashboard actions are logged to the same audit trail as API actions.
 
 | Action | Status | Agent | When |
 |--------|--------|-------|------|
-| `dashboard.login` | allowed | `dashboard@<ip>` | Successful login |
+| `dashboard.login` | allowed | `dashboard@<ip>` | Successful login. Metadata `dashboard.auth`: `password` or `passkey` |
 | `dashboard.login` | denied | `dashboard` | Failed login (invalid credentials) |
 | `dashboard.login` | denied | `dashboard` | Rate-limited login attempt |
 | `dashboard.login_evicted` | allowed | `dashboard@<ip>` | A new login pushed out the least recently used one (path = its ID, IP = its last IP) |
@@ -501,9 +493,12 @@ All dashboard actions are logged to the same audit trail as API actions.
 | `access_request.approved` / `.denied` | allowed | `dashboard@<ip>` | Access request decided (plus an `.attempt` line before it) |
 | `access_request.approve` | denied | `dashboard@<ip>` | Approval refused by a re-check (reason = code) |
 | `grant.revoked` | allowed | `dashboard@<ip>` | Grant revoked |
+| `dashboard.passkey`, `dashboard.passkey_fallback`, `dashboard.passkey_add`, `dashboard.passkey_remove`, `dashboard.passkey_code` | allowed / denied | `dashboard@<ip>` | Passkey taps, the password used instead, passkeys added and removed, one-time codes; see [passkeys.md](passkeys.md#what-is-logged) |
 
 The secrets and settings actions, `dashboard.login` and `dashboard.reauth` carry metadata
-`dashboard.login`: the ID of the login that did it, the same on every line.
+`dashboard.login`: the ID of the login that did it, the same on every line. Once
+passkeys are in force, a secret or settings line also carries `dashboard.auth`:
+`passkey`, or `password_fallback` when the password stood in for a tap.
 
 Post-login actions use `dashboard@<client_ip>` for per-operator forensic
 distinction. Pre-login events (failures, rate limiting, expired cookies)

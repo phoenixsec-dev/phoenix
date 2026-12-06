@@ -64,6 +64,7 @@ func main() {
 	checkConfig := flag.Bool("check-config", false, "Check the config file, the policy file and HTTPS certificate it names, then exit without starting")
 	printListen := flag.Bool("print-listen", false, "Print server.listen from the config, as the server reads it, then exit (for install scripts)")
 	reissueCert := flag.Bool("reissue-cert", false, "Re-issue the server TLS certificate with new SANs")
+	passkeyCode := flag.Bool("passkey-code", false, "Print a one-time code for adding a dashboard passkey (as root or the server's own account), then exit")
 	var sans sanList
 	flag.Var(&sans, "san", "Subject Alternative Name for --reissue-cert (repeatable: IPs and hostnames)")
 	flag.Parse()
@@ -97,6 +98,18 @@ func main() {
 		return
 	}
 
+	if *passkeyCode {
+		cfg, err := loadConfig(*configPath)
+		if err != nil {
+			log.Fatalf("loading config: %v", err)
+		}
+		if err := runPasskeyCode(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "phoenix-server --passkey-code: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	if *reissueCert {
 		if len(sans) == 0 {
 			log.Fatal("--reissue-cert requires at least one --san value")
@@ -124,7 +137,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("init failed: %v", err)
 		}
-		opts := initOptions{Passphrase: passphrase, DashboardPassword: password, ShowPassword: generated, HTTPS: *initHTTPS, Reveal: initReveal(), ConfigPath: *configPath,
+		opts := initOptions{Passphrase: passphrase, DashboardPassword: password, ShowPassword: generated, HTTPS: *initHTTPS, Reveal: initReveal(), PasskeyOrigin: initPasskeyOrigin(), ConfigPath: *configPath,
 			Service: os.Getenv("PHOENIX_INIT_SERVICE")}
 		if err := runInit(*initDir, opts); err != nil {
 			log.Fatalf("init failed: %v", err)
@@ -623,6 +636,7 @@ type initOptions struct {
 	ShowPassword      bool   // print it once (it was generated)
 	HTTPS             bool   // write https_listener switched on
 	Reveal            bool   // let the dashboard show secret values
+	PasskeyOrigin     string // the https address the dashboard is opened at; "" = no passkeys yet
 	ConfigPath        string // where the config goes; empty = <dir>/config.json
 	// Service is the systemd unit that will run this server, set by
 	// scripts/install-server.sh (PHOENIX_INIT_SERVICE). The closing lines then
@@ -858,6 +872,7 @@ func runInit(dir string, opts initOptions) error {
 	cfg.Dashboard.Enabled = true
 	cfg.Dashboard.PasswordHash = passwordHash
 	cfg.Dashboard.Reveal = opts.Reveal
+	cfg.Dashboard.PasskeyOrigin = opts.PasskeyOrigin
 	pingOn := true // the default, written out so the owner sees the setting
 	cfg.Dashboard.NotifyOnReveal = &pingOn
 
@@ -892,6 +907,11 @@ func runInit(dir string, opts initOptions) error {
 		fmt.Printf("The dashboard can show and copy secrets. To turn that off, set \"reveal\": false inside \"dashboard\" in %s.\n", cfgPath)
 	} else {
 		fmt.Printf("The dashboard can find and add secrets, not show them. To turn that on, set \"reveal\": true inside \"dashboard\" in %s and %s.\n", cfgPath, restart)
+	}
+	if opts.PasskeyOrigin != "" {
+		fmt.Printf("Passkeys: open %s/dashboard/passkeys and add your first one with a one-time code from: phoenix-server --passkey-code --config %s (as root or the account Phoenix runs as).\n", opts.PasskeyOrigin, cfgPath)
+	} else {
+		fmt.Printf("Passkeys (fingerprint or face) are off: they need \"passkey_origin\" inside \"dashboard\" in %s, the https address you open the dashboard at. See docs/passkeys.md.\n", cfgPath)
 	}
 	fmt.Println("Keep the dashboard password and the admin token away from agents.")
 

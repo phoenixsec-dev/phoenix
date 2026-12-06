@@ -2,10 +2,38 @@
 
 ## Unreleased
 
-- Spike branch only (`spike/passkeys`, not for release): a passkey
-  (fingerprint, face or PIN) can show a secret on the dashboard instead of
-  typing the password again. Off unless `dashboard.passkey_origin` is set.
-  See docs/dashboard.md, "Passkeys (spike)".
+### New: passkeys on the dashboard
+
+Sign in, and open, change or approve, with your fingerprint, face or phone PIN
+instead of the password. A passkey is a key your phone or computer keeps;
+Phoenix stores only its public half. See docs/passkeys.md.
+
+- **Shipped on:** with `dashboard.passkey_origin` set to the https address you
+  open the dashboard at (a host name, never an IP address, with a certificate
+  your phone trusts), the Passkeys page and the sign-in page offer passkeys.
+  Without it, the Passkeys page says what's needed. `phoenix-server --init`
+  asks for the address; the single-machine installer's next steps say how.
+- **The first passkey needs a one-time code:** `phoenix-server --passkey-code`,
+  as root or the account Phoenix runs as (any other login, an agent's included,
+  is refused). It works once, for 15 minutes, and is logged and pinged. The same
+  code gets you back in after losing every passkey. Adding more takes a tap of
+  one you have; the password alone never adds a passkey.
+- **One tap per action:** once you have a passkey, showing, copying and changing
+  a secret, approving a request or a permission change, and each Settings switch
+  take a tap tied to that one action. Saying No never does.
+- **The password stays a fallback:** it can still do what a tap does. Each time,
+  the audit line says `password_fallback` and you get a ping.
+  `dashboard.passkey_password_fallback` (default `true`) allows it; the
+  Settings page can switch it off and back within that.
+- **Sign in with a passkey** beside the password. In the installed app it comes
+  first.
+- New audit actions: `dashboard.passkey`, `dashboard.passkey_fallback`,
+  `dashboard.passkey_add`, `dashboard.passkey_remove`, `dashboard.passkey_code`.
+  `dashboard.login` and the secret and Settings lines carry `dashboard.auth`.
+- Before the first passkey nothing changes.
+
+**Downgrading:** a Phoenix before this release ignores the passkey files, so
+the dashboard goes back to the password alone.
 
 ## v0.27.1 (2026-11-30)
 
