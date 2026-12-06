@@ -8,9 +8,11 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 )
 
 // Flags a passkey sets in its answer.
@@ -107,3 +109,43 @@ func (e cbor) int(v int64) cbor {
 }
 func (e cbor) bytes(b []byte) cbor { return append(e.head(2, uint64(len(b))), b...) }
 func (e cbor) text(s string) cbor  { return append(e.head(3, uint64(len(s))), s...) }
+
+// saved is a Key on disk, for tests that run the passkey as its own program
+// (tests/e2e/fixtures/softpasskey).
+type saved struct {
+	RPID, Origin string
+	ID           []byte
+	Count        uint32
+	Flags        byte
+	Private      []byte // PKCS#8; a throwaway test key
+}
+
+// Export writes k as JSON, private key included. Only for throwaway test keys.
+func (k *Key) Export() ([]byte, error) {
+	der, err := x509.MarshalPKCS8PrivateKey(k.ec)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(saved{k.RPID, k.Origin, k.ID, k.Count, k.Flags, der})
+}
+
+// Import reads a Key written by Export.
+func Import(data []byte) (*Key, error) {
+	var s saved
+	if err := json.Unmarshal(data, &s); err != nil {
+		return nil, err
+	}
+	priv, err := x509.ParsePKCS8PrivateKey(s.Private)
+	if err != nil {
+		return nil, err
+	}
+	ec, ok := priv.(*ecdsa.PrivateKey)
+	if !ok {
+		return nil, errors.New("passkeytest: not an ECDSA key")
+	}
+	x, y := make([]byte, 32), make([]byte, 32)
+	ec.X.FillBytes(x)
+	ec.Y.FillBytes(y)
+	cose := cbor{}.head(5, 5).int(1).int(2).int(3).int(-7).int(-1).int(1).int(-2).bytes(x).int(-3).bytes(y)
+	return &Key{RPID: s.RPID, Origin: s.Origin, ID: s.ID, Count: s.Count, Flags: s.Flags, ec: ec, cose: cose}, nil
+}
