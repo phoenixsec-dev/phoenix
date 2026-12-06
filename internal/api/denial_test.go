@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -190,7 +191,7 @@ func TestResolveErrorCodesForMixedRefs(t *testing.T) {
 	}
 	want := map[string]refDenial{
 		"phoenix://other/hidden": {Code: CodeACLDenied, NextStep: NextAskUser},
-		"phoenix://test/locked":  {Code: CodeSealedRequired, NextStep: NextUseExec, ruleDetail: ruleDetail{Rule: policy.KindSealedOnly}},
+		"phoenix://test/locked":  {Code: CodeSealedRequired, NextStep: NextUseExec, ruleDetail: ruleDetail{Rule: policy.KindSealedOnly, YourAddress: "192.0.2.1"}},
 		"phoenix://test/missing": {Code: CodeNotFound, NextStep: NextNone},
 		"not-a-ref":              {Code: CodeInvalidRef, NextStep: NextNone},
 	}
@@ -241,5 +242,28 @@ func TestAuditDeniedDetailIsCapped(t *testing.T) {
 	}
 	if short := capDenialDetail("short"); short != "short" {
 		t.Fatalf("short detail changed: %q", short)
+	}
+}
+
+// The server's fix command carries the pattern as exactly one shell argument,
+// or is left out when it could not be one.
+func TestAddSourceIPCommandQuoting(t *testing.T) {
+	for _, p := range []string{"team's/*", "x'; rm -rf / #", "infra/*"} {
+		cmd := addSourceIPCommand(p, "192.0.2.1")
+		out, err := exec.Command("sh", "-c", `printf '%s\0' `+strings.TrimPrefix(cmd, "phoenix ")).Output()
+		if err != nil {
+			t.Fatalf("sh on %q: %v", cmd, err)
+		}
+		if args := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"); len(args) != 6 || args[2] != p {
+			t.Fatalf("pattern %q came back as %q", p, args)
+		}
+	}
+	for _, c := range [][2]string{{"-rf", "192.0.2.1"}, {"a\u202e/*", "192.0.2.1"}, {"infra/*", "$(id)"}} {
+		if cmd := addSourceIPCommand(c[0], c[1]); cmd != "" {
+			t.Fatalf("unsafe command made: %s", cmd)
+		}
+	}
+	if r := addressRemediation(ruleDetail{Rule: policy.KindSourceAddress, YourAddress: "192.0.2.1", RulePattern: "-rf", RuleChange: "at_once"}); strings.Contains(r, "-rf") {
+		t.Fatalf("remediation pastes an unsafe pattern: %s", r)
 	}
 }

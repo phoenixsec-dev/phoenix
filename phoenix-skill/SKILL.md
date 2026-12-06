@@ -354,7 +354,7 @@ request. If the denial gives you a `phoenix policy add-source-ip` command, you
 may change rules: run it only when the user wants this machine let in (with
 `ask` it goes to a person). Otherwise tell the user what it said.
 
-`NOT_REQUESTABLE`: the path is on the server's never-ask list (its config).
+`NOT_REQUESTABLE` for a secret: the path is on the server's never-ask list (its config).
 Only a person changes that list; tell the user, don't ask again.
 
 If `phoenix` says the local service doesn't recognize the caller or isn't set up,

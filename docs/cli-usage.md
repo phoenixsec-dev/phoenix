@@ -402,7 +402,7 @@ phoenix status
 ```
 
 Shows server health, secret count, agent count, policy summary, and recent
-audit activity. Admin only. `Settings:` lists every feature, on or off, where that
+audit activity. Needs `status:list` (or admin). `Settings:` lists every feature, on or off, where that
 comes from (config file, default, or the dashboard's Settings page) and what else
 is missing.
 

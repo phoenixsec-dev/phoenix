@@ -413,15 +413,16 @@ Usage:
                                               not a hostile command; values under 4 bytes are not
                                               redacted; exit code is passed through
   phoenix verify <file> [--dry-run]           Check phoenix:// refs in file are resolvable
-  phoenix status                              Show server health, secrets, agents, policy
+  phoenix status                              Show server health, secrets, agents, policy (status:list)
   phoenix policy rules                        The rules for secrets in force on the server
   phoenix policy set <path> [--source-ip ip,cidr] [--require-sealed] [--allow-unseal]
+  phoenix policy add-source-ip <path> <ip>    Let one more address read; keeps the rest of the rule
   phoenix policy remove <path>                Change a rule live (no restart); at once or waits for a person
   phoenix changes [-n N]                      Permission and rule changes: waiting and applied
   phoenix changes status <chr_id>             Has a person answered a change you asked for?
   phoenix changes undo <chg_id>               Undo one change, if nothing changed the same thing since
   phoenix reload <acl|policy>                 Load a hand-edited acl.json or policy file without a restart
-  phoenix policy show <path>                  Show attestation requirements for path (local file)
+  phoenix policy show <path> [--file f]       The rule that applies to path (live; --file: a policy file)
   phoenix policy test -a <agent> -i <ip> [-t time] <p>  Dry-run attestation check
   phoenix rotate-master                       Rotate master encryption key
   phoenix emergency get <path> --data-dir <d> [--confirm]  Break-glass offline secret retrieval
@@ -2168,7 +2169,8 @@ func cmdPolicyShow(args []string) error {
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--file":
-			if i+1 >= len(args) {
+			// An empty value must not quietly switch to the live server.
+			if i+1 >= len(args) || args[i+1] == "" {
 				return usage
 			}
 			file = args[i+1]
@@ -2216,7 +2218,7 @@ func cmdPolicyShow(args []string) error {
 	}
 	rule, pattern := pe.RuleFor(path)
 	if rule == nil {
-		fmt.Printf("No rule matches %s: only the access list decides who reads it.\n", cleanPath(path))
+		fmt.Printf("No rule matches %s: no address or sealing limit applies to it.\n", cleanPath(path))
 		return nil
 	}
 	fmt.Printf("Pattern: %s\n", cleanPath(pattern))

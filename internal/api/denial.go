@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/phoenixsec/phoenix/internal/acl"
@@ -370,7 +373,7 @@ func attestationDenialCode(err error) string {
 // ("at_once") or wait for a person ("ask").
 type ruleDetail struct {
 	Rule        string `json:"rule,omitempty"`         // policy.KindSourceAddress, policy.KindSealedOnly or "attestation"
-	YourAddress string `json:"your_address,omitempty"` // the caller's own address (source_address only)
+	YourAddress string `json:"your_address,omitempty"` // the caller's own address
 	RulePattern string `json:"rule_pattern,omitempty"`
 	RuleChange  string `json:"rule_change,omitempty"`
 }
@@ -380,7 +383,8 @@ const ruleKindAttestation = "attestation"
 
 // policyRuleDetail is the ruleDetail for an attestFull error seen by info
 // from ip. Only an address rule offers a rule change: for sealed-only the
-// fix is phoenix exec, not a new rule.
+// fix is phoenix exec, and suggesting a rule change would only teach agents
+// to weaken sealing.
 func (s *Server) policyRuleDetail(info *authInfo, err error, ip string) ruleDetail {
 	d := ruleDetail{Rule: ruleKindAttestation}
 	var de *policy.DeniedError
@@ -390,10 +394,10 @@ func (s *Server) policyRuleDetail(info *authInfo, err error, ip string) ruleDeta
 	if de.Kind != "" {
 		d.Rule = de.Kind
 	}
+	d.YourAddress = ip
 	if d.Rule != policy.KindSourceAddress {
 		return d
 	}
-	d.YourAddress = ip
 	d.RulePattern, d.RuleChange = s.ruleChangeFor(info, de.Pattern)
 	return d
 }
@@ -415,15 +419,30 @@ func (s *Server) ruleChangeFor(info *authInfo, pattern string) (string, string) 
 	return pattern, "ask"
 }
 
-// addSourceIPCommand is the command that adds ip to the rule on pattern.
+// addSourceIPCommand is the command that adds ip to the rule on pattern, with
+// pattern quoted for a POSIX shell, or "" when it can't be one safe argument
+// (a leading dash, a control or invisible character) or ip is not an address.
 func addSourceIPCommand(pattern, ip string) string {
-	return fmt.Sprintf(`phoenix policy add-source-ip '%s' %s --reason "why"`, pattern, ip)
+	if pattern == "" || strings.HasPrefix(pattern, "-") || net.ParseIP(ip) == nil {
+		return ""
+	}
+	for _, r := range pattern {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return ""
+		}
+	}
+	return fmt.Sprintf(`phoenix policy add-source-ip %s %s --reason "why"`, shellQuote(pattern), ip)
+}
+
+// shellQuote quotes s as one POSIX shell argument, whatever it holds.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // addressRemediation is the remediation line for an address-rule denial.
 func addressRemediation(d ruleDetail) string {
-	if d.RuleChange != "" {
-		return "you may change rules: " + addSourceIPCommand(d.RulePattern, d.YourAddress)
+	if cmd := addSourceIPCommand(d.RulePattern, d.YourAddress); d.RuleChange != "" && cmd != "" {
+		return "you may change rules: " + cmd
 	}
 	return "ask the user: a person, or an agent allowed to change rules, adds this address with phoenix policy add-source-ip"
 }

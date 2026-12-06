@@ -259,7 +259,7 @@ class PhoenixClient:
         return self._request("POST", "/v1/resolve?dry_run=true", {"refs": refs})
 
     def status(self) -> dict:
-        """Get comprehensive server status (requires admin token).
+        """Get comprehensive server status (needs status:list or admin).
 
         Returns:
             Dict with server status, secret count, agent count, policy

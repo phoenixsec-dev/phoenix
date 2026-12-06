@@ -311,6 +311,11 @@ func TestSocketRefusesCommands(t *testing.T) {
 			}
 		}
 	}
+	// policy show works through a socket only with --file; live it needs a token.
+	if r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "policy", "show", "app/x"); r.exit != 2 ||
+		r.errOut != "error: `phoenix policy show` is not available through the local Phoenix service yet. Use `phoenix exec`, or a token (PHOENIX_TOKEN).\n" {
+		t.Errorf("live policy show through a socket: exit %d %q", r.exit, r.errOut)
+	}
 	for _, args := range [][]string{{"ssh"}, {"ssh", "--list"}} {
 		for _, tok := range []string{"", "fake-token", "phxs_fake"} {
 			r := runCLI(t, []string{"PHOENIX_AUTH=socket", "PHOENIX_SOCKET=/nonexistent/s", "PHOENIX_TOKEN=" + tok}, args...)

@@ -30,39 +30,45 @@ type ruleInfo struct {
 	RuleChange  string `json:"rule_change"`
 }
 
-// rulePatternHint is what a rule pattern must look like to be pasted, single
-// quoted, into a suggested command.
-var rulePatternHint = regexp.MustCompile(`^[A-Za-z0-9*][A-Za-z0-9._/*-]{0,255}$`)
-
-// ruleHint says in plain words which kind of rule refused the caller, and,
-// for a caller that may change rules, the command that lets its address in.
-// "" when the denial names no rule this client knows.
-func ruleHint(ri ruleInfo) string {
+// ruleHint says in plain words which kind of rule refused the caller and,
+// for a caller that may change rules, the command that lets its address in,
+// with the MCP way on a line of its own. Each part is checked before it is
+// pasted: the address must parse, and the pattern is quoted as one shell
+// argument and left out when it could not be one (a leading dash, control or
+// invisible characters). nil when the denial names no rule this client knows.
+func ruleHint(ri ruleInfo) []string {
 	switch ri.Rule {
 	case "sealed_only":
-		return "rule: this path is only handed out sealed"
+		return []string{"rule: this path is only handed out sealed"}
 	case "attestation":
-		return "rule: an attestation rule on this path was not met"
+		return []string{"rule: an attestation rule on this path was not met"}
 	case "source_address":
 	default:
-		return ""
+		return nil
 	}
 	addr := net.ParseIP(ri.YourAddress)
 	if addr == nil {
-		return "rule: source address (only certain machines may read this path)"
+		return []string{"rule: source address (only certain machines may read this path)"}
 	}
-	hint := fmt.Sprintf("rule: source address; yours is %s", addr)
-	if !rulePatternHint.MatchString(ri.RulePattern) {
-		return hint + ". A person, or an agent allowed to change rules, can add it (phoenix policy add-source-ip)"
+	hint := fmt.Sprintf("rule: source address; yours is %s.", addr)
+	p := ri.RulePattern
+	cmd := fmt.Sprintf(`phoenix policy add-source-ip %s %s --reason "why"`, shellQuote(p), addr)
+	mcp := "or with MCP: phoenix_policy_rule op=add_source_ip"
+	if p == "" || strings.HasPrefix(p, "-") || cleanPath(p) != p {
+		ri.RuleChange = ""
 	}
-	cmd := fmt.Sprintf(`phoenix policy add-source-ip '%s' %s --reason "why" (MCP: phoenix_policy_rule op=add_source_ip)`, ri.RulePattern, addr)
 	switch ri.RuleChange {
 	case "at_once":
-		return hint + ". You may change rules: " + cmd
+		return []string{hint + " You may change rules: " + cmd, mcp}
 	case "ask":
-		return hint + ". You may ask for a rule change, which a person approves on the Requests page: " + cmd
+		return []string{hint + " You may ask for a rule change (a person approves it on the Requests page): " + cmd, mcp}
 	}
-	return hint + ". A person, or an agent allowed to change rules, can add it (phoenix policy add-source-ip)"
+	return []string{hint + " A person, or an agent allowed to change rules, can add it (phoenix policy add-source-ip)."}
+}
+
+// shellQuote quotes s as one POSIX shell argument, whatever it holds.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // nextStepHints holds the text shown for each next_step. The text is ours,
@@ -189,8 +195,8 @@ func formatDenialForPath(d serverDenial, indent, path string) string {
 	if code := cleanCode(d.Code); code != "" {
 		msg = fmt.Sprintf("[%s] %s", code, msg)
 	}
-	if hint := ruleHint(d.ruleInfo); hint != "" {
-		msg += "\n" + indent + hint
+	for _, line := range ruleHint(d.ruleInfo) {
+		msg += "\n" + indent + line
 	}
 	return fmt.Sprintf("%s\n%snext: %s", msg, indent, denialHintForPath(d.Code, d.NextStep, path))
 }
@@ -266,8 +272,8 @@ func formatRefError(ref, msg string, codes map[string]refDenial) string {
 	if code := cleanCode(d.Code); code != "" {
 		msg = fmt.Sprintf("[%s] %s", code, msg)
 	}
-	if hint := ruleHint(d.ruleInfo); hint != "" {
-		msg += "; " + hint
+	if hint := ruleHint(d.ruleInfo); hint != nil {
+		msg += "; " + strings.Join(hint, "; ")
 	}
 	return fmt.Sprintf("%s (next: %s)", msg, denialHintForPath(d.Code, d.NextStep, ref))
 }

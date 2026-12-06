@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -250,15 +251,32 @@ func TestRuleHint(t *testing.T) {
 	}
 	admin := formatDenialForPath(serverDenial{Code: "ATTESTATION_REQUIRED", Detail: "d", NextStep: "ask_user",
 		ruleInfo: ruleInfo{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: "infra/*", RuleChange: "ask"}}, "  ", "infra/db")
-	if !strings.Contains(admin, `phoenix policy add-source-ip 'infra/*' 192.0.2.1 --reason "why"`) || !strings.Contains(admin, "Requests page") {
+	if !strings.Contains(admin, `phoenix policy add-source-ip 'infra/*' 192.0.2.1 --reason "why"`+"\n") || !strings.Contains(admin, "Requests page") || !strings.Contains(admin, "\n  or with MCP:") {
 		t.Fatalf("asker: %s", admin)
 	}
-	// A pattern or address that could carry shell text is never pasted.
+	// A pattern is pasted as exactly one shell argument, or not at all.
+	for _, p := range []string{"team's/*", "_ops/*", "équipe/*", strings.Repeat("a", 400) + "/*", "x'; rm -rf / #"} {
+		h := strings.Join(ruleHint(ruleInfo{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: p, RuleChange: "at_once"}), "\n")
+		_, cmd, ok := strings.Cut(h, "You may change rules: ")
+		if !ok {
+			t.Fatalf("no command for %q: %s", p, h)
+		}
+		cmd, _, _ = strings.Cut(cmd, "\n")
+		out, err := exec.Command("sh", "-c", `printf '%s\0' `+strings.TrimPrefix(cmd, "phoenix ")).Output()
+		if err != nil {
+			t.Fatalf("sh on %q: %v", cmd, err)
+		}
+		args := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+		if len(args) != 6 || args[2] != p || args[3] != "192.0.2.1" {
+			t.Fatalf("pattern %q came back as %q", p, args)
+		}
+	}
 	for _, ri := range []ruleInfo{
-		{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: "x'; rm -rf /", RuleChange: "at_once"},
+		{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: "-rf", RuleChange: "at_once"},
+		{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: "a\u202e/*", RuleChange: "at_once"},
 		{Rule: "source_address", YourAddress: "$(id)", RulePattern: "infra/*", RuleChange: "at_once"},
 	} {
-		if h := ruleHint(ri); strings.Contains(h, "rm -rf") || strings.Contains(h, "$(id)") || strings.Contains(h, "add-source-ip '") {
+		if h := strings.Join(ruleHint(ri), "\n"); strings.Contains(h, "$(id)") || strings.Contains(h, "add-source-ip '") {
 			t.Fatalf("unsafe hint: %s", h)
 		}
 	}

@@ -46,10 +46,10 @@ could say yes, and the read failed anyway. Now the rule wins:
 - A denial no longer suggests `phoenix request` for a path the caller's
   address can't read.
 - A waiting request the rule now blocks is refused when someone answers it.
-- To let a new machine in, change the rule (`phoenix policy set`); an agent
-  with `policy: ask` sends that to the Requests page.
-- `require_sealed` rules don't block requests: approved values are delivered
-  sealed anyway.
+- To let a new machine in, change the rule (`phoenix policy add-source-ip`);
+  an agent with `policy: ask` sends that to the Requests page.
+- `require_sealed` rules don't block requests: they are about how a value is
+  delivered, not where, and still apply to every read with a grant.
 - A grant made before this that the rule blocks stays until it runs out, but
   every read with it is refused, as before.
 
@@ -57,7 +57,7 @@ could say yes, and the read failed anyway. Now the rule wins:
 
 - A read refused by a policy rule now says which kind of rule
   (`rule: source_address`, `sealed_only` or `attestation`) and, for an address
-  rule, your own address: "a rule on this path lets only certain machine
+  rule, your own address (every policy denial carries `your_address`): "a rule on this path lets only certain machine
   addresses read it, and yours (192.0.2.1) is not one of them". It never lists
   the allowed addresses. The code is still `ATTESTATION_REQUIRED`.
 - An identity with `admin` or `ask` on `policy` is also given the exact command:

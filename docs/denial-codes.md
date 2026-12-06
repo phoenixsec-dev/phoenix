@@ -59,20 +59,22 @@ gets a single `400` saying nonce challenges and signed resolve were removed.
 
 A policy denial (`ATTESTATION_REQUIRED`, `SEALED_REQUIRED`, and
 `ADDRESS_NOT_ALLOWED` on a request) and its `/v1/resolve` `error_codes` entry
-carry these fields. Build your own words from them; check each part before you
+carry these fields (the resolve `errors` string stays `attestation required`). Build your own words from them; check each part before you
 show it.
 
 | Field | When | Meaning |
 |---|---|---|
 | `rule` | always | `source_address` (only certain machine addresses may read the path), `sealed_only` (only sealed delivery), or `attestation` (any other) |
-| `your_address` | `source_address` | The address the server saw the caller come from |
+| `your_address` | always | The address the server saw the caller come from |
 | `rule_pattern` | `source_address`, caller with `admin` or `ask` on `policy` | The rule's path pattern. Such a caller can read every rule anyway (`phoenix policy rules`) |
 | `rule_change` | as `rule_pattern` | `at_once` or `ask`: whether a rule change by this caller applies now or waits for a person |
 
 With `rule_pattern`, the phoenix CLI and MCP server suggest
 `phoenix policy add-source-ip '<pattern>' <your_address> --reason "why"`
 (MCP: `phoenix_policy_rule` `op=add_source_ip`), which adds that one address and
-keeps the rest of the rule.
+keeps the rest of the rule. The pattern is quoted as one shell argument; when it
+can't be one (a leading dash, a control or invisible character) no command is
+given.
 
 ## Next steps
 

@@ -340,8 +340,8 @@ and a person's yes say *who* may read it. A yes cannot change the where, so:
   approves it; it is logged and `phoenix changes undo` takes it back. See
   [permission-changes.md](permission-changes.md).
 - `require_sealed` rules are not checked here: they are about how a value is
-  delivered, not where, and an approved value is always handed out sealed to
-  `phoenix exec`.
+  delivered, not where. A path's own `require_sealed` still applies to every
+  read, with a grant too, and `phoenix exec` reads sealed by itself.
 - A grant made before this check (v0.28.0) whose reads the rule blocks stays
   until it runs out or is revoked, but every read with it is still refused by
   the rule, as it always was.
@@ -596,8 +596,8 @@ Each denial has a `code` and a `next_step`. Full table:
 | `SEAL_KEY_EXISTS` | The agent has a different seal key | Use the file it has (`PHOENIX_SEAL_KEY`). Lost: an admin runs `phoenix keypair generate <agent> --force` |
 | `SEAL_KEY_CONFLICT` | A request with another key from the same token is waiting | Wait for its answer. Two machines sharing a token need the same key file |
 | `SEAL_KEY_NOT_SHOWN` | The answer did not see the new key, or that another one was refused | Reload the page, or update the phoenix CLI |
-| `NOT_REQUESTABLE` | A path is on the never-ask list (`deny_paths` in the config) | Ask the user; only a person changes that list |
-| `ADDRESS_NOT_ALLOWED` | A path's rule does not let the agent's address read it | Ask the user; the rule has to change (`phoenix policy set`), not be approved past |
+| `NOT_REQUESTABLE` | For a secret: a path is on the never-ask list (`deny_paths` in the config). For an SSH login: logins are off, or the machine is not configured | Ask the user; only a person changes the config |
+| `ADDRESS_NOT_ALLOWED` | A path's rule does not let the agent's address read it | Ask the user; the rule has to change (`phoenix policy add-source-ip`), not be approved past |
 | `ALREADY_ALLOWED` | The ACL already allows every path | Just read it |
 | `TOO_MANY_PENDING` / `RATE_LIMITED` / `REQUEST_COOLDOWN` (429) | A limit was hit | Wait for `Retry-After`; ask the user instead of re-asking |
 | `APPROVER_REQUIRED` | Approve/deny from an identity not in `approvers` | Use the dashboard, or add the name to `approvers` |
@@ -651,7 +651,7 @@ Approver side (an identity in `approvers`, not a session):
 
 ## Status and audit
 
-`GET /v1/status` (admin) shows `access_requests.state` (`ok` / `degraded`,
+`GET /v1/status` (`status:list` or admin) shows `access_requests.state` (`ok` / `degraded`,
 for example a quarantined or unwritable grants file) and `audit.state`
 (`degraded` while committed grant events wait to reach the audit log; they
 are retried every 30 seconds). Grant events are audit actions such as

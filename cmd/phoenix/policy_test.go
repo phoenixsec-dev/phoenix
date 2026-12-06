@@ -171,3 +171,15 @@ func TestCmdPolicyAddSourceIP(t *testing.T) {
 		t.Fatal("no address must be a usage error")
 	}
 }
+
+// An empty --file is a usage error, never a quiet switch to the live server.
+func TestCmdPolicyShowEmptyFile(t *testing.T) {
+	var calls callLog
+	useMockServer(t, func(w http.ResponseWriter, r *http.Request) { calls.add(r) })
+	if err := cmdPolicyShow([]string{"infra/db", "--file", ""}); err == nil || !strings.Contains(err.Error(), "usage") {
+		t.Fatalf("err = %v", err)
+	}
+	if calls.String() != "" {
+		t.Fatalf("the server was asked: %s", calls.String())
+	}
+}

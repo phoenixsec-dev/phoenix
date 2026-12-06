@@ -1978,12 +1978,10 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		// Attestation policy check (per-ref)
 		if err := s.attestFull(r, path, info, sealKey != nil); err != nil {
 			s.auditDeniedDetail(r, info, "resolve", path, ip, "attestation", err.Error())
-			code, msg, d := attestationDenialCode(err), "attestation required", s.policyRuleDetail(info, err, ip)
-			if d.Rule == policy.KindSourceAddress {
-				msg = addressDeniedDetail(ip)
-			}
-			errors[refStr] = msg
-			errorCodes[refStr] = refDenial{Code: code, NextStep: nextStepFor(code), ruleDetail: d}
+			// The errors string stays as it always was; error_codes carry the rule.
+			code := attestationDenialCode(err)
+			errors[refStr] = "attestation required"
+			errorCodes[refStr] = refDenial{Code: code, NextStep: nextStepFor(code), ruleDetail: s.policyRuleDetail(info, err, ip)}
 			continue
 		}
 
