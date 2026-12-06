@@ -11,7 +11,7 @@ This index is a concise map of currently implemented endpoints in `internal/api/
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/v1/health` | Basic server health + secret count |
-| GET | `/v1/status` | Admin status summary (uptime, policy summary, audit snapshot). `settings` lists every feature: on or off, why, where that comes from, and whether the dashboard can switch it |
+| GET | `/v1/status` | Status summary for `list` on exactly `status`, or admin there (uptime, policy summary, audit snapshot). `settings` lists every feature: on or off, why, where that comes from, and whether the dashboard can switch it |
 
 ## Secrets
 
@@ -58,7 +58,7 @@ resolve were removed) gets `400` saying so.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/v1/audit` | Query audit entries (admin-only). Filters: `since`, `agent` (also finds the identity's former names), `who`, `host`, `authority`, `limit`. Each entry has `who`, `host`, `authority` (empty when not known) and `attested`. `identity_filters: true` says the server knows those filters |
+| GET | `/v1/audit` | Query audit entries (`list` on exactly `audit`, or admin there). Filters: `since`, `agent` (also finds the identity's former names), `who`, `host`, `authority`, `limit`. Each entry has `who`, `host`, `authority` (empty when not known) and `attested`. `identity_filters: true` says the server knows those filters |
 
 Query params:
 - `since` (RFC3339)

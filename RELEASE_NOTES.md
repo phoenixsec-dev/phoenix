@@ -72,6 +72,19 @@ could say yes, and the read failed anyway. Now the rule wins:
   is `--file <policy.json>`; `PHOENIX_POLICY` is no longer read by `show`, and
   it says so when the variable is set. `phoenix policy test` is unchanged.
 
+### New: a read-only right for the audit log and status
+
+`audit:list` lets an identity read the audit log (`phoenix audit`), and
+`status:list` the server status (`phoenix status`), without `*:admin`. Give them
+live: `phoenix agent permissions <name> add "audit:list;status:list"`.
+
+- They only read: neither answer holds a secret value, a token or a hash.
+- Only a rule on exactly `audit` or `status` counts; `*:list` does not open the
+  log. `audit:admin`, `status:admin` and `*:admin` work as before.
+- Listing or ending other agents' sessions and machine admin still need `admin`
+  on `sessions` and `machines`.
+- A refusal now says which right is missing instead of "admin required".
+
 ## v0.27.1 (2026-11-30)
 
 In short: the dashboard shows every time in your own time zone and says when

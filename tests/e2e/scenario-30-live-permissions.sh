@@ -103,4 +103,32 @@ assert_contains "$(ops policy rules)" "require_sealed: true" "rule lost at resta
 assert_contains "$(ops changes)" "$pending" "waiting request lost at restart"
 rule_id="$(ops changes -n 1 | awk '/chg_/ {print $1; exit}')"
 assert_contains "$(ops changes undo "$rule_id")" "Applied: undo" "undo after a restart"
-ok "permissions and rules change live, wait for a person when they should, undo, and survive a restart"
+
+# 8. A machine rule wins over a request, and the denial says plainly why.
+export PHOENIX_KEY_DIR="$RUN_DIR/keys"
+ops policy set 'infra/*' --source-ip 192.0.2.10 --reason "e2e: other machine only" >/dev/null
+out="$(courier get infra/key 2>&1 || true)"
+assert_contains "$out" "yours (127.0.0.1)" "the read denial names the caller's address"
+assert_contains "$out" "only certain machine addresses may read this path" "the client says which kind of rule"
+assert_not_contains "$out" "192.0.2.10" "the denial lists an allowed address"
+assert_not_contains "$out" "add-source-ip 'infra" "a caller without policy rights is told the rule"
+out="$(courier request infra/other --reason "e2e: blocked machine" 2>&1 || true)"
+assert_contains "$out" "ADDRESS_NOT_ALLOWED" "a request from a blocked address is refused"
+assert_not_contains "$(curl -sS -b "$jar" "$PHOENIX_SERVER/dashboard/requests")" "e2e: blocked machine" "a refused request made a card"
+# An identity that may change rules is given the exact command.
+out="$(phoenix_admin get infra/key 2>&1 || true)"
+assert_contains "$out" "phoenix policy add-source-ip 'infra/*' 127.0.0.1" "the denial gives a rule-changer the command"
+assert_contains "$(ops policy show infra/key)" "Pattern: infra/*" "policy show shows the live rule"
+assert_contains "$(ops policy add-source-ip 'infra/*' 127.0.0.1 --reason "e2e: let this box in")" "Applied:" "add-source-ip"
+assert_contains "$(jq -c '.attestation["infra/*"].source_ip' "$RUN_DIR/policy.json")" '["192.0.2.10","127.0.0.1"]' "the rule kept its old address"
+reads infra/key || die "the read still fails after the rule change"
+
+# 9. audit:list and status:list read the log and status without *:admin.
+assert_contains "$(ops audit -n 5 2>&1 || true)" "audit:list" "audit refused without the right says which one"
+assert_contains "$(phoenix_admin agent permissions ops add 'audit:list;status:list' --reason "e2e: read the log")" "Applied:" "grant the read right live"
+assert_contains "$(ops audit -n 200)" "address_not_allowed" "ops reads the refused request in the log"
+ops status >/dev/null || die "ops cannot read the status"
+lister_token="$(new_token)"
+printf %s "$lister_token" | phoenix_admin agent create lister --token-stdin --acl '*:list' >/dev/null
+if PHOENIX_TOKEN="$lister_token" "$PHOENIX" audit -n 1 >/dev/null 2>&1; then die "*:list opened the audit log"; fi
+ok "permissions and rules change live, wait for a person when they should, undo, survive a restart; machine rules win and say why; audit:list reads the log"

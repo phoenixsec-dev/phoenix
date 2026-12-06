@@ -18,6 +18,8 @@ Two paths in the ACL hold the rights:
 | `agents: ask` | Ask for such a change; a person approves it |
 | `policy: admin` | Set or remove a rule for secrets at once |
 | `policy: ask` | Ask for that; a person approves it |
+| `audit: list` | Read the audit log (`phoenix audit`, `GET /v1/audit`) |
+| `status: list` | Read the server status (`phoenix status`, `GET /v1/status`) |
 
 An identity with neither is refused, as before. `admin` includes `ask`, and
 `*: admin` (the admin --init makes) includes both paths. `admin` on `agents`
@@ -29,6 +31,22 @@ Why `admin` and a new action, rather than something else: the ACL already uses
 `admin` on `agents` as "may manage identities" (`phoenix agent create`), so
 existing admins keep working with no edit, and an agent you trust less gets
 `ask` instead. Being able to ask never lets anything happen without a person.
+
+`audit: list` and `status: list` only read. Neither answer holds a secret value,
+a token or a token hash, and they change nothing. They count only when written
+on exactly `audit` or `status`: a wildcard such as `*: list` is about secret
+names and does not open the audit log. `admin` on those paths (and `*: admin`)
+keeps working as before. Why two rights and not one: they were already two
+separate admin checks, and status is the smaller one (counts, settings, the
+last five audit lines). Listing or ending other agents' sessions, and adding or
+removing machines, still need `admin` on `sessions` or `machines`: those change
+who can get in, which is more than reading.
+
+An admin agent that should also read the log, live:
+
+```bash
+phoenix agent permissions deployer add "audit:list;status:list"
+```
 
 Give one agent the live right, another the ask right:
 

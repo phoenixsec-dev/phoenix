@@ -1319,9 +1319,8 @@ func (s *Server) handleAuditQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Only admin agents can query the audit log
-	if err := s.authorize(info, "audit", acl.ActionAdmin); err != nil {
-		jsonError(w, "access denied: admin required", http.StatusForbidden)
+	if !s.mayRead(info, acl.PathAudit) {
+		jsonError(w, `access denied: reading the audit log needs "audit:list" (or admin)`, http.StatusForbidden)
 		return
 	}
 
@@ -2105,6 +2104,19 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, resp)
 }
 
+// mayRead reports whether info may read the audit log (acl.PathAudit) or the
+// server status (acl.PathStatus): admin there, as always (so *:admin), or list
+// on exactly that path. list is read-only: neither answer holds a secret
+// value, a token or a token hash, and these routes change nothing. A wildcard
+// list rule does not count (see acl.AuthorizeExact). Sessions and machine
+// sockets never get here: authenticate refuses them.
+func (s *Server) mayRead(info *authInfo, path string) bool {
+	if s.authorize(info, path, acl.ActionAdmin) == nil {
+		return true
+	}
+	return s.acl.AuthorizeExact(info.Agent, path, acl.ActionList) == nil && s.loginEnded(info) == ""
+}
+
 // handleStatus returns a comprehensive server status overview.
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	info, err := s.authenticate(r)
@@ -2113,9 +2125,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Only admin agents can view full status
-	if err := s.authorize(info, "status", acl.ActionAdmin); err != nil {
-		jsonError(w, "access denied: admin required", http.StatusForbidden)
+	if !s.mayRead(info, acl.PathStatus) {
+		jsonError(w, `access denied: the server status needs "status:list" (or admin)`, http.StatusForbidden)
 		return
 	}
 

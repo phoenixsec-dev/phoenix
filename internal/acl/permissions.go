@@ -32,10 +32,13 @@ import (
 const ActionAsk Action = "ask"
 
 // PathAgents and PathPolicy are the rule paths that hold the rights to change
-// permissions and policy rules.
+// permissions and policy rules. PathAudit and PathStatus hold the rights to
+// read the audit log and the server status: admin, or list for reading only.
 const (
 	PathAgents = "agents"
 	PathPolicy = "policy"
+	PathAudit  = "audit"
+	PathStatus = "status"
 )
 
 var (

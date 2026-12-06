@@ -210,7 +210,9 @@ the command line: it lands in shell history and the process list.
 
 Creates a new agent with the specified ACL permissions (admin only).
 Actions: `list` (see names), `read_value` (read values), `write`, `delete`,
-`admin`, `ask` (only on `agents` and `policy`, see below). The old `read`
+`admin`, `ask` (only on `agents` and `policy`, see below). `audit:list` and
+`status:list` let an identity read `phoenix audit` and `phoenix status` without
+full admin; they must be written on exactly `audit` and `status`. The old `read`
 shorthand was removed; write `list,read_value`. To change an existing agent,
 use `phoenix agent permissions`, not `--force`.
 
@@ -255,6 +257,7 @@ phoenix audit [-n 20] [-a agent-name] [-s 2025-01-01T00:00:00Z] [--who w] [--hos
 ```
 
 Query the audit log. Filter by count, agent, time range, or who, host and authority.
+Needs `audit:list` (or admin); `phoenix status` needs `status:list`.
 
 ### Sealed mode
 
