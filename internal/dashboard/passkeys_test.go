@@ -713,3 +713,43 @@ func TestStartOverSavesRequiredFirst(t *testing.T) {
 		t.Fatal("the code was used up")
 	}
 }
+
+// A first add whose code can't be used up changes nothing that lasts:
+// passkeys don't become required with none added (R4-01).
+func TestRefusedFirstAddLeavesNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores folder permissions")
+	}
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	code := p.code(t)
+	k := passkeytest.New("example.com", "http://example.com", []byte("cred-first"))
+	cd, ao := k.Create(challenge(t, p.form("/dashboard/passkeys/options", nil, "code", code)))
+	os.Chmod(p.dir, 0500) // the code can't be moved away now
+	defer os.Chmod(p.dir, 0700)
+	if w := p.form("/dashboard/passkeys/add", nil, "name", "Phone", "code", code, "clientDataJSON", cd, "attestationObject", ao); w.Code != http.StatusForbidden {
+		t.Fatalf("add with a code that can't be used up: %d %s", w.Code, w.Body)
+	}
+	os.Chmod(p.dir, 0700)
+	if p.h.deps.Settings.On(settings.PasskeysRequired) || len(p.h.pk.store.List()) != 0 || p.h.passkeysInForce() {
+		t.Fatal("a refused first add left passkeys required")
+	}
+}
+
+// Moving a broken file aside never replaces a file already at the name it
+// picks (R4-02).
+func TestStartOverNeverReplacesAName(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	if err := os.WriteFile(p.h.deps.PasskeyPath, []byte("{not json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	st, aside, err := p.h.startOverPasskeys()
+	if err != nil || st == nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(aside); string(b) != "{not json" {
+		t.Fatal("the old file is not at the name it was moved to")
+	}
+	if _, err := os.Stat(p.h.deps.PasskeyPath); !os.IsNotExist(err) {
+		t.Fatal("the old file is still at the path")
+	}
+}

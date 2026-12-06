@@ -146,8 +146,8 @@ func CheckCode(path, typed string, now time.Time) (CodeInfo, error) {
 // ConsumeCode uses up the code with this hash, before what it allows is
 // saved: a code adds one passkey at most, even across a crash. It takes the
 // file away in one step (a rename) and only then checks it is still that
-// code; a newer one made meanwhile is put back. Any error means the code was
-// not used up, and nothing may be added with it.
+// code; a newer one made meanwhile is put back. On any error nothing may be
+// done with it; after ErrCodeUnconfirmed it is gone all the same.
 func ConsumeCode(path, hash string) error {
 	b := make([]byte, 8)
 	rand.Read(b)

@@ -462,19 +462,40 @@ func (h *Handler) handlePasskeyAdd(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	fresh := st == nil
-	// "Required" is saved before anything else: before the passkey (a crash
-	// between the two leaves it required with no passkey, which the code
-	// fixes, never the other way) and before a broken file is moved aside
-	// (without the file, this switch is what keeps passkeys in force). Then
-	// it must really be on the disk.
 	if h.deps.Settings == nil {
 		writeError(w, http.StatusServiceUnavailable, "The passkey was not added: there is no settings file.")
 		return
 	}
-	if err := h.deps.Settings.Set(settings.PasskeysRequired, true); err != nil && (fresh || !errors.Is(err, fsutil.ErrDirSyncFailed)) {
-		log.Printf("dashboard: saving that passkeys are required: %v", err)
+	// The order matters. Nothing that lasts happens before the code is used
+	// up, except, when a broken file is to be replaced, saving "required":
+	// without that file, this switch is what keeps passkeys in force, so it
+	// must be on the disk before the file is moved.
+	if !fresh && st.Full() {
+		writeError(w, http.StatusConflict, fullText)
+		return
+	}
+	saveRequired := func() error {
+		err := h.deps.Settings.Set(settings.PasskeysRequired, true)
+		if err != nil && (fresh || !errors.Is(err, fsutil.ErrDirSyncFailed)) {
+			log.Printf("dashboard: saving that passkeys are required: %v", err)
+			return err
+		}
+		return nil
+	}
+	if fresh && saveRequired() != nil {
 		writeError(w, http.StatusInternalServerError, "The passkey was not added: the settings file could not be saved.")
 		return
+	}
+	if code.Hash != "" {
+		if err := passkey.ConsumeCode(h.pk.codePath, code.Hash); err != nil {
+			reason := "code_not_used_up"
+			if errors.Is(err, passkey.ErrCodeUnconfirmed) {
+				reason = "code_unconfirmed"
+			}
+			refuse(reason, "The passkey was not added: "+err.Error()+".")
+			return
+		}
+		h.deps.Audit.LogAllowedWithMetadata("dashboard@"+ip, "dashboard.passkey_code", "used", ip, meta)
 	}
 	if fresh {
 		// Only the code gets past a file that can't be read: it is moved
@@ -483,21 +504,15 @@ func (h *Handler) handlePasskeyAdd(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if st, aside, err = h.startOverPasskeys(); err != nil {
 			log.Printf("dashboard: starting a new passkey file: %v", err)
-			writeError(w, http.StatusInternalServerError, "The passkey was not added: "+err.Error()+".")
+			writeError(w, http.StatusInternalServerError, "The passkey was not added: "+err.Error()+"."+usedUp(code))
 			return
 		}
 		meta["passkey.old_file"] = aside
-	}
-	if st.Full() {
-		writeError(w, http.StatusConflict, fullText)
+	} else if saveRequired() != nil {
+		// Saved before the passkey: a crash between the two leaves it
+		// required with no passkey, which the code fixes, never the other way.
+		writeError(w, http.StatusInternalServerError, "The passkey was not added: the settings file could not be saved."+usedUp(code))
 		return
-	}
-	if code.Hash != "" {
-		if err := passkey.ConsumeCode(h.pk.codePath, code.Hash); err != nil {
-			refuse("code_not_used_up", "The passkey was not added: "+err.Error()+".")
-			return
-		}
-		h.deps.Audit.LogAllowedWithMetadata("dashboard@"+ip, "dashboard.passkey_code", "used", ip, meta)
 	}
 	// The audit line comes first, as for a value: no line, no change.
 	md := map[string]string{"passkey.backup_eligible": fmt.Sprint(c.BackupEligible), "passkey.backed_up": fmt.Sprint(c.BackedUp)}
@@ -550,11 +565,19 @@ func (h *Handler) startOverPasskeys() (*passkey.Store, string, error) {
 		return nil, "", fmt.Errorf("something that is not a passkey file is at %s; move it away first", path)
 	}
 	for i := int64(0); i < 100; i++ {
+		// The name is taken first with an empty file only this can make, so
+		// the rename replaces nothing but that.
 		aside := fmt.Sprintf("%s.corrupt-%d", path, time.Now().UnixNano()+i)
-		if _, err := os.Lstat(aside); !errors.Is(err, os.ErrNotExist) {
-			continue // taken (or can't tell): never replace it
+		f, err := os.OpenFile(aside, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if errors.Is(err, os.ErrExist) {
+			continue
 		}
+		if err != nil {
+			return nil, "", fmt.Errorf("moving the old passkey file aside: %w", err)
+		}
+		f.Close()
 		if err := os.Rename(path, aside); err != nil {
+			os.Remove(aside)
 			return nil, "", fmt.Errorf("moving the old passkey file aside: %w", err)
 		}
 		return passkey.NewStore(path), aside, nil
