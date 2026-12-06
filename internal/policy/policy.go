@@ -176,6 +176,18 @@ func (e *Engine) Evaluate(secretPath string, ctx *RequestContext) error {
 	return nil
 }
 
+// SourceBlocked reports whether the rule for secretPath limits it to source
+// addresses that sourceIP is not one of, and that rule's pattern. It looks at
+// where a read comes from only, never at how the value is delivered: access
+// requests use it to refuse up front what no approval could make work.
+func (e *Engine) SourceBlocked(secretPath, sourceIP string) (pattern string, blocked bool) {
+	rule, pattern := e.RuleFor(secretPath)
+	if rule == nil || len(rule.AllowedIPs) == 0 {
+		return "", false
+	}
+	return pattern, !matchIP(sourceIP, rule.AllowedIPs)
+}
+
 // RuleFor returns the attestation rule and pattern matching a secret path,
 // or nil if no rule matches.
 func (e *Engine) RuleFor(secretPath string) (*Rule, string) {

@@ -342,6 +342,10 @@ says how far it goes, and `phoenix request status <req_id>` shows it again:
 When the time or uses run out, reads say `GRANT_EXPIRED`; request again only if
 you still need it.
 
+`ADDRESS_NOT_ALLOWED`: a rule on that path lets only certain machines read it,
+and yours is not one. No person can approve past it, so nobody was asked. Tell
+the user; the fix is a rule change (`phoenix policy set`), not another request.
+
 If `phoenix` says the local service doesn't recognize the caller or isn't set up,
 tell your human; don't look for another way in.
 

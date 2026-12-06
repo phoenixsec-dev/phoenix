@@ -798,7 +798,7 @@ func (s *Server) checkSessionScope(w http.ResponseWriter, r *http.Request, info 
 		jsonDeniedStep(w, "access_denied", CodeScopeExceeded,
 			fmt.Sprintf("path %q is outside session scope for role %q", path, info.SessionRole),
 			"request a session with a role that includes this namespace",
-			s.denialNextStep(info, CodeScopeExceeded, path, "read_value"), http.StatusForbidden)
+			s.denialNextStep(info, CodeScopeExceeded, path, "read_value", ip), http.StatusForbidden)
 		return false
 	}
 	return true
@@ -1963,7 +1963,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		if dec.Reason != "" {
 			s.auditDenied(r, info, "resolve", path, ip, dec.Reason)
 			code, msg := resolveDenial(dec.Reason)
-			denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value"))
+			denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value", ip))
 			continue
 		}
 		if dec.Grant != nil && dec.Grant.SealedOnly && sealKey == nil {
@@ -1988,7 +1988,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 			if dec.Grant != nil && !s.grantsOn() { // switched off during the read
 				s.auditDenied(r, info, "dry-resolve", path, ip, reasonRequestsOff)
 				code, msg := resolveDenial(reasonRequestsOff)
-				denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value"))
+				denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value", ip))
 				continue
 			}
 			if err != nil {
@@ -2017,7 +2017,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		if dec.Grant != nil && !s.grantsOn() { // as in the dry run above
 			s.auditDenied(r, info, "resolve", path, ip, reasonRequestsOff)
 			code, msg := resolveDenial(reasonRequestsOff)
-			denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value"))
+			denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value", ip))
 			continue
 		}
 		if err != nil {
@@ -2068,7 +2068,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 			if reasons[i] != "" {
 				s.auditDenied(r, info, "resolve", d.path, ip, reasons[i])
 				code, msg := resolveDenial(reasons[i])
-				denyStep(d.ref, code, msg, s.denialNextStep(info, code, d.path, "read_value"))
+				denyStep(d.ref, code, msg, s.denialNextStep(info, code, d.path, "read_value", ip))
 			}
 		}
 		for _, d := range deliveries {

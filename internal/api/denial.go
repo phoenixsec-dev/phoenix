@@ -73,6 +73,7 @@ const reasonIdentityChanged = "identity_changed"
 // can emit has a documented next step.
 const (
 	CodeNotRequestable       = "NOT_REQUESTABLE"
+	CodeAddressNotAllowed    = "ADDRESS_NOT_ALLOWED"
 	CodeSessionCannotRequest = "SESSION_CANNOT_REQUEST"
 	CodeRequestsDisabled     = "REQUESTS_DISABLED"
 	CodeRequestsDegraded     = "REQUESTS_DEGRADED"
@@ -123,6 +124,7 @@ var denialNextStep = map[string]string{
 
 	// Request-use API codes.
 	CodeNotRequestable:       NextAskUser,
+	CodeAddressNotAllowed:    NextAskUser,
 	CodeSessionCannotRequest: NextAskUser,
 	CodeRequestsDisabled:     NextAskUser,
 	CodeRequestsDegraded:     NextAskUser,
@@ -208,11 +210,12 @@ func newRefDenial(code string) refDenial {
 
 // denialNextStep is nextStepFor plus the request_use rule (plan section 10):
 // request_use is only advertised when the feature is on, the action is
-// grantable and the path is not in deny_paths. ACL_DENIED, GRANT_EXPIRED and
+// grantable, the path is not in deny_paths and no source-address rule keeps
+// it from the caller's address. ACL_DENIED, GRANT_EXPIRED and
 // the session scope/action denials on a requestable path say request_use
 // (the request and the use then go through the agent's own identity).
 // A machine caller cannot ask for access, so it is never told to.
-func (s *Server) denialNextStep(info *authInfo, code, path, action string) string {
+func (s *Server) denialNextStep(info *authInfo, code, path, action, ip string) string {
 	if info.UsedMachine {
 		if step := nextStepFor(code); step != NextRequestUse {
 			return step
@@ -221,7 +224,7 @@ func (s *Server) denialNextStep(info *authInfo, code, path, action string) strin
 	}
 	switch code {
 	case CodeACLDenied, CodeGrantExpired, CodeScopeExceeded, CodeActionDenied:
-		if s.requestable(path, action) {
+		if s.requestable(path, action, ip) {
 			return NextRequestUse
 		}
 	}
@@ -238,13 +241,13 @@ func (s *Server) writeDataDenial(w http.ResponseWriter, r *http.Request, info *a
 		jsonDeniedStep(w, "access_denied", CodeScopeExceeded,
 			fmt.Sprintf("path %q is outside session scope for role %q", path, info.SessionRole),
 			"request a session with a role that includes this namespace",
-			s.denialNextStep(info, CodeScopeExceeded, path, action), http.StatusForbidden)
+			s.denialNextStep(info, CodeScopeExceeded, path, action, ip), http.StatusForbidden)
 	case "session_action":
 		s.auditLogSessionDenied(r, info.Agent, action, path, ip, "session_action", info.SessionID)
 		jsonDeniedStep(w, "access_denied", CodeActionDenied,
 			fmt.Sprintf("action %q is not permitted by session role %q", action, info.SessionRole),
 			"request a session with a role that includes this action",
-			s.denialNextStep(info, CodeActionDenied, path, action), http.StatusForbidden)
+			s.denialNextStep(info, CodeActionDenied, path, action, ip), http.StatusForbidden)
 	case "SESSION_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED", CodeSessionsOff, CodeLocalServiceOff:
 		// The session stopped being valid while this request ran.
 		if reason == CodeSessionsOff || reason == CodeLocalServiceOff {
@@ -261,13 +264,13 @@ func (s *Server) writeDataDenial(w http.ResponseWriter, r *http.Request, info *a
 		jsonDeniedStep(w, "access_denied", CodeGrantExpired,
 			"your temporary grant for this path has ended",
 			"request temporary use again if it is still needed",
-			s.denialNextStep(info, CodeGrantExpired, path, action), http.StatusForbidden)
+			s.denialNextStep(info, CodeGrantExpired, path, action, ip), http.StatusForbidden)
 	case grant.ReasonGrantUsedUp:
 		s.auditDenied(r, info, action, path, ip, reason)
 		jsonDeniedStep(w, "access_denied", CodeGrantExpired,
 			"every use a human allowed for this path has been spent",
 			"request it again if it is still needed",
-			s.denialNextStep(info, CodeGrantExpired, path, action), http.StatusForbidden)
+			s.denialNextStep(info, CodeGrantExpired, path, action, ip), http.StatusForbidden)
 	case reasonUseNotSaved:
 		s.auditDenied(r, info, action, path, ip, reason)
 		writeAccessError(w, CodeRequestsDegraded, "your approval could not be used right now; nothing was delivered", http.StatusServiceUnavailable)
@@ -279,13 +282,13 @@ func (s *Server) writeDataDenial(w http.ResponseWriter, r *http.Request, info *a
 			NextAskUser, http.StatusForbidden)
 	case reasonRequestsOff: // as if the grant had not been there
 		s.auditDenied(r, info, action, path, ip, reason)
-		s.writeACLDenied(w, info, action, path)
+		s.writeACLDenied(w, info, action, path, ip)
 	case reasonIdentityChanged:
 		s.auditDenied(r, info, action, path, ip, reason)
 		writeIdentityChanged(w)
 	default:
 		s.auditDenied(r, info, action, path, ip, "acl")
-		s.writeACLDenied(w, info, action, path)
+		s.writeACLDenied(w, info, action, path, ip)
 	}
 }
 
@@ -335,8 +338,8 @@ func writeIdentityChanged(w http.ResponseWriter) {
 // writeACLDenied writes the denial for a caller whose ACL does not allow
 // action on the path. It never says whether the secret exists. The next
 // step is request_use only when the path is requestable.
-func (s *Server) writeACLDenied(w http.ResponseWriter, info *authInfo, action, path string) {
-	step := s.denialNextStep(info, CodeACLDenied, path, action)
+func (s *Server) writeACLDenied(w http.ResponseWriter, info *authInfo, action, path, ip string) {
+	step := s.denialNextStep(info, CodeACLDenied, path, action, ip)
 	remediation := "ask the Phoenix operator to grant access"
 	if step == NextRequestUse {
 		remediation = "request temporary use: POST /v1/access-requests (agent's own identity, not a session)"
@@ -427,4 +430,12 @@ func capDenialDetail(s string) string {
 		cut--
 	}
 	return s[:cut] + denialDetailTruncated
+}
+
+// addressNotAllowedDetail says why a request for path from ip was refused:
+// the path's rule lets only certain machine addresses read it. It names the
+// caller's own address, never the allowed ones.
+func addressNotAllowedDetail(path, ip string) string {
+	return fmt.Sprintf("a rule on %s lets only certain machine addresses read it, and this request comes from %s, which is not one of them. "+
+		"An approval cannot get past that rule, so nobody was asked. To use it from here the rule has to change (phoenix policy set); ask the user.", path, ip)
 }

@@ -419,14 +419,17 @@ func TestKeyForAnAllowedSealedPath(t *testing.T) {
 	}
 	e.srv.SetPolicy(pe)
 	expect(t, e.do("POST", "/v1/access-requests", freshTok, askBody("", "infra/other")), http.StatusConflict, CodeAlreadyAllowed)
-	// From an address the policy refuses, a key would not help, and the answer
-	// must not say that the path is sealed.
+	// From an address the policy refuses, a key would not help: the machine
+	// rule wins, and the answer must not say that the path is sealed.
 	both, err := policy.Load([]byte(`{"attestation": {"infra/**": {"require_sealed": true, "source_ip": ["10.9.9.9"]}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.srv.SetPolicy(both)
-	expect(t, e.do("POST", "/v1/access-requests", freshTok, askBody(e.sealPub, "infra/other")), http.StatusConflict, CodeAlreadyAllowed)
+	d := expect(t, e.do("POST", "/v1/access-requests", freshTok, askBody(e.sealPub, "infra/other")), http.StatusForbidden, CodeAddressNotAllowed)
+	if detail, _ := d["detail"].(string); strings.Contains(detail, "seal") {
+		t.Fatalf("detail mentions sealing: %q", detail)
+	}
 	e.srv.SetPolicy(pe)
 	e.approve(t, e.ask(t, e.sealPub, "infra/other"), `{"seal_public_key":"`+e.sealPub+`"}`)
 	if got := e.openSealed(t, e.sealedGet("infra/other", freshTok)); got != "other-secret-value" {

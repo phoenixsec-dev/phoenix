@@ -162,6 +162,7 @@ Returned by `/v1/access-requests*` and `/v1/grants*` (see
 | `REQUESTS_DISABLED` | 501 | `ask_user` | The feature is off in the config or on the Settings page (or this server has no grant store) |
 | `REQUESTS_DEGRADED` | 503 | `ask_user` | The grants file could not be saved or was quarantined |
 | `NOT_REQUESTABLE` | 403 | `ask_user` | A path matches `deny_paths` (also re-checked at approval) |
+| `ADDRESS_NOT_ALLOWED` | 403 | `ask_user` | A path's policy rule (`source_ip`) does not allow the address the request comes from, so no approval could make it work; nobody is asked. Also re-checked at approval, against the address that asked |
 | `ALREADY_ALLOWED` | 409 | `none` | The ACL already allows every requested path |
 | `SEAL_KEY_NOT_REGISTERED` | 400 | `ask_user` | `require_sealed` is on, the agent has no registered seal key and the request brought none |
 | `SEAL_KEY_EXISTS` | 409 | `ask_user` | The request brings a key but the agent has a different one. A request never replaces a key; an admin can (`phoenix keypair generate <agent> --force`). Re-checked at approval |

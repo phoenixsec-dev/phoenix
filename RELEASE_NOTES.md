@@ -35,6 +35,24 @@ Phoenix stores only its public half. See docs/passkeys.md.
 **Downgrading:** a Phoenix before this release ignores the passkey files, so
 the dashboard goes back to the password alone.
 
+### Changed: a request can't get around a machine rule
+
+A policy rule with `source_ip` says where a secret may be read from. Before,
+an agent on a machine the rule blocked could still ask for the secret, a person
+could say yes, and the read failed anyway. Now the rule wins:
+
+- Such a request is refused at once with `ADDRESS_NOT_ALLOWED`, naming the
+  agent's own address (never the allowed ones). No card, no ping.
+- A denial no longer suggests `phoenix request` for a path the caller's
+  address can't read.
+- A waiting request the rule now blocks is refused when someone answers it.
+- To let a new machine in, change the rule (`phoenix policy set`); an agent
+  with `policy: ask` sends that to the Requests page.
+- `require_sealed` rules don't block requests: approved values are delivered
+  sealed anyway.
+- A grant made before this that the rule blocks stays until it runs out, but
+  every read with it is refused, as before.
+
 ## v0.27.1 (2026-11-30)
 
 In short: the dashboard shows every time in your own time zone and says when

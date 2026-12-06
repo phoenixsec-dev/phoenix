@@ -85,13 +85,36 @@ func pathDenied(cfg config.AccessRequestsSettings, path string) bool {
 }
 
 // requestable is the rule for advertising request_use (plan section 10):
-// feature on, action grantable, path not in deny_paths.
-func (s *Server) requestable(path, action string) bool {
+// feature on, action grantable, path not in deny_paths, and no policy rule
+// that keeps the path from ip (when ip is known): a request a machine rule
+// would block is refused, so it is never suggested.
+func (s *Server) requestable(path, action, ip string) bool {
 	if !s.grantsOn() {
 		return false
 	}
 	cfg := s.accessSettings()
-	return actionGrantable(cfg, action) && !pathDenied(cfg, path)
+	if !actionGrantable(cfg, action) || pathDenied(cfg, path) {
+		return false
+	}
+	_, blocked := s.sourceBlocked(path, ip)
+	return !blocked
+}
+
+// sourceBlocked reports whether the path's policy rule allows only source
+// addresses that ip is not one of, with that rule's pattern. An unknown ip
+// ("") is not checked here; the read itself still is.
+//
+// The machine rule wins over a request: a person's yes says who may use a
+// secret, the rule says from where, and a yes cannot widen the where. So a
+// request from a blocked address is refused before anyone is asked, and the
+// way to say yes to a new machine is a rule change (phoenix policy set).
+// Sealed-only rules are not checked: they are about how a value is
+// delivered, and approved values reach the agent sealed through phoenix exec.
+func (s *Server) sourceBlocked(path, ip string) (pattern string, blocked bool) {
+	if s.policy == nil || ip == "" {
+		return "", false
+	}
+	return s.policy.SourceBlocked(path, ip)
 }
 
 // isApprover: not a session, listed in access_requests.approvers, and the
@@ -357,15 +380,16 @@ func (s *Server) sessionRequestStep(r *http.Request) string {
 			return NextAskUser
 		}
 	}
-	if s.allRequestable(paths, action) {
+	if s.allRequestable(paths, action, clientIP(r)) {
 		return NextRequestUse
 	}
 	return NextAskUser
 }
 
 // allRequestable reports whether the feature is on, action is grantable and
-// none of paths is in deny_paths (an empty list checks only the first two).
-func (s *Server) allRequestable(paths []string, action string) bool {
+// every one of paths is requestable from ip (an empty list checks only the
+// first two).
+func (s *Server) allRequestable(paths []string, action, ip string) bool {
 	if action == grant.ActionSSHLogin {
 		return s.grantsOn() && s.sshRequestAllowed(paths)
 	}
@@ -373,7 +397,7 @@ func (s *Server) allRequestable(paths []string, action string) bool {
 		return false
 	}
 	for _, p := range paths {
-		if !s.requestable(p, action) {
+		if !s.requestable(p, action, ip) {
 			return false
 		}
 	}
@@ -554,7 +578,7 @@ func (s *Server) requestView(rq grant.Request, approver *authInfo) map[string]an
 	switch {
 	case step == NextUseExec && !rq.Always && !s.grantsOn():
 		step, msg = NextAskUser, "Access requests are turned off on this server, so the grant cannot be used. Ask the user."
-	case step == NextRequestUse && !s.allRequestable(rq.Paths, rq.Action):
+	case step == NextRequestUse && !s.allRequestable(rq.Paths, rq.Action, rq.SourceIP):
 		step, msg = NextAskUser, "Grant ended and these paths cannot be requested right now. Ask the user."
 	}
 	v := map[string]any{
@@ -794,6 +818,12 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 		for _, p := range paths {
 			if pathDenied(cfg, p) {
 				reject(CodeNotRequestable, "one or more paths can never be requested; ask the user", http.StatusForbidden)
+				return
+			}
+		}
+		for _, p := range paths {
+			if _, blocked := s.sourceBlocked(p, ip); blocked {
+				reject(CodeAddressNotAllowed, addressNotAllowedDetail(p, ip), http.StatusForbidden)
 				return
 			}
 		}
@@ -1179,6 +1209,12 @@ func (s *Server) approveRequest(id, approver, ip string, apiApprover bool, label
 		for _, p := range check {
 			if pathDenied(cfg, p) {
 				return reject(CodeNotRequestable, "a path in this request now matches deny_paths", http.StatusForbidden)
+			}
+		}
+		// Filed before this check existed, or the rule changed since.
+		for _, p := range check {
+			if _, blocked := s.sourceBlocked(p, rq.SourceIP); blocked {
+				return reject(CodeAddressNotAllowed, addressNotAllowedDetail(p, rq.SourceIP)+" Saying yes would not let it read the secret.", http.StatusForbidden)
 			}
 		}
 		if cfg.RequireSealed && rq.SealKey == "" && !s.hasSealKey(rq.Agent) {

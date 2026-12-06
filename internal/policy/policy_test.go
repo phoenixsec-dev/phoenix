@@ -116,6 +116,27 @@ func TestSpecificityMostSpecificWins(t *testing.T) {
 	}
 }
 
+// SourceBlocked looks only at source_ip: a sealed-only rule never blocks.
+func TestSourceBlocked(t *testing.T) {
+	e, err := Load([]byte(`{"attestation":{"a/*":{"source_ip":["10.0.0.0/24"]},"s/*":{"require_sealed":true}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		path, ip string
+		blocked  bool
+	}{
+		{"a/x", "10.0.0.5", false},
+		{"a/x", "192.0.2.1", true},
+		{"s/x", "192.0.2.1", false},
+		{"none/x", "192.0.2.1", false},
+	} {
+		if p, got := e.SourceBlocked(c.path, c.ip); got != c.blocked || (got && p != "a/*") {
+			t.Errorf("SourceBlocked(%s, %s) = %q, %v", c.path, c.ip, p, got)
+		}
+	}
+}
+
 func TestRuleFor(t *testing.T) {
 	cfg := `{
 		"attestation": {

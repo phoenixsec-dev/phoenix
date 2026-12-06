@@ -97,8 +97,9 @@ Always and the request alerts.
 
 1. The agent reads a secret and is denied: `403 ACL_DENIED` with
    `next_step: request_use`. `request_use` is only offered when the feature is
-   on, the action is `read_value` and the path is not in `deny_paths`.
-   Otherwise the next step is `ask_user`.
+   on, the action is `read_value`, the path is not in `deny_paths`, and no
+   [machine rule](#machine-rules-win-over-requests) keeps the path from the
+   agent's address. Otherwise the next step is `ask_user`.
 2. It asks, with its own identity (not `PHOENIX_ROLE`):
    `phoenix request <path>... --reason "..." [--ttl 30m] [--wait]`.
    Up to 10 exact paths: no wildcards (`* ? [ ] { }`), no control characters,
@@ -269,7 +270,7 @@ over HTTPS or on localhost. The page works without JavaScript too, just not
 live.
 
 Answers run the **same re-checks as the API** (current config, `deny_paths`,
-`require_sealed`, the agent still exists with the token that asked,
+address rules, `require_sealed`, the agent still exists with the token that asked,
 active-grant cap) and are recorded as `dashboard@<ip>`. The dashboard login is
 the approver here: the `approvers` list only controls API/CLI identities. Two
 people, or a double tap: the first answer counts, the same answer again
@@ -316,8 +317,33 @@ answer is read from `/dev/tty`, or stdin when there is no terminal; `--yes`
 skips the prompt for scripts.
 
 Approval re-checks the **current** config: feature on, action grantable, no
-path in `deny_paths`, TTL clamped to `max_grant_ttl`, `require_sealed` and
+path in `deny_paths`, no path whose address rule blocks the address that
+asked, TTL clamped to `max_grant_ttl`, `require_sealed` and
 `bind_source_ip`, the agent still exists, at most 10 active grants.
+
+## Machine rules win over requests
+
+A policy rule with `source_ip` says *where* a secret may be read from. A request
+and a person's yes say *who* may read it. A yes cannot change the where, so:
+
+- A request for a path whose rule does not allow the address it comes from is
+  refused at once with `ADDRESS_NOT_ALLOWED`. No card is shown and nobody is
+  pinged, because approving it could never work. The answer names the agent's
+  own address, never the allowed ones.
+- A request filed before the rule blocked its address (an older server, or the
+  rule changed while it waited) is refused the same way when someone answers
+  it.
+- To let a new machine read the path, change the rule:
+  `phoenix policy set <pattern> --source-ip ...`. An agent with `policy: ask`
+  sends that to the Requests page as a permission change, where a person
+  approves it; it is logged and `phoenix changes undo` takes it back. See
+  [permission-changes.md](permission-changes.md).
+- `require_sealed` rules are not checked here: they are about how a value is
+  delivered, not where, and an approved value is always handed out sealed to
+  `phoenix exec`.
+- A grant made before this check (v0.28.0) whose reads the rule blocks stays
+  until it runs out or is revoked, but every read with it is still refused by
+  the rule, as it always was.
 
 ## Using a grant
 
@@ -570,6 +596,7 @@ Each denial has a `code` and a `next_step`. Full table:
 | `SEAL_KEY_CONFLICT` | A request with another key from the same token is waiting | Wait for its answer. Two machines sharing a token need the same key file |
 | `SEAL_KEY_NOT_SHOWN` | The answer did not see the new key, or that another one was refused | Reload the page, or update the phoenix CLI |
 | `NOT_REQUESTABLE` | A path matches `deny_paths` | Ask the user; this path is never granted |
+| `ADDRESS_NOT_ALLOWED` | A path's rule does not let the agent's address read it | Ask the user; the rule has to change (`phoenix policy set`), not be approved past |
 | `ALREADY_ALLOWED` | The ACL already allows every path | Just read it |
 | `TOO_MANY_PENDING` / `RATE_LIMITED` / `REQUEST_COOLDOWN` (429) | A limit was hit | Wait for `Retry-After`; ask the user instead of re-asking |
 | `APPROVER_REQUIRED` | Approve/deny from an identity not in `approvers` | Use the dashboard, or add the name to `approvers` |
