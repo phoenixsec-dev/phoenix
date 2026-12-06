@@ -5,7 +5,7 @@
 <p class="hint st-intro">What the config file allows can be switched here, at once. Everything else is a line in <code>{{.List.Config}}</code>: change it, then restart Phoenix. Check it first with <code>{{.List.Check}}</code>.</p>
 <div class="flash flash-sticky" id="settings-message" role="status" hidden></div>
 <div id="settings" data-csrf="{{.CSRF}}">{{template "settings-list" .List}}</div>
-{{template "reauth" .}}
+{{template "needs-js" .}}
 {{end}}
 
 {{define "settings-list"}}

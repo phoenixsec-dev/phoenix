@@ -91,7 +91,7 @@ func TestSwitchesOnThePage(t *testing.T) {
 	e := newSettingsEnv(t, nil)
 	page := e.do("GET", "/dashboard/settings", nil).Body.String()
 	all := e.switches()
-	if n := strings.Count(page, `role="switch"`); n != len(all) || n != 19 {
+	if n := strings.Count(page, `role="switch"`); n != len(all) || n != 20 {
 		t.Fatalf("%d switches, want %d", n, len(all))
 	}
 	if strings.Contains(page, "fake-topic") || !strings.Contains(page, "Audit log") || !strings.Contains(page, "/etc/phoenix/config.json") {

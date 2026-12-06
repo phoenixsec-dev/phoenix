@@ -62,7 +62,10 @@ type changeRow struct {
 
 // changeRoutes adds the answer route.
 func (h *Handler) changeRoutes() {
-	h.mux.HandleFunc("POST /dashboard/requests/changes/{id}/answer", h.requireAuth(h.handleChangeAnswer))
+	// Yes needs a tap once passkeys are in force (tap.go); No never does.
+	h.mux.HandleFunc("POST /dashboard/requests/changes/{id}/answer", capBody(answerFormMax, h.requireAuth(h.requireTap(tapRule{target: func(r *http.Request) (tapTarget, bool) {
+		return tapTarget{Action: "change.approve", What: r.PathValue("id")}, r.PostFormValue("choice") != "no"
+	}}, h.handleChangeAnswer))))
 }
 
 // changeCards builds the cards of waiting change requests, oldest first.

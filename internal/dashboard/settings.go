@@ -27,7 +27,9 @@ const maxSettingForm = 4 << 10
 // settingsRoutes registers the Settings page.
 func (h *Handler) settingsRoutes() {
 	h.mux.HandleFunc("GET /dashboard/settings", h.requireAuth(h.handleSettings))
-	set := h.requireAuth(h.requireRecent(h.handleSettingSwitch))
+	set := h.requireAuth(h.requireTap(tapRule{recentBefore: true, target: func(r *http.Request) (tapTarget, bool) {
+		return tapTarget{Action: "settings." + r.PostFormValue("to"), What: r.PostFormValue("switch")}, true
+	}}, h.handleSettingSwitch))
 	// The body is capped before requireAuth reads the form for the CSRF token.
 	h.mux.HandleFunc("POST /dashboard/settings/switch", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxSettingForm)
@@ -160,14 +162,22 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 }
 
 // maySwitch answers with the reason unless the login that asked for the change
-// is still signed in and its password was typed lately enough. requireRecent
-// checked that too, but a change can wait for its turn, the disk and an alert.
+// is still signed in and, unless a passkey tap let it through, its password was
+// typed lately enough. requireTap checked that too, but a change can wait for
+// its turn, the disk and an alert.
 func (h *Handler) maySwitch(w http.ResponseWriter, r *http.Request, sw settings.Switch, to string) bool {
 	if !h.stillSignedIn(r) {
 		h.denySecret(w, r, "settings.change", string(sw), "signed_out", "Your sign-in changed. Nothing was changed. Reload the page.", "to", to)
 		return false
 	}
-	if l, ok := requestLogin(r); !ok || !l.recent(time.Now()) {
+	// The password stood in for a tap while that was allowed; if the
+	// fallback was switched off meanwhile, a change admitted that way waits
+	// no longer.
+	if requestAuth(r) == authFallback && !h.fallbackOn() {
+		h.denySecret(w, r, "settings.change", string(sw), "fallback_off", "The password can no longer stand in for a passkey. Nothing was changed.", "to", to)
+		return false
+	}
+	if l, ok := requestLogin(r); !ok || (requestAuth(r) != authPasskey && !l.recent(time.Now())) {
 		if h.deps.Audit != nil {
 			ip := extractClientIP(r)
 			h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, "settings.change", string(sw), ip, "password_too_old", h.auditMeta(r, "to", to))

@@ -1,17 +1,19 @@
 package dashboard
 
 import (
-	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 )
 
-// Recent sign-in. Showing, copying or changing a secret needs the password to
-// have been typed in this browser within the last recentAuthWindow, not just a
-// valid cookie. The window is fixed: using it does not extend it.
+// Recent sign-in. Before passkeys (tap.go), showing, copying or changing a
+// secret needs the password to have been typed in this browser within the last
+// recentAuthWindow, not just a valid cookie; with passkeys, so does the
+// password standing in for a tap. The window is fixed: using it does not
+// extend it.
 
 // recentAuthWindow is how long typing the password (at login, or when asked
 // again) unlocks secret values and changes.
@@ -59,23 +61,8 @@ func (h *Handler) currentLogin(r *http.Request) (dashLogin, bool) {
 	return h.logins.find(p.Nonce)
 }
 
-// loginKey is the request context key of the login requireRecent admitted.
+// loginKey is the request context key of the login requireTap admitted.
 type loginKey struct{}
-
-// requireRecent lets a request through only within the window after the
-// password was typed. Otherwise it answers 401 with reauth set, and the page
-// asks for the password and tries again. The login goes along in the request
-// context, so whatever happens to it meanwhile, the audit line names it.
-func (h *Handler) requireRecent(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		l, ok := h.currentLogin(r)
-		if !ok || !l.recent(time.Now()) {
-			askPassword(w)
-			return
-		}
-		next(w, r.WithContext(context.WithValue(r.Context(), loginKey{}, l)))
-	}
-}
 
 // askPassword tells the page to ask for the password and try again.
 func askPassword(w http.ResponseWriter) {
@@ -89,7 +76,7 @@ func (h *Handler) stillSignedIn(r *http.Request) bool {
 	return ok && h.logins.valid(l.nonce, time.Now())
 }
 
-// requestLogin is the login requireRecent admitted this request for.
+// requestLogin is the login requireTap admitted this request for.
 func requestLogin(r *http.Request) (dashLogin, bool) {
 	l, ok := r.Context().Value(loginKey{}).(dashLogin)
 	return l, ok
@@ -108,12 +95,37 @@ func sameOrigin(r *http.Request) bool {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+	if err != nil || u.Host == "" {
+		return false
+	}
+	// "host:443" and "host" are the same site only when the request and the
+	// page agree it is https (or both http for :80).
+	reqScheme := "http"
+	if isTLS(r) {
+		reqScheme = "https"
+	}
+	if !strings.EqualFold(u.Host, r.Host) &&
+		(u.Scheme != reqScheme || !strings.EqualFold(canonicalAuthority(u.Scheme, u.Host), canonicalAuthority(reqScheme, r.Host))) {
 		return false
 	}
 	// An http page must not post to an https dashboard. The other way round is
 	// a TLS proxy that does not say X-Forwarded-Proto.
 	return u.Scheme == "https" || !isTLS(r)
+}
+
+// canonicalAuthority writes host[:port] the way a browser writes it in an
+// origin: without the scheme's default port. A proxy may forward
+// "host:443" while the browser says "https://host". An authority that does
+// not parse is returned as it is, so it matches nothing it shouldn't.
+func canonicalAuthority(scheme, authority string) string {
+	_, port, err := net.SplitHostPort(authority)
+	if err != nil {
+		return authority // no port, or malformed
+	}
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		return authority[:len(authority)-len(port)-1] // the host as written, brackets kept
+	}
+	return authority
 }
 
 // handleReauth: POST /dashboard/reauth with "password". It takes the same

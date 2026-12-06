@@ -35,3 +35,7 @@ func Owned(fi os.FileInfo) bool {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	return ok && int(st.Uid) == geteuid()
 }
+
+// OwnerOf returns the user and group a file or folder belongs to. Not through
+// a symlink.
+func OwnerOf(path string) (uid, gid int, ok bool) { return owner(path) }

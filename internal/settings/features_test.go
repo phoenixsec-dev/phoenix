@@ -166,9 +166,14 @@ func TestConfigAllowsPageSwitchesWithin(t *testing.T) {
 		Requests: "Access requests", Always: "Always as an answer", CLIApprovers: "Answering from the command line",
 		SealedOnly: "Sealed delivery only", SameMachine: "Same machine only",
 		RequestAlerts: "Request alerts", RevealAlerts: "Look alerts", ChangeAlerts: "Settings alerts", AlertNames: "Secret names in request alerts", AlertLink: "Link in alerts",
-		Sessions: "Agent sessions and roles", SSHLogins: "SSH logins", LocalService: "Local service", TrustProxies: "Reverse proxies"}
-	if len(names) != len(known) {
+		Sessions: "Agent sessions and roles", SSHLogins: "SSH logins", LocalService: "Local service", TrustProxies: "Reverse proxies",
+		PasskeyFallback: "Password instead of a passkey"}
+	// PasskeysRequired is never on the page: only adding a passkey sets it.
+	if len(names) != len(known)-1 {
 		t.Fatal("a switch is missing here")
+	}
+	if _, ok := Features(loadConfig(t, all), noSwitches(t), "").Find(PasskeysRequired); ok {
+		t.Error("the page can switch passkeys_required")
 	}
 	for sw, name := range names {
 		st := noSwitches(t)

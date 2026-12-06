@@ -160,6 +160,8 @@ Then put it in the config and restart:
 | `dashboard.trusted_proxies` | `[]string` | Reverse proxies (IPs or CIDRs) whose `X-Forwarded-For` the dashboard believes (default: none). Set it if the dashboard is behind a reverse proxy; see [Dashboard](dashboard.md#network-access-tls-reverse-proxy) |
 | `dashboard.reveal` | `bool` | Let the dashboard show and copy secret values (default `false`). Finding, adding and editing work either way. Only this file can turn it on |
 | `dashboard.notify_on_reveal` | `bool` | Ping the owner when a value is shown or copied (default `true`). Goes to `access_requests.notify_url`, also with access requests off. The audit line is always written |
+| `dashboard.passkey_origin` | `string` | The https address the dashboard is opened at, such as `https://phoenix.example.com`. Turns on [passkeys](passkeys.md). Never an IP address; plain `http://` only on `localhost` |
+| `dashboard.passkey_password_fallback` | `bool` | Let the password do what a passkey tap does, logged and pinged each time (default `true`). The Settings page can switch it off within this |
 | `dashboard.settings_path` | `string` | Where the dashboard's Settings page saves what it switched off. Default `dashboard-settings.json` next to the ACL file. Needed only when two servers keep their ACL files in one folder |
 
 The [Settings page](dashboard.md#settings-dashboardsettings) lists every feature and

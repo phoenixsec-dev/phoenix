@@ -1,6 +1,7 @@
 package fsutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 )
@@ -64,3 +65,6 @@ func realParent(path string) (dir, file string) {
 	}
 	return real, filepath.Join(real, base)
 }
+
+// errNotRegular: OpenRegular found something other than a regular file.
+var errNotRegular = errors.New("not a regular file")

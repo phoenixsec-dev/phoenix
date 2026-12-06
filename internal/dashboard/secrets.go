@@ -59,10 +59,19 @@ func (h *Handler) secretRoutes() {
 	page("/dashboard/secrets/details", h.handleSecretEditPage("details"))
 	page("/dashboard/secrets/replace", h.handleSecretEditPage("replace"))
 	post("/dashboard/reauth", h.handleReauth)
-	post("/dashboard/secrets/value", h.requireRecent(h.handleSecretValue))
-	post("/dashboard/secrets/new", h.requireRecent(h.handleSecretAdd))
-	post("/dashboard/secrets/details", h.requireRecent(h.handleSecretDetails))
-	post("/dashboard/secrets/replace", h.requireRecent(h.handleSecretReplace))
+	// Each needs the password typed lately, or once passkeys are in force a
+	// tap for this one secret (tap.go).
+	onSecret := func(action string) tapRule {
+		return tapRule{recentBefore: true, target: func(r *http.Request) (tapTarget, bool) {
+			return tapTarget{Action: action, What: r.PostFormValue("path")}, true
+		}}
+	}
+	post("/dashboard/secrets/value", h.requireTap(tapRule{recentBefore: true, target: func(r *http.Request) (tapTarget, bool) {
+		return tapTarget{Action: "secret." + r.PostFormValue("use"), What: r.PostFormValue("path")}, true
+	}}, h.handleSecretValue))
+	post("/dashboard/secrets/new", h.requireTap(onSecret("secret.add"), h.handleSecretAdd))
+	post("/dashboard/secrets/details", h.requireTap(onSecret("secret.details"), h.handleSecretDetails))
+	post("/dashboard/secrets/replace", h.requireTap(onSecret("secret.replace"), h.handleSecretReplace))
 }
 
 // secretRow is one line of the list. Search is the text the box matches.
@@ -385,7 +394,19 @@ func (h *Handler) handleSecretOpen(w http.ResponseWriter, r *http.Request) {
 		"ReadOnly":  h.readOnly(),
 		"Done":      doneText[r.URL.Query().Get("done")],
 		"Plain":     unencrypted(r),
+		"Unlock":    h.unlockText(),
 	})
+}
+
+// unlockText says what opens a value on this dashboard now.
+func (h *Handler) unlockText() string {
+	switch {
+	case !h.passkeysInForce():
+		return "with the password"
+	case h.fallbackOn():
+		return "with a passkey tap, or the password (logged)"
+	}
+	return "with a passkey tap"
 }
 
 // linkHost is the site a link goes to. It is shown next to the button, so a
@@ -438,11 +459,15 @@ func (h *Handler) renderSecretForm(w http.ResponseWriter, r *http.Request, mode,
 	})
 }
 
-// auditMeta is the audit metadata of a dashboard action: which login did it.
+// auditMeta is the audit metadata of a dashboard action: which login did it,
+// and for a protected action whether a passkey or the password let it through.
 func (h *Handler) auditMeta(r *http.Request, extra ...string) map[string]string {
 	md := map[string]string{}
 	if l, ok := requestLogin(r); ok {
 		md["dashboard.login"] = l.ID
+	}
+	if how := requestAuth(r); how != "" {
+		md["dashboard.auth"] = string(how)
 	}
 	for i := 0; i+1 < len(extra); i += 2 {
 		md[extra[i]] = extra[i+1]

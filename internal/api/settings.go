@@ -42,3 +42,34 @@ func (s *Server) NotifySetting(c settings.Change) error {
 	}
 	return err
 }
+
+// NotifyPasskey pings the owner about the dashboard's passkeys: one added or
+// removed, a one-time code made, the password used instead of a passkey. It
+// does not wait; a failure is logged.
+func (s *Server) NotifyPasskey(text string, c settings.Change) {
+	cfg := s.accessSettings()
+	if cfg.NotifyURL == "" {
+		return
+	}
+	link := ""
+	if cfg.NotifyDashboardURL != "" {
+		link = strings.TrimRight(cfg.NotifyDashboardURL, "/") + "/dashboard/passkeys"
+	}
+	body := notifyText(text, 400) + "\n" // names in it came from a person or an agent
+	if c.Login != "" {
+		body += fmt.Sprintf("Device: %s\nAddress: %s\nLogin: %s\nNot you? Sign that login out on the Sessions page, change the dashboard password and check your passkeys.\n",
+			notifyText(c.Device, 60), notifyText(c.IP, 60), c.Login)
+	} else {
+		body += "Not you? Someone with root or the server's own account made it. Remove it from the data folder.\n"
+	}
+	if link != "" {
+		body += link + "\n"
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), s.notifyTimeout)
+		defer cancel()
+		if err := s.postNotify(ctx, cfg, "Phoenix: passkeys", "key", link, body, false); err != nil {
+			log.Printf("dashboard: passkey notification failed: %v", err)
+		}
+	}()
+}

@@ -9,11 +9,19 @@
         <img src="/dashboard/static/phoenix-icon.svg" alt="" class="login-icon">
         <h1 class="login-title">Phoenix</h1>
         {{if .Error}}<div class="flash flash-error">{{.Error}}</div>{{end}}
-        <form method="POST" action="/dashboard/login">
+        {{if .Passkey}}
+        <div id="login-passkey" class="login-passkey">
+            <button type="button" class="btn btn-primary" id="passkey-signin">Sign in with a passkey</button>
+            <div class="flash flash-error" id="passkey-error" role="alert" hidden></div>
+            <button type="button" class="btn btn-quiet" id="use-password" hidden>Use the password instead</button>
+        </div>
+        {{end}}
+        <form method="POST" action="/dashboard/login" id="login-form">
             {{with .Next}}<input type="hidden" name="next" value="{{.}}">{{end}}
             <input type="password" name="credential" placeholder="Password" aria-label="Password" class="input" autocomplete="current-password" autofocus required>
             <button type="submit" class="btn btn-primary">Sign In</button>
         </form>
     </div>
+    {{if .Passkey}}<script src="/dashboard/static/tap.js"></script><script src="/dashboard/static/login.js"></script>{{end}}
 </body>
 </html>
