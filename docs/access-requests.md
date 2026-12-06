@@ -334,7 +334,8 @@ and a person's yes say *who* may read it. A yes cannot change the where, so:
   rule changed while it waited) is refused the same way when someone answers
   it.
 - To let a new machine read the path, change the rule:
-  `phoenix policy set <pattern> --source-ip ...`. An agent with `policy: ask`
+  `phoenix policy add-source-ip '<pattern>' <address>`, which keeps the rest of
+  it. The refusal gives that exact command to an agent that may change rules. An agent with `policy: ask`
   sends that to the Requests page as a permission change, where a person
   approves it; it is logged and `phoenix changes undo` takes it back. See
   [permission-changes.md](permission-changes.md).
@@ -595,7 +596,7 @@ Each denial has a `code` and a `next_step`. Full table:
 | `SEAL_KEY_EXISTS` | The agent has a different seal key | Use the file it has (`PHOENIX_SEAL_KEY`). Lost: an admin runs `phoenix keypair generate <agent> --force` |
 | `SEAL_KEY_CONFLICT` | A request with another key from the same token is waiting | Wait for its answer. Two machines sharing a token need the same key file |
 | `SEAL_KEY_NOT_SHOWN` | The answer did not see the new key, or that another one was refused | Reload the page, or update the phoenix CLI |
-| `NOT_REQUESTABLE` | A path matches `deny_paths` | Ask the user; this path is never granted |
+| `NOT_REQUESTABLE` | A path is on the never-ask list (`deny_paths` in the config) | Ask the user; only a person changes that list |
 | `ADDRESS_NOT_ALLOWED` | A path's rule does not let the agent's address read it | Ask the user; the rule has to change (`phoenix policy set`), not be approved past |
 | `ALREADY_ALLOWED` | The ACL already allows every path | Just read it |
 | `TOO_MANY_PENDING` / `RATE_LIMITED` / `REQUEST_COOLDOWN` (429) | A limit was hit | Wait for `Retry-After`; ask the user instead of re-asking |

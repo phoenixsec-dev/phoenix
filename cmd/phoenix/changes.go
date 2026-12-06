@@ -273,6 +273,49 @@ func cmdPolicySet(args []string) error {
 	return nil
 }
 
+// cmdPolicyAddSourceIP: phoenix policy add-source-ip <path> <ip,...>
+// [--reason R]. Adds addresses to the rule on exactly that path and keeps the
+// rest of it; the server does the adding, so the caller need not know the
+// addresses already allowed. It is what an address-rule denial suggests.
+func cmdPolicyAddSourceIP(args []string) error {
+	usage := errors.New("usage: " + cmdSpecs["policy add-source-ip"].usage)
+	var pos []string
+	var reason string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--reason", "-r":
+			if i+1 >= len(args) {
+				return usage
+			}
+			reason = args[i+1]
+			i++
+		default:
+			pos = append(pos, args[i])
+		}
+	}
+	if len(pos) != 2 {
+		return usage
+	}
+	var ips []string
+	for _, ip := range strings.Split(pos[1], ",") {
+		if ip = strings.TrimSpace(ip); ip != "" {
+			ips = append(ips, ip)
+		}
+	}
+	if len(ips) == 0 {
+		return usage
+	}
+	if err := requireAuth(); err != nil {
+		return err
+	}
+	reply, err := sendChange("/v1/policy/rules", map[string]any{"op": "add_source_ip", "path": pos[0], "rule": policy.Rule{AllowedIPs: ips}, "reason": reason})
+	if err != nil {
+		return err
+	}
+	printChange(reply)
+	return nil
+}
+
 // cmdPolicyRemove: phoenix policy remove <path> [--reason R].
 func cmdPolicyRemove(args []string) error {
 	usage := errors.New("usage: " + cmdSpecs["policy remove"].usage)

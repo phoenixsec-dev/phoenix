@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -218,6 +219,48 @@ func TestChangeAuditLine(t *testing.T) {
 		if strings.Contains(string(data), tok) {
 			t.Errorf("the audit log holds %q", tok)
 		}
+	}
+}
+
+// add_source_ip widens the address list of one rule and leaves the rest of
+// it alone; it never makes a rule where there was no address limit.
+func TestPolicyAddSourceIP(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	add := func(who, path string, rule map[string]any) (int, string) {
+		code, _, body := e.call(who, "POST", "/v1/policy/rules", map[string]any{"op": "add_source_ip", "path": path, "rule": rule})
+		return code, body
+	}
+	ip := func(a string) map[string]any { return map[string]any{"source_ip": []string{a}} }
+	if code, body := add("ops", "app/*", ip("198.51.100.7")); code != 400 || !strings.Contains(body, "use set") {
+		t.Fatalf("no rule yet: %d %s", code, body)
+	}
+	if code, _, body := e.call("ops", "POST", "/v1/policy/rules", map[string]any{"op": "set", "path": "app/*", "rule": map[string]any{"source_ip": []string{"192.0.2.1"}, "require_sealed": true}}); code != 200 {
+		t.Fatalf("set: %d %s", code, body)
+	}
+	if code, body := add("asker", "app/*", ip("198.51.100.7")); code != 202 {
+		t.Fatalf("asker: %d %s", code, body)
+	}
+	if code, body := add("ops", "app/*", map[string]any{"source_ip": []string{"198.51.100.7"}, "require_sealed": true}); code != 400 {
+		t.Fatalf("other fields: %d %s", code, body)
+	}
+	if code, body := add("ops", "app/*", ip("not-an-ip")); code != 400 {
+		t.Fatalf("bad address: %d %s", code, body)
+	}
+	if code, body := add("ops", "app/*", ip("198.51.100.7")); code != 200 {
+		t.Fatalf("ops: %d %s", code, body)
+	}
+	r := e.srv.policy.Rule("app/*")
+	if r == nil || !slices.Equal(r.AllowedIPs, []string{"192.0.2.1", "198.51.100.7"}) || !r.RequireSealed {
+		t.Fatalf("rule after add = %+v", r)
+	}
+	if code, _, _ := e.call("ops", "POST", "/v1/policy/rules", map[string]any{"op": "add_source_ip", "path": "app/*", "rule": ip("192.0.2.1")}); code != 200 {
+		t.Fatalf("re-adding: %d", code)
+	}
+	if r := e.srv.policy.Rule("app/*"); len(r.AllowedIPs) != 2 {
+		t.Fatalf("an address was added twice: %v", r.AllowedIPs)
+	}
+	if code, _ := add("worker", "app/*", ip("203.0.113.9")); code != 403 {
+		t.Fatalf("worker: %d", code)
 	}
 }
 

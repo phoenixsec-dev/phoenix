@@ -53,6 +53,25 @@ could say yes, and the read failed anyway. Now the rule wins:
 - A grant made before this that the rule blocks stays until it runs out, but
   every read with it is refused, as before.
 
+### Changed: denials say plainly what blocked a read
+
+- A read refused by a policy rule now says which kind of rule
+  (`rule: source_address`, `sealed_only` or `attestation`) and, for an address
+  rule, your own address: "a rule on this path lets only certain machine
+  addresses read it, and yours (192.0.2.1) is not one of them". It never lists
+  the allowed addresses. The code is still `ATTESTATION_REQUIRED`.
+- An identity with `admin` or `ask` on `policy` is also given the exact command:
+  `phoenix policy add-source-ip '<pattern>' <your address>`.
+- **New:** `phoenix policy add-source-ip <path> <ip,...>` (MCP:
+  `phoenix_policy_rule` `op=add_source_ip`) adds addresses to a rule and keeps
+  the rest of it, so nobody has to know or retype the list.
+- A request refused by `deny_paths` says the path is on the server's never-ask
+  list in its config, and that only a person changes that list.
+- `phoenix policy show <path>` shows the live rule from the server (needs
+  `admin` or `ask` on `policy`), like `phoenix policy rules`. The old file mode
+  is `--file <policy.json>`; `PHOENIX_POLICY` is no longer read by `show`, and
+  it says so when the variable is set. `phoenix policy test` is unchanged.
+
 ## v0.27.1 (2026-11-30)
 
 In short: the dashboard shows every time in your own time zone and says when

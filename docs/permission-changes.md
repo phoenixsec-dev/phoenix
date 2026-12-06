@@ -80,6 +80,8 @@ phoenix agent permissions courier set    "app/*:list,read_value;logs/**:list"
 # Rules for secrets (the policy file): see, set the whole rule on a path, remove
 phoenix policy rules
 phoenix policy set "app/*" --source-ip 192.0.2.10,10.0.0.0/24 --require-sealed
+phoenix policy add-source-ip "app/*" 192.0.2.44   # one more address; the rest stays
+phoenix policy show app/db                        # the rule that applies to one path
 phoenix policy remove "app/*"
 
 # What changed and what waits (each area only to those with a right there,

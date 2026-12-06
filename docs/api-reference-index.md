@@ -108,7 +108,7 @@ at once; `ask` there files the change for a person (202). Details:
 | GET | `/v1/agents/{name}/permissions` | `permissions` (rules a change works on) and `always` (from Always answers). Own always; others with admin or ask on `agents` |
 | POST | `/v1/agents/{name}/permissions` | `{"op": "add"\|"remove"\|"set", "permissions": [{path, actions}], "reason": "..."}`. For remove, no actions removes the rule on that path. 200 `applied` (with `change`) or `unchanged`; 202 `asked` (with `request`) |
 | GET | `/v1/policy/rules` | `rules` and the `file` they are saved to (admin or ask on `policy`) |
-| POST | `/v1/policy/rules` | `{"op": "set", "path": "app/*", "rule": {"source_ip": [...], "require_sealed": true, "allow_unseal": false}}` or `{"op": "remove", "path": ...}`. Same answers |
+| POST | `/v1/policy/rules` | `{"op": "set", "path": "app/*", "rule": {"source_ip": [...], "require_sealed": true, "allow_unseal": false}}` `{"op": "add_source_ip", "path": "app/*", "rule": {"source_ip": ["192.0.2.44"]}}` (adds to the rule on exactly that path, keeps the rest; refused where the rule has no address limit), or `{"op": "remove", "path": ...}`. Same answers |
 | GET | `/v1/changes?n=50` | `changes` (applied, newest first) and `requests`, at most n of each. Each shows only with admin or ask on its own area (agents or policy); your own requests always |
 | GET | `/v1/changes/requests/{id}` | One request (`chr_...`): `pending`, `approved` (with `change_id`), `denied`, `expired` or `failed` |
 | POST | `/v1/changes/{id}/undo` | Undo `chg_...`. 409 names what changed the same thing since |

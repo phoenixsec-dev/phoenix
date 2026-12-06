@@ -160,6 +160,7 @@ func (e *Engine) Evaluate(secretPath string, ctx *RequestContext) error {
 			return &DeniedError{
 				Pattern: pattern,
 				Reason:  fmt.Sprintf("source IP %s not in allowed list", ctx.SourceIP),
+				Kind:    KindSourceAddress,
 			}
 		}
 	}
@@ -170,6 +171,7 @@ func (e *Engine) Evaluate(secretPath string, ctx *RequestContext) error {
 			Pattern:        pattern,
 			Reason:         "sealed response required but no valid seal key presented",
 			SealedRequired: true,
+			Kind:           KindSealedOnly,
 		}
 	}
 
@@ -244,7 +246,16 @@ type DeniedError struct {
 	// SealedRequired is true when the only unmet requirement is require_sealed,
 	// so the API can tell the caller to use sealed delivery (phoenix exec).
 	SealedRequired bool
+	// Kind names the kind of rule that was not met (KindSourceAddress,
+	// KindSealedOnly), so a denial can say it in plain words.
+	Kind string
 }
+
+// Kinds of rule a DeniedError can name.
+const (
+	KindSourceAddress = "source_address" // source_ip: only certain machine addresses
+	KindSealedOnly    = "sealed_only"    // require_sealed: only sealed delivery
+)
 
 func (e *DeniedError) Error() string {
 	return fmt.Sprintf("attestation denied by policy %q: %s", e.Pattern, e.Reason)

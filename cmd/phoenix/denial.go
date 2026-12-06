@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"regexp"
 	"strings"
 	"unicode"
@@ -16,6 +17,52 @@ import (
 type refDenial struct {
 	Code     string `json:"code"`
 	NextStep string `json:"next_step"`
+	ruleInfo
+}
+
+// ruleInfo is what a policy denial says about the rule that was not met
+// (internal/api ruleDetail). Only its parts are read; the words shown are
+// ours, built from parts that are checked first.
+type ruleInfo struct {
+	Rule        string `json:"rule"`
+	YourAddress string `json:"your_address"`
+	RulePattern string `json:"rule_pattern"`
+	RuleChange  string `json:"rule_change"`
+}
+
+// rulePatternHint is what a rule pattern must look like to be pasted, single
+// quoted, into a suggested command.
+var rulePatternHint = regexp.MustCompile(`^[A-Za-z0-9*][A-Za-z0-9._/*-]{0,255}$`)
+
+// ruleHint says in plain words which kind of rule refused the caller, and,
+// for a caller that may change rules, the command that lets its address in.
+// "" when the denial names no rule this client knows.
+func ruleHint(ri ruleInfo) string {
+	switch ri.Rule {
+	case "sealed_only":
+		return "rule: this path is only handed out sealed"
+	case "attestation":
+		return "rule: an attestation rule on this path was not met"
+	case "source_address":
+	default:
+		return ""
+	}
+	addr := net.ParseIP(ri.YourAddress)
+	if addr == nil {
+		return "rule: only certain machine addresses may read this path, and yours is not one of them"
+	}
+	hint := fmt.Sprintf("rule: only certain machine addresses may read this path; yours is %s", addr)
+	if !rulePatternHint.MatchString(ri.RulePattern) {
+		return hint + ". A person, or an agent allowed to change rules, can add it (phoenix policy add-source-ip)"
+	}
+	cmd := fmt.Sprintf(`phoenix policy add-source-ip '%s' %s --reason "why" (MCP: phoenix_policy_rule op=add_source_ip)`, ri.RulePattern, addr)
+	switch ri.RuleChange {
+	case "at_once":
+		return hint + ". You may change rules: " + cmd
+	case "ask":
+		return hint + ". You may ask for a rule change, which a person approves on the Requests page: " + cmd
+	}
+	return hint + ". A person, or an agent allowed to change rules, can add it (phoenix policy add-source-ip)"
 }
 
 // nextStepHints holds the text shown for each next_step. The text is ours,
@@ -104,12 +151,14 @@ func denialHint(code, step string) string {
 
 // serverDenial is a structured denial body. Other fields the server sends
 // (remediation, approve_command, ...) are deliberately not read: clients
-// show only their own text for what to do next.
+// show only their own text for what to do next (ruleHint builds it from the
+// rule fields).
 type serverDenial struct {
 	Error    string `json:"error"`
 	Code     string `json:"code"`
 	Detail   string `json:"detail"`
 	NextStep string `json:"next_step"`
+	ruleInfo
 }
 
 // parseServerDenial decodes body and reports whether it is a structured
@@ -139,6 +188,9 @@ func formatDenialForPath(d serverDenial, indent, path string) string {
 	msg := cleanServerText(text)
 	if code := cleanCode(d.Code); code != "" {
 		msg = fmt.Sprintf("[%s] %s", code, msg)
+	}
+	if hint := ruleHint(d.ruleInfo); hint != "" {
+		msg += "\n" + indent + hint
 	}
 	return fmt.Sprintf("%s\n%snext: %s", msg, indent, denialHintForPath(d.Code, d.NextStep, path))
 }
@@ -213,6 +265,9 @@ func formatRefError(ref, msg string, codes map[string]refDenial) string {
 	}
 	if code := cleanCode(d.Code); code != "" {
 		msg = fmt.Sprintf("[%s] %s", code, msg)
+	}
+	if hint := ruleHint(d.ruleInfo); hint != "" {
+		msg += "; " + hint
 	}
 	return fmt.Sprintf("%s (next: %s)", msg, denialHintForPath(d.Code, d.NextStep, ref))
 }

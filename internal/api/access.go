@@ -17,6 +17,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/grant"
+	"github.com/phoenixsec/phoenix/internal/policy"
 	"github.com/phoenixsec/phoenix/internal/session"
 	"github.com/phoenixsec/phoenix/internal/settings"
 )
@@ -817,13 +818,17 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 	} else {
 		for _, p := range paths {
 			if pathDenied(cfg, p) {
-				reject(CodeNotRequestable, "one or more paths can never be requested; ask the user", http.StatusForbidden)
+				reject(CodeNotRequestable, neverAskDetail, http.StatusForbidden)
 				return
 			}
 		}
 		for _, p := range paths {
-			if _, blocked := s.sourceBlocked(p, ip); blocked {
-				reject(CodeAddressNotAllowed, addressNotAllowedDetail(p, ip), http.StatusForbidden)
+			if pattern, blocked := s.sourceBlocked(p, ip); blocked {
+				noteKey()
+				s.auditRequestRejected(r, info, "access_request.create", body.Paths, ip, CodeAddressNotAllowed)
+				d := ruleDetail{Rule: policy.KindSourceAddress, YourAddress: ip}
+				d.RulePattern, d.RuleChange = s.ruleChangeFor(info, pattern)
+				jsonDeniedRule(w, CodeAddressNotAllowed, addressNotAllowedDetail(p, ip), addressRemediation(d), d)
 				return
 			}
 		}
@@ -1208,7 +1213,7 @@ func (s *Server) approveRequest(id, approver, ip string, apiApprover bool, label
 	} else {
 		for _, p := range check {
 			if pathDenied(cfg, p) {
-				return reject(CodeNotRequestable, "a path in this request now matches deny_paths", http.StatusForbidden)
+				return reject(CodeNotRequestable, "a path in this request is now on this server's never-ask list (access_requests.deny_paths in its config file); only a person can change that list", http.StatusForbidden)
 			}
 		}
 		// Filed before this check existed, or the rule changed since.

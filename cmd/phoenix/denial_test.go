@@ -239,3 +239,30 @@ func captureStderr(t *testing.T, fn func()) string {
 	w.Close()
 	return <-done
 }
+
+// An address-rule denial is told in our words: the caller's address, and the
+// command only for a caller allowed to change rules, with checked parts.
+func TestRuleHint(t *testing.T) {
+	plain := formatDenialForPath(serverDenial{Code: "ATTESTATION_REQUIRED", Detail: "d", NextStep: "ask_user",
+		ruleInfo: ruleInfo{Rule: "source_address", YourAddress: "192.0.2.1"}}, "  ", "infra/db")
+	if !strings.Contains(plain, "yours is 192.0.2.1") || strings.Contains(plain, "phoenix policy add-source-ip '") {
+		t.Fatalf("plain: %s", plain)
+	}
+	admin := formatDenialForPath(serverDenial{Code: "ATTESTATION_REQUIRED", Detail: "d", NextStep: "ask_user",
+		ruleInfo: ruleInfo{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: "infra/*", RuleChange: "ask"}}, "  ", "infra/db")
+	if !strings.Contains(admin, `phoenix policy add-source-ip 'infra/*' 192.0.2.1 --reason "why"`) || !strings.Contains(admin, "Requests page") {
+		t.Fatalf("asker: %s", admin)
+	}
+	// A pattern or address that could carry shell text is never pasted.
+	for _, ri := range []ruleInfo{
+		{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: "x'; rm -rf /", RuleChange: "at_once"},
+		{Rule: "source_address", YourAddress: "$(id)", RulePattern: "infra/*", RuleChange: "at_once"},
+	} {
+		if h := ruleHint(ri); strings.Contains(h, "rm -rf") || strings.Contains(h, "$(id)") || strings.Contains(h, "add-source-ip '") {
+			t.Fatalf("unsafe hint: %s", h)
+		}
+	}
+	if got := formatRefError("phoenix://infra/db", "m", map[string]refDenial{"phoenix://infra/db": {Code: "SEALED_REQUIRED", NextStep: "use_exec", ruleInfo: ruleInfo{Rule: "sealed_only"}}}); !strings.Contains(got, "only handed out sealed") {
+		t.Fatalf("ref: %s", got)
+	}
+}

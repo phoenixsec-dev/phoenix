@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,12 +90,8 @@ func TestCmdPolicyShowIncludesRequireSealed(t *testing.T) {
 		t.Fatalf("write policy: %v", err)
 	}
 
-	origPolicy := os.Getenv("PHOENIX_POLICY")
-	os.Setenv("PHOENIX_POLICY", policyPath)
-	defer os.Setenv("PHOENIX_POLICY", origPolicy)
-
 	out := captureStdout(t, func() {
-		if err := cmdPolicyShow([]string{"secure/db"}); err != nil {
+		if err := cmdPolicyShow([]string{"secure/db", "--file", policyPath}); err != nil {
 			t.Fatalf("cmdPolicyShow: %v", err)
 		}
 	})
@@ -130,4 +127,47 @@ func captureStdout(t *testing.T, fn func()) string {
 		t.Fatalf("close read pipe: %v", err)
 	}
 	return buf.String()
+}
+
+// Without --file, policy show asks the server for the live rules and picks
+// the one that matches, as the server would.
+func TestCmdPolicyShowLive(t *testing.T) {
+	var calls callLog
+	useMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.add(r)
+		w.Write([]byte(`{"rules":{"infra/*":{"source_ip":["192.0.2.10"]},"infra/db":{"require_sealed":true}},"file":"/x/policy.json"}`))
+	})
+	t.Setenv("PHOENIX_POLICY", "")
+	out := captureStdout(t, func() {
+		if err := cmdPolicyShow([]string{"infra/db"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "Pattern: infra/db") || !strings.Contains(out, "require_sealed: true") || strings.Contains(out, "192.0.2.10") {
+		t.Fatalf("output: %s", out)
+	}
+	if !strings.Contains(calls.String(), "GET /v1/policy/rules") {
+		t.Fatalf("calls: %s", calls.String())
+	}
+}
+
+// add-source-ip sends only the addresses to add; the server keeps the rest.
+func TestCmdPolicyAddSourceIP(t *testing.T) {
+	var calls callLog
+	useMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.add(r)
+		w.Write([]byte(`{"status":"unchanged","message":"nothing to change"}`))
+	})
+	captureStdout(t, func() {
+		if err := cmdPolicyAddSourceIP([]string{"infra/*", "192.0.2.7", "--reason", "new box"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	want := `POST /v1/policy/rules {"op":"add_source_ip","path":"infra/*","reason":"new box","rule":{"source_ip":["192.0.2.7"]}}`
+	if got := calls.String(); !strings.Contains(got, want) {
+		t.Fatalf("sent %s", got)
+	}
+	if err := cmdPolicyAddSourceIP([]string{"infra/*"}); err == nil {
+		t.Fatal("no address must be a usage error")
+	}
 }

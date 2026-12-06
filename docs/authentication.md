@@ -181,7 +181,7 @@ configuration. For temporary human-approved access to more paths, see
 | `PHOENIX_SEAL_KEY` | Seal private key file path |
 | `PHOENIX_KEY_DIR` | Where the key made by the agent's first request is kept (default `~/.config/phoenix/keys`); see [The agent's key](access-requests.md#the-agents-key) |
 | `PHOENIX_ROLE` | Role name for auto-mint session identity |
-| `PHOENIX_POLICY` | Policy file path for local `phoenix policy` commands |
+| `PHOENIX_POLICY` | Policy file path for `phoenix policy test` (`phoenix policy show` asks the server, or takes `--file`) |
 | `PHOENIX_OP_TOKEN_ENV` | Import-only env var name holding 1Password token |
 
 `PHOENIX_CLIENT_CERT` and `PHOENIX_CLIENT_KEY` are ignored (client

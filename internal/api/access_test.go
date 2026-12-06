@@ -355,8 +355,12 @@ func TestRequestFromBlockedAddressRefused(t *testing.T) {
 	if detail, _ := d["detail"].(string); !strings.Contains(detail, "192.0.2.1") || strings.Contains(detail, "10.9.9.9") {
 		t.Fatalf("detail must name the caller's address and not the allowed ones: %q", detail)
 	}
-	if d["next_step"] != NextAskUser {
-		t.Fatalf("next_step = %v", d["next_step"])
+	if d["next_step"] != NextAskUser || d["rule"] != "source_address" || d["your_address"] != "192.0.2.1" {
+		t.Fatalf("denial = %v", d)
+	}
+	// courier may not change rules, so it is not told which rule it was.
+	if d["rule_pattern"] != nil || d["rule_change"] != nil {
+		t.Fatalf("rule shown to a caller without policy rights: %v", d)
 	}
 	l := expect(t, e.do("GET", "/v1/access-requests", approverTok, ""), http.StatusOK, "")
 	if rs := l["requests"].([]any); len(rs) != 0 {
@@ -419,7 +423,10 @@ func TestAccessRequestCreateErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			expect(t, e.do("POST", "/v1/access-requests", c.tok, c.body), c.status, c.code)
+			d := expect(t, e.do("POST", "/v1/access-requests", c.tok, c.body), c.status, c.code)
+			if detail, _ := d["detail"].(string); c.code == CodeNotRequestable && !strings.Contains(detail, "never-ask list (access_requests.deny_paths") {
+				t.Fatalf("deny_paths refusal does not say why: %q", detail)
+			}
 		})
 	}
 

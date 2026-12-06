@@ -50,8 +50,29 @@ gets a single `400` saying nonce challenges and signed resolve were removed.
   text: strip control and Unicode format (bidi, zero-width) characters and cap
   the length. Drop a `code` that does not match `^[A-Z0-9_]{1,64}$`.
 - `detail` never contains policy rules, other agents, or whether a secret
-  exists. Attestation failures on data access are recorded in the audit log (metadata key
-  `denial.detail`, capped at 512 bytes) but not returned to the caller.
+  exists. A policy denial names only the *kind* of rule and, for an address
+  rule, the caller's own address, never the allowed ones. The full policy
+  error is recorded in the audit log (metadata key `denial.detail`, capped at
+  512 bytes) but not returned to the caller.
+
+### Which rule refused it
+
+A policy denial (`ATTESTATION_REQUIRED`, `SEALED_REQUIRED`, and
+`ADDRESS_NOT_ALLOWED` on a request) and its `/v1/resolve` `error_codes` entry
+carry these fields. Build your own words from them; check each part before you
+show it.
+
+| Field | When | Meaning |
+|---|---|---|
+| `rule` | always | `source_address` (only certain machine addresses may read the path), `sealed_only` (only sealed delivery), or `attestation` (any other) |
+| `your_address` | `source_address` | The address the server saw the caller come from |
+| `rule_pattern` | `source_address`, caller with `admin` or `ask` on `policy` | The rule's path pattern. Such a caller can read every rule anyway (`phoenix policy rules`) |
+| `rule_change` | as `rule_pattern` | `at_once` or `ask`: whether a rule change by this caller applies now or waits for a person |
+
+With `rule_pattern`, the phoenix CLI and MCP server suggest
+`phoenix policy add-source-ip '<pattern>' <your_address> --reason "why"`
+(MCP: `phoenix_policy_rule` `op=add_source_ip`), which adds that one address and
+keeps the rest of the rule.
 
 ## Next steps
 
@@ -90,7 +111,7 @@ or grant, sealed requirement, attestation. A grant never waives attestation.
 | `GRANT_EXPIRED` | 403 | `request_use` if requestable, else `ask_user` | A grant for this path ran out of time, or of uses, in the last 24h |
 | `GRANT_REVOKED` | 403 | `ask_user` | A human revoked the grant for this path in the last 24h |
 | `SSH_GRANT_REQUIRED` | 403 | `request_use` | `POST /v1/ssh/sign` with no approval for this machine. See [SSH certificates](ssh-certificates.md) |
-| `ATTESTATION_REQUIRED` | 403 | `ask_user` | The path's attestation policy (`source_ip`, `require_sealed`) was not met |
+| `ATTESTATION_REQUIRED` | 403 | `ask_user` | The path's policy was not met; `rule` says which kind ([below](#which-rule-refused-it)). For an address rule the detail names the caller's address |
 | `SEALED_REQUIRED` | 403 | `use_exec` | The path (policy `require_sealed`) or the grant (`sealed_only`) is only served sealed and no valid seal key was presented |
 | `SCOPE_EXCEEDED` | 403 | `remint_session` (`request_use` on a requestable read) | Path outside the session role's namespaces |
 | `ACTION_DENIED` | 403 | `remint_session` (`request_use` on a requestable read) | Action not permitted by the session role |

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/audit"
+	"github.com/phoenixsec/phoenix/internal/change"
 	"github.com/phoenixsec/phoenix/internal/grant"
 	"github.com/phoenixsec/phoenix/internal/machine"
 	"github.com/phoenixsec/phoenix/internal/policy"
@@ -198,10 +200,11 @@ func nextStepFor(code string) string {
 }
 
 // refDenial is one entry in /v1/resolve's error_codes map: the per-ref
-// counterpart of a jsonDenied body.
+// counterpart of a jsonDenied body. A policy denial adds its ruleDetail.
 type refDenial struct {
 	Code     string `json:"code"`
 	NextStep string `json:"next_step"`
+	ruleDetail
 }
 
 func newRefDenial(code string) refDenial {
@@ -359,29 +362,112 @@ func attestationDenialCode(err error) string {
 	return CodeAttestationRequired
 }
 
-// denyAttestation audits and writes the denial for a request that did not
-// meet the path's attestation policy. The policy error goes only to the audit
-// log (metadata "denial.detail"), so the response does not reveal policy rules.
-// The audit reason stays "attestation" for existing audit filters.
-func (s *Server) denyAttestation(w http.ResponseWriter, r *http.Request, info *authInfo, action, path, ip string, err error) {
-	s.auditDeniedDetail(r, info, action, path, ip, "attestation", err.Error())
-	if attestationDenialCode(err) == CodeSealedRequired {
-		jsonDenied(w, "access_denied", CodeSealedRequired,
-			"this path is only served sealed to your registered seal key",
-			"use phoenix exec --redact-output, which requests and decrypts sealed values for you and hides them in the output",
-			http.StatusForbidden)
-		return
-	}
-	writeAttestationRequired(w)
+// ruleDetail says, in fields a client can build its own words from, which
+// kind of policy rule a caller did not meet. It never lists the addresses a
+// rule allows. RulePattern and RuleChange are filled only for a caller that
+// may change rules itself (admin or ask on "policy"), who can read every rule
+// anyway; RuleChange then says whether its change would apply at once
+// ("at_once") or wait for a person ("ask").
+type ruleDetail struct {
+	Rule        string `json:"rule,omitempty"`         // policy.KindSourceAddress, policy.KindSealedOnly or "attestation"
+	YourAddress string `json:"your_address,omitempty"` // the caller's own address (source_address only)
+	RulePattern string `json:"rule_pattern,omitempty"`
+	RuleChange  string `json:"rule_change,omitempty"`
 }
 
-// writeAttestationRequired writes the generic ATTESTATION_REQUIRED denial.
-// It never says which requirement failed; that goes to the audit log.
-func writeAttestationRequired(w http.ResponseWriter) {
-	jsonDenied(w, "access_denied", CodeAttestationRequired,
-		"this path requires attestation that the request did not meet",
-		"ask the Phoenix operator which attestation this path requires",
-		http.StatusForbidden)
+// ruleKindAttestation names a policy denial whose kind is not known.
+const ruleKindAttestation = "attestation"
+
+// policyRuleDetail is the ruleDetail for an attestFull error seen by info
+// from ip. Only an address rule offers a rule change: for sealed-only the
+// fix is phoenix exec, not a new rule.
+func (s *Server) policyRuleDetail(info *authInfo, err error, ip string) ruleDetail {
+	d := ruleDetail{Rule: ruleKindAttestation}
+	var de *policy.DeniedError
+	if !errors.As(err, &de) {
+		return d
+	}
+	if de.Kind != "" {
+		d.Rule = de.Kind
+	}
+	if d.Rule != policy.KindSourceAddress {
+		return d
+	}
+	d.YourAddress = ip
+	d.RulePattern, d.RuleChange = s.ruleChangeFor(info, de.Pattern)
+	return d
+}
+
+// ruleChangeFor returns pattern and how a change by info would go ("at_once"
+// or "ask"), or "", "" when info may not change rules. Sessions and machine
+// sockets never may: the change routes refuse them.
+func (s *Server) ruleChangeFor(info *authInfo, pattern string) (string, string) {
+	if info == nil || info.UsedSession || info.UsedMachine || pattern == "" {
+		return "", ""
+	}
+	live, _, ok := s.route(info, change.Policy, false)
+	switch {
+	case !ok:
+		return "", ""
+	case live:
+		return pattern, "at_once"
+	}
+	return pattern, "ask"
+}
+
+// addSourceIPCommand is the command that adds ip to the rule on pattern.
+func addSourceIPCommand(pattern, ip string) string {
+	return fmt.Sprintf(`phoenix policy add-source-ip '%s' %s --reason "why"`, pattern, ip)
+}
+
+// addressRemediation is the remediation line for an address-rule denial.
+func addressRemediation(d ruleDetail) string {
+	if d.RuleChange != "" {
+		return "you may change rules: " + addSourceIPCommand(d.RulePattern, d.YourAddress)
+	}
+	return "ask the user: a person, or an agent allowed to change rules, adds this address with phoenix policy add-source-ip"
+}
+
+// denyAttestation audits and writes the denial for a request that did not
+// meet the path's attestation policy. The answer names the kind of rule and
+// the caller's own address, never the addresses a rule allows; the policy
+// error itself goes only to the audit log (metadata "denial.detail"). The
+// audit reason stays "attestation" for existing audit filters.
+func (s *Server) denyAttestation(w http.ResponseWriter, r *http.Request, info *authInfo, action, path, ip string, err error) {
+	s.auditDeniedDetail(r, info, action, path, ip, "attestation", err.Error())
+	d := s.policyRuleDetail(info, err, ip)
+	switch {
+	case attestationDenialCode(err) == CodeSealedRequired:
+		jsonDeniedRule(w, CodeSealedRequired,
+			"this path is only served sealed to your registered seal key",
+			"use phoenix exec --redact-output, which requests and decrypts sealed values for you and hides them in the output",
+			d)
+	case d.Rule == policy.KindSourceAddress:
+		jsonDeniedRule(w, CodeAttestationRequired, addressDeniedDetail(ip), addressRemediation(d), d)
+	default:
+		jsonDeniedRule(w, CodeAttestationRequired,
+			"this path requires attestation that the request did not meet",
+			"ask the Phoenix operator which attestation this path requires", d)
+	}
+}
+
+// addressDeniedDetail is the detail of a read refused by an address rule.
+func addressDeniedDetail(ip string) string {
+	return fmt.Sprintf("a rule on this path lets only certain machine addresses read it, and yours (%s) is not one of them", ip)
+}
+
+// jsonDeniedRule writes a 403 policy denial with its ruleDetail fields.
+func jsonDeniedRule(w http.ResponseWriter, code, detail, remediation string, d ruleDetail) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	json.NewEncoder(w).Encode(struct {
+		Error       string `json:"error"`
+		Code        string `json:"code"`
+		Detail      string `json:"detail"`
+		NextStep    string `json:"next_step"`
+		Remediation string `json:"remediation"`
+		ruleDetail
+	}{"access_denied", code, detail, nextStepFor(code), remediation, d})
 }
 
 // auditDeniedDetail is auditDenied plus a "denial.detail" metadata entry for
@@ -436,6 +522,10 @@ func capDenialDetail(s string) string {
 // the path's rule lets only certain machine addresses read it. It names the
 // caller's own address, never the allowed ones.
 func addressNotAllowedDetail(path, ip string) string {
-	return fmt.Sprintf("a rule on %s lets only certain machine addresses read it, and this request comes from %s, which is not one of them. "+
-		"An approval cannot get past that rule, so nobody was asked. To use it from here the rule has to change (phoenix policy set); ask the user.", path, ip)
+	return fmt.Sprintf("your address (%s) may not read %s: a rule lets only certain machine addresses read it, and no approval can get past that, so nobody was asked. "+
+		"The rule has to change instead (phoenix policy add-source-ip)", ip, path)
 }
+
+// neverAskDetail says why a request for a deny_paths path was refused.
+const neverAskDetail = "one or more paths are on this server's never-ask list (access_requests.deny_paths in its config file), so nobody was asked. " +
+	"Only a person can change that list; ask the user"

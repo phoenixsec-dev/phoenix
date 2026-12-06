@@ -108,6 +108,23 @@ func CheckChange(pattern string, r *Rule) error {
 	return nil
 }
 
+// WithSourceIPs is before with ips added to its allowed source addresses
+// (each once). It refuses a rule that has no address limit: adding one there
+// would shut every other machine out, which is a set, not an add.
+func WithSourceIPs(pattern string, before *Rule, ips []string) (*Rule, error) {
+	if before == nil || len(before.AllowedIPs) == 0 {
+		return nil, fmt.Errorf("the rule on exactly %q does not limit source addresses, so there is nothing to add to; use set to make one", pattern)
+	}
+	after := *before
+	after.AllowedIPs = slices.Clone(before.AllowedIPs)
+	for _, ip := range ips {
+		if !slices.Contains(after.AllowedIPs, ip) {
+			after.AllowedIPs = append(after.AllowedIPs, ip)
+		}
+	}
+	return &after, nil
+}
+
 // checkPattern refuses a path pattern the rules can't match the way they look,
 // with the check access request patterns use (one wildcard, at the end).
 func checkPattern(p string) error {
