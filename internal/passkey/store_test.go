@@ -213,7 +213,9 @@ func TestStoreKeepsOneAndAPlace(t *testing.T) {
 		t.Fatalf("the code at the last place: %v", err)
 	}
 	for len(s.List()) > 2 {
-		s.Remove(s.List()[0].ID)
+		if err := s.Remove(s.List()[0].ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ids := [][]byte{s.List()[0].ID, s.List()[1].ID}
 	var wg sync.WaitGroup
@@ -223,8 +225,11 @@ func TestStoreKeepsOneAndAPlace(t *testing.T) {
 	}
 	wg.Wait()
 	again, err := OpenStore(path)
-	if err != nil || len(again.List()) != 1 {
-		t.Fatalf("after two removals at once: %v %d", err, len(again.List()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(again.List()); n != 1 {
+		t.Fatalf("after two removals at once: %d passkeys", n)
 	}
 	if err := os.Chmod(path, 0660); err != nil {
 		t.Fatal(err)

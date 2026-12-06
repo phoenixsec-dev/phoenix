@@ -73,20 +73,23 @@ func OpenStore(path string) (*Store, error) {
 	// server's lock, its leftover-file sweep and every save all act on the
 	// file it points to, and the link stays.
 	s := &Store{path: fsutil.RealPath(path)}
-	fi, err := os.Stat(s.path)
+	// What is checked is the open file itself, so nothing can be swapped in
+	// between; a pipe is refused, never waited on.
+	file, fi, err := fsutil.OpenRegular(s.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("passkey file: %w", err)
+		return nil, errors.New("passkey file: not a passkey file")
 	}
-	if !fi.Mode().IsRegular() || fi.Size() > maxStoreSize {
+	defer file.Close()
+	if fi.Size() > maxStoreSize {
 		return nil, errors.New("passkey file: not a passkey file")
 	}
 	if fi.Mode().Perm()&0022 != 0 || !fsutil.TrustedOwner(fi) {
 		return nil, errors.New("passkey file: other accounts could have written it; it must be the server's own, mode 0600")
 	}
-	data, err := os.ReadFile(s.path)
+	data, err := io.ReadAll(io.LimitReader(file, maxStoreSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("passkey file: %w", err)
 	}
@@ -144,6 +147,14 @@ func (s *Store) Find(id []byte) (Saved, bool) {
 		}
 	}
 	return Saved{}, false
+}
+
+// Full reports whether every place is taken: then even the code can't add
+// one, and the page offers to remove a lost one with the code first.
+func (s *Store) Full() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.keys) >= maxPasskeys
 }
 
 // Add saves a new passkey under name. Only the one-time code (byCode) may

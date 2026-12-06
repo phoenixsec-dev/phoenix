@@ -91,7 +91,10 @@ agent's included, is refused. Agents never make or ask for this code.
 - **Remove** one with a tap of any passkey. It stops working at once. The last
   one can't be removed: add another first.
 - Up to 20. A tap adds up to 19: the last place is kept for the one-time code,
-  so someone who lost them all can always get back in.
+  so someone who lost them all can get back in. If all 20 places are taken
+  anyway, the code makes room: on the Passkeys page, click "Lost them all? Use
+  a one-time code", type the code and press **Remove** on a lost passkey. Then
+  make a new code to add one.
 
 ## Lost them all
 
@@ -148,7 +151,7 @@ tab, the password comes first with the passkey under it.
 | `dashboard.login` | Signed in; metadata `dashboard.auth`: `password` or `passkey`. A refused passkey sign-in is denied with reason `passkey_<why>` |
 | `dashboard.passkey` | A tap for one action (metadata `dashboard.action`, path = the secret, request or switch), or refused with the reason: `challenge` (too slow or used twice), `origin`, `rp_id`, `no_user_verification`, `signature`, `counter`, `unknown_passkey`, `malformed` |
 | `dashboard.passkey_fallback` | The password used instead of a tap (allowed, pinged), or refused with `fallback_off` |
-| `dashboard.passkey_add` / `dashboard.passkey_remove` | A passkey added (metadata `dashboard.auth`: `passkey` or `one_time_code`) or removed; pinged |
+| `dashboard.passkey_add` / `dashboard.passkey_remove` | A passkey added or removed (metadata `dashboard.auth`: `passkey` or `one_time_code`); pinged |
 | `dashboard.passkey_code` | A code was made (path `made`, logged and pinged within 15 seconds of the server seeing it), used (`used`), or a typed one refused (`wrong`, `expired`, `none`, `rate_limited`) |
 
 The secret and Settings lines of an action done after a tap carry

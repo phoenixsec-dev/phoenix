@@ -81,7 +81,7 @@ func (h *Handler) passkeyRoutes(cfg config.DashboardConfig) error {
 		if h.pk.codePath != "" {
 			// A code made while the server was stopped is logged and pinged
 			// now; the watcher catches the ones made later.
-			if info, err := passkey.ReadCode(h.pk.codePath); err == nil && time.Now().Before(info.Expires) {
+			if info, err := passkey.ReadCode(h.pk.codePath); err == nil {
 				h.noteCode(info)
 			}
 			go h.watchCode()
@@ -99,9 +99,18 @@ func (h *Handler) passkeyRoutes(cfg config.DashboardConfig) error {
 	// never the password alone.
 	post("/dashboard/passkeys/options", h.handlePasskeyAddOptions)
 	post("/dashboard/passkeys/add", h.handlePasskeyAdd)
-	post("/dashboard/passkeys/remove", h.requireTap(tapRule{target: func(r *http.Request) (tapTarget, bool) {
+	// Removing takes a tap, or the one-time code: with every place taken by
+	// lost passkeys, the code makes room.
+	removeByTap := h.requireTap(tapRule{target: func(r *http.Request) (tapTarget, bool) {
 		return tapTarget{Action: "passkey.remove", What: r.PostFormValue("id")}, true
-	}}, h.handlePasskeyRemove))
+	}}, h.handlePasskeyRemove)
+	post("/dashboard/passkeys/remove", func(w http.ResponseWriter, r *http.Request) {
+		if r.PostFormValue("code") != "" {
+			h.handlePasskeyRemove(w, r)
+			return
+		}
+		removeByTap(w, r)
+	})
 	// Signing in: no login yet, so no CSRF token; ServeHTTP's same-origin
 	// check covers these POSTs as it covers the password's.
 	signIn := func(path string, f http.HandlerFunc) {
@@ -230,6 +239,10 @@ func (h *Handler) handlePasskeyAddOptions(w http.ResponseWriter, r *http.Request
 		if !ok {
 			return
 		}
+		if st, _ := h.pkFile(); st != nil && st.Full() {
+			writeError(w, http.StatusConflict, fullText)
+			return
+		}
 		h.writeAddOptions(w, addPurpose(l.ID, "code:"+info.Hash), "")
 		return
 	}
@@ -342,6 +355,9 @@ func (h *Handler) watchCode() {
 
 // noteCode logs and pings a one-time code the first time the server sees it.
 func (h *Handler) noteCode(info passkey.CodeInfo) {
+	if !time.Now().Before(info.Expires) {
+		return // an old one, made before a restart: it can't be used any more
+	}
 	h.pk.codeMu.Lock()
 	seen := h.pk.seenCode == info.Hash
 	h.pk.seenCode = info.Hash
@@ -459,6 +475,10 @@ func (h *Handler) handlePasskeyAdd(w http.ResponseWriter, r *http.Request) {
 		}
 		meta["passkey.old_file"] = aside
 	}
+	if st.Full() {
+		writeError(w, http.StatusConflict, fullText)
+		return
+	}
 	if code.Hash != "" {
 		if err := passkey.ConsumeCode(h.pk.codePath, code.Hash); err != nil {
 			refuse("code_not_used_up", "The passkey was not added: "+err.Error()+".")
@@ -498,6 +518,9 @@ func (h *Handler) handlePasskeyAdd(w http.ResponseWriter, r *http.Request) {
 	h.passkeySaved(w, err, "added", "dashboard.passkey_add", name, ip, r)
 }
 
+// fullText answers an add when all 20 places are taken.
+const fullText = "All 20 places are taken. Make room first: type the one-time code and press Remove on a lost passkey. Then make a new code to add one."
+
 // usedUp tells the person a failed add with a code needs a new code.
 func usedUp(code passkey.CodeInfo) string {
 	if code.Hash == "" {
@@ -527,6 +550,13 @@ func (h *Handler) startOverPasskeys() (*passkey.Store, string, error) {
 		aside := fmt.Sprintf("%s.corrupt-%d", path, time.Now().UnixNano()+i)
 		err := os.Link(path, aside)
 		if err == nil {
+			// A file another account owns or could write is not left at the
+			// path: the new one would take its owner from it.
+			if fi.Mode().Perm()&0022 != 0 || !fsutil.TrustedOwner(fi) {
+				if err := os.Remove(path); err != nil {
+					return nil, "", fmt.Errorf("removing the old passkey file: %w", err)
+				}
+			}
 			return passkey.NewStore(path), aside, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
@@ -559,6 +589,28 @@ func (h *Handler) passkeySaved(w http.ResponseWriter, err error, done, action, n
 // handlePasskeyRemove: POST /dashboard/passkeys/remove with id (hex). The last
 // one stays: with none, only the one-time code gets back in.
 func (h *Handler) handlePasskeyRemove(w http.ResponseWriter, r *http.Request) {
+	if h.pk.rp != nil && !h.atPasskeyOrigin(r) {
+		writeError(w, http.StatusConflict, "Passkeys work only at "+h.pk.rp.Origin+".")
+		return
+	}
+	l, ok := h.currentLogin(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "You are signed out.")
+		return
+	}
+	meta := h.auditMeta(r)
+	meta["dashboard.login"] = l.ID
+	var code passkey.CodeInfo
+	if typed := r.PostFormValue("code"); typed != "" {
+		if code, ok = h.checkCode(w, r, l, typed); !ok {
+			return
+		}
+		meta["dashboard.auth"] = "one_time_code"
+	}
+	// One change to the passkeys at a time: an add checks that the passkey it
+	// was allowed by is still there, and this must not slip in after.
+	h.pk.mu.Lock()
+	defer h.pk.mu.Unlock()
 	st, _ := h.pkFile()
 	if st == nil {
 		writeError(w, http.StatusServiceUnavailable, "Passkeys are off on this server.")
@@ -579,17 +631,24 @@ func (h *Handler) handlePasskeyRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := extractClientIP(r)
-	if err := h.deps.Audit.LogAllowedWithMetadata("dashboard@"+ip, "dashboard.passkey_remove", k.Name, ip, h.auditMeta(r)); err != nil {
+	if code.Hash != "" {
+		if err := passkey.ConsumeCode(h.pk.codePath, code.Hash); err != nil {
+			writeError(w, http.StatusForbidden, "The passkey was not removed: "+err.Error()+".")
+			return
+		}
+		h.deps.Audit.LogAllowedWithMetadata("dashboard@"+ip, "dashboard.passkey_code", "used", ip, meta)
+	}
+	if err := h.deps.Audit.LogAllowedWithMetadata("dashboard@"+ip, "dashboard.passkey_remove", k.Name, ip, meta); err != nil {
 		writeError(w, http.StatusInternalServerError, "The audit log can't be written, so the passkey was not removed.")
 		return
 	}
 	err = st.Remove(id)
 	if errors.Is(err, passkey.ErrLastPasskey) { // another removal got there first
-		h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, "dashboard.passkey_remove", k.Name, ip, "last_passkey", h.auditMeta(r))
+		h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, "dashboard.passkey_remove", k.Name, ip, "last_passkey", meta)
 		writeError(w, http.StatusConflict, "This is the last passkey. Add another first.")
 		return
 	}
-	if l, ok := requestLogin(r); ok && (err == nil || errors.Is(err, fsutil.ErrDirSyncFailed)) {
+	if err == nil || errors.Is(err, fsutil.ErrDirSyncFailed) {
 		h.pingPasskey(r, l, "A passkey was removed on the dashboard: "+k.Name+".")
 	}
 	h.passkeySaved(w, err, "removed", "dashboard.passkey_remove", k.Name, ip, r)

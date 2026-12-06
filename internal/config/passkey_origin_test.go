@@ -23,7 +23,7 @@ func TestPasskeyOriginParts(t *testing.T) {
 		"https://phoenix.example.com/dashboard", "phoenix.example.com", "ftp://phoenix.example.com",
 		"https://user@phoenix.example.com", "https://:8443", "https://phoenix.example.com:0",
 		"https://phoenix.example.com:99999", "https://phoenix.example.com:443:8443", "https://phoenix.example.com/?",
-		"https://127.1", "https://10.0.1", "https://phöenix.example.com", "https://under_score.example.com",
+		"https://127.1", "https://10.0.1", "https://0x7f000001", "https://10.0.0x1", "https://phöenix.example.com", "https://under_score.example.com",
 	} {
 		if _, _, err := (DashboardConfig{PasskeyOrigin: origin}).PasskeyOriginParts(); err == nil {
 			t.Errorf("%q accepted", origin)

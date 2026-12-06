@@ -102,7 +102,7 @@ func ReadCode(path string) (CodeInfo, error) {
 	if fi, err := os.Stat(filepath.Dir(path)); err == nil && fi.Mode().Perm()&0022 != 0 {
 		return CodeInfo{}, errors.New("one-time code file: its folder can be written by other accounts; make it the server's own (chmod 700)")
 	}
-	f, err := fsutil.OpenNoFollow(path)
+	f, fi, err := fsutil.OpenRegular(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return CodeInfo{}, ErrNoCode
 	}
@@ -110,11 +110,7 @@ func ReadCode(path string) (CodeInfo, error) {
 		return CodeInfo{}, errors.New("one-time code file: not one phoenix-server --passkey-code wrote; remove it and make a new code")
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return CodeInfo{}, fmt.Errorf("one-time code file: %w", err)
-	}
-	if !fi.Mode().IsRegular() || fi.Size() > maxCodeFile || fi.Mode().Perm()&0022 != 0 || !fsutil.TrustedOwner(fi) {
+	if fi.Size() > maxCodeFile || fi.Mode().Perm()&0022 != 0 || !fsutil.TrustedOwner(fi) {
 		return CodeInfo{}, errors.New("one-time code file: not one phoenix-server --passkey-code wrote; remove it and make a new code")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxCodeFile+1))
@@ -163,18 +159,18 @@ func ConsumeCode(path, hash string) error {
 	}
 	info, err := ReadCode(aside)
 	if err != nil || info.Hash != hash {
-		os.Link(aside, path) // a newer code goes back, unless an even newer one is there
-		os.Remove(aside)
+		// A newer code goes back, unless an even newer one is there; the
+		// copy aside goes only once it is back (or superseded).
+		if lerr := os.Link(aside, path); lerr == nil || errors.Is(lerr, fs.ErrExist) {
+			os.Remove(aside)
+		}
 		if err != nil {
 			return err
 		}
 		return errors.New("a new one-time code was made meanwhile; use that one")
 	}
-	if err := os.Remove(aside); err != nil {
-		return fmt.Errorf("using up the one-time code: %w", err)
-	}
-	if err := fsutil.SyncDir(filepath.Dir(path)); err != nil {
-		return fmt.Errorf("using up the one-time code: %w", err)
-	}
+	// It is used up from here on, whether or not the disk confirms it.
+	os.Remove(aside)
+	fsutil.SyncDir(filepath.Dir(path))
 	return nil
 }

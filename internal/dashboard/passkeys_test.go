@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -584,5 +585,107 @@ func TestCodeMadeBeforeStartIsLogged(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), `"action":"dashboard.passkey_code","path":"made"`) || len(n.passkeyPings) != 1 {
 		t.Fatalf("audit %s, pings %q", buf.String(), n.passkeyPings)
+	}
+}
+
+// Forms with the same values grouped differently ask for different taps
+// (R2-01).
+func TestTapPurposeGroupsFields(t *testing.T) {
+	purpose := func(form url.Values) string {
+		r := httptest.NewRequest("POST", "/", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		return tapPurpose("login", tapTarget{Action: "secret.details", What: "a/b"}, r)
+	}
+	forms := []url.Values{
+		{"description": {"x", ""}},
+		{"description": {"x"}},
+		{"description": {"x"}, "url": {""}},
+		{"description": {"x", "", ""}},
+		{"description": {"x"}, "_csrf": {"other"}}, // the token is not covered: same as the second
+	}
+	seen := map[string]int{}
+	for i, f := range forms {
+		p := purpose(f)
+		if j, ok := seen[p]; ok && !(i == 4 && j == 1) {
+			t.Errorf("forms %d and %d ask for the same tap", j, i)
+		}
+		seen[p] = i
+	}
+	if purpose(forms[4]) != purpose(forms[1]) {
+		t.Error("the form token changes the tap")
+	}
+}
+
+// A removal waits for an add in progress, so it can't land between the add's
+// check of the passkey that allowed it and its save (R2-02).
+func TestRemoveWaitsForAnAdd(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	first := p.firstPasskey(t)
+	second, _ := p.add(t, "Laptop", "", first)
+	ch := challenge(t, p.form("/dashboard/passkeys/remove", nil, "id", hex.EncodeToString(first.ID), "pk_options", "1"))
+	answer := second.Get(ch, "pk_")
+	p.h.pk.mu.Lock() // an add is between its check and its save
+	done := make(chan int, 1)
+	go func() { done <- p.form("/dashboard/passkeys/remove", answer, "id", hex.EncodeToString(first.ID)).Code }()
+	select {
+	case <-done:
+		t.Fatal("a removal went through while an add held the passkeys")
+	case <-time.After(200 * time.Millisecond):
+	}
+	p.h.pk.mu.Unlock()
+	if c := <-done; c != http.StatusOK {
+		t.Fatalf("remove after the add: %d", c)
+	}
+}
+
+// With all 20 places taken by lost passkeys, the code makes room: an add is
+// refused before the code is used, and the code removes a lost one (R2-03).
+func TestRecoveryAtAFullStore(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	p.firstPasskey(t)
+	for i := 1; len(p.h.pk.store.List()) < 20; i++ {
+		k := passkeytest.New("example.com", "http://example.com", []byte(fmt.Sprintf("lost-%d", i)))
+		if err := p.h.pk.store.Add(&passkey.Credential{ID: k.ID, PublicKey: k.COSE(), Alg: passkey.AlgES256}, "lost", time.Now(), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.h.deps.Settings.Set(settings.PasskeyFallback, false)
+	code := p.code(t)
+	if _, w := p.add(t, "New", code, nil); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "All 20 places") {
+		t.Fatalf("add at a full store: %d %s", w.Code, w.Body)
+	}
+	if _, err := passkey.ReadCode(p.h.pk.codePath); err != nil {
+		t.Fatal("the code was used up by an add that could not happen")
+	}
+	lost := p.h.pk.store.List()[5]
+	if w := p.form("/dashboard/passkeys/remove", nil, "id", hex.EncodeToString(lost.ID), "code", code); w.Code != http.StatusOK {
+		t.Fatalf("remove with the code: %d %s", w.Code, w.Body)
+	}
+	if _, w := p.add(t, "New", p.code(t), nil); w.Code != http.StatusOK {
+		t.Fatalf("add after making room: %d %s", w.Code, w.Body)
+	}
+}
+
+// A broken passkey file others could write is replaced by one that is the
+// server's own, which the next start reads (R2-04).
+func TestStartOverMakesTheFileOurs(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	if err := os.WriteFile(p.h.deps.PasskeyPath, []byte(`{"version":1,"passkeys":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(p.h.deps.PasskeyPath, 0666)
+	_, err := passkey.OpenStore(p.h.deps.PasskeyPath)
+	if err == nil {
+		t.Fatal("a file others can write was trusted")
+	}
+	p.h.pk.store, p.h.pk.problem = nil, err.Error()
+	if _, w := p.add(t, "Phone", p.code(t), nil); w.Code != http.StatusOK {
+		t.Fatalf("add with the code: %d %s", w.Code, w.Body)
+	}
+	if fi, _ := os.Stat(p.h.deps.PasskeyPath); fi.Mode().Perm() != 0600 {
+		t.Fatalf("new file mode %v", fi.Mode())
+	}
+	if st, err := passkey.OpenStore(p.h.deps.PasskeyPath); err != nil || len(st.List()) != 1 {
+		t.Fatalf("the next start can't read it: %v", err)
 	}
 }

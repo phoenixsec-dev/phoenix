@@ -67,7 +67,11 @@
             if (!confirm('Remove the passkey "' + btn.getAttribute('data-name') + '"? It stops working here at once.')) return;
             busy = true;
             try {
-                var done = await T.post('/dashboard/passkeys/remove', { _csrf: csrf, id: btn.getAttribute('data-remove') });
+                // With the code typed in, the code allows it (every place is
+                // taken by lost passkeys); otherwise a tap does.
+                var form = { _csrf: csrf, id: btn.getAttribute('data-remove') };
+                if (!codeField.hidden && codeInput.value.trim()) form.code = codeInput.value.trim();
+                var done = await T.post('/dashboard/passkeys/remove', form);
                 if (done.warning) alert(done.warning);
                 location.reload();
                 return;

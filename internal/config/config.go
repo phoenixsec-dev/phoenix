@@ -246,6 +246,9 @@ func (d DashboardConfig) PasskeyFallbackAllowed() bool {
 	return d.PasskeyPasswordFallback == nil || *d.PasskeyPasswordFallback
 }
 
+// hexNumber is a host name part a browser reads as a number ("0x7f000001").
+var hexNumber = regexp.MustCompile(`^0x[0-9a-f]*$`)
+
 // passkeyHost is a host name as browsers write it in an origin.
 var passkeyHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
 
@@ -286,7 +289,7 @@ func (d DashboardConfig) PasskeyOriginParts() (origin, host string, err error) {
 	// names ("127.1") as IP addresses, so only those spellings can match.
 	labels := strings.Split(host, ".")
 	switch {
-	case net.ParseIP(host) != nil || strings.Trim(labels[len(labels)-1], "0123456789") == "":
+	case net.ParseIP(host) != nil || strings.Trim(labels[len(labels)-1], "0123456789") == "" || hexNumber.MatchString(labels[len(labels)-1]):
 		return "", "", bad("passkeys need a host name, not an IP address")
 	case !passkeyHost.MatchString(host):
 		return "", "", bad("the host name may have only a-z, 0-9, dots and dashes; write an international name in its xn-- form")

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -88,11 +89,12 @@ func tapPurpose(loginID string, t tapTarget, r *http.Request) string {
 		if name == "_csrf" || strings.HasPrefix(name, "pk_") {
 			continue
 		}
+		vals := r.PostForm[name]
 		part(name)
-		for _, v := range r.PostForm[name] { // in the order sent: the handler reads the first
+		part(strconv.Itoa(len(vals))) // how many: the grouping is never ambiguous
+		for _, v := range vals {      // in the order sent: the handler reads the first
 			part(v)
 		}
-		part("")
 	}
 	return "tap:" + hex.EncodeToString(h.Sum(nil))
 }
