@@ -1,6 +1,21 @@
 # Release Notes
 
-## Unreleased
+## v0.28.0 (2026-12-06)
+
+In short: passkeys on the dashboard. Sign in, show secrets and approve requests
+with your fingerprint, face or phone PIN; the password stays a fallback that is
+logged and pinged, and Settings can switch it off. A machine rule now wins over a
+request, so nobody approves a request that could never work, and denials say
+plainly which rule blocked a read and how an admin changes it. New `audit:list`
+and `status:list` rights let an agent read the audit log without full admin.
+
+**Before upgrading:** nothing is required. To offer passkeys, set
+`dashboard.passkey_origin` to the https host name you open the dashboard at (never
+an IP address), restart, and add the first passkey with the one-time code from
+`phoenix-server --passkey-code`. A request from an address a `source_ip` rule
+blocks is now refused at once (`ADDRESS_NOT_ALLOWED`); to allow a new machine,
+change the rule (`phoenix policy add-source-ip`). `phoenix policy show <path>`
+now shows the live rule; the old offline mode is `--file`.
 
 ### New: passkeys on the dashboard
 
