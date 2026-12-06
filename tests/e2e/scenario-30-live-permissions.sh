@@ -114,7 +114,13 @@ assert_not_contains "$out" "192.0.2.10" "the denial lists an allowed address"
 assert_not_contains "$out" "add-source-ip 'infra" "a caller without policy rights is told the rule"
 out="$(courier request infra/other --reason "e2e: blocked machine" 2>&1 || true)"
 assert_contains "$out" "ADDRESS_NOT_ALLOWED" "a request from a blocked address is refused"
-assert_not_contains "$(curl -sS -b "$jar" "$PHOENIX_SERVER/dashboard/requests")" "e2e: blocked machine" "a refused request made a card"
+# The restart above ended the dashboard sign-in: sign in again and make sure
+# this really is the Requests page before looking for a card.
+dashboard_login "$PHOENIX_SERVER" "$password" "$jar" || die "dashboard login after restart"
+page="$(curl -sS -b "$jar" -w '\n%{http_code}' "$PHOENIX_SERVER/dashboard/requests")"
+assert_eq "$(tail -n1 <<<"$page")" 200 "the Requests page answers"
+assert_contains "$page" "<h1 class=\"page-title\">Requests</h1>" "it is the Requests page"
+assert_not_contains "$page" "e2e: blocked machine" "a refused request made a card"
 # An identity that may change rules is given the exact command.
 out="$(phoenix_admin get infra/key 2>&1 || true)"
 assert_contains "$out" "phoenix policy add-source-ip 'infra/*' 127.0.0.1" "the denial gives a rule-changer the command"
