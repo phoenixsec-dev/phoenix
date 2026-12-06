@@ -1365,7 +1365,11 @@ func (s *Server) handleAuditQuery(w http.ResponseWriter, r *http.Request) {
 	// before it found `limit` matches; older entries may exist.
 	// identity_filters: this server knows who, host and authority, so a client
 	// can tell a filtered answer from an older server's unfiltered one.
-	jsonOK(w, map[string]interface{}{"entries": res.Entries, "truncated": res.Truncated, "identity_filters": true})
+	entries := res.Entries
+	if s.authorize(info, acl.PathAudit, acl.ActionAdmin) != nil {
+		entries = readerEntries(entries)
+	}
+	jsonOK(w, map[string]interface{}{"entries": entries, "truncated": res.Truncated, "identity_filters": true})
 }
 
 // maxAuditQueryLimit caps how many entries one GET /v1/audit returns.
@@ -2117,6 +2121,29 @@ func (s *Server) mayRead(info *authInfo, path string) bool {
 	return s.acl.AuthorizeExact(info.Agent, path, acl.ActionList) == nil && s.loginEnded(info) == ""
 }
 
+// readerEntries is entries as a reader with only list (audit:list,
+// status:list) may see them: an agent's seal public key in a grant line is
+// shown as its fingerprint. Presenting that key is what require_sealed asks
+// for, so a token alone must not be able to look it up (sealKeyFingerprint).
+// Admin there sees the lines as they are.
+func readerEntries(entries []audit.Entry) []audit.Entry {
+	out := make([]audit.Entry, len(entries))
+	for i, e := range entries {
+		if key, ok := e.Metadata["seal_public_key"]; ok {
+			md := maps.Clone(e.Metadata)
+			delete(md, "seal_public_key")
+			fp := sealKeyFingerprint(key)
+			if fp == "" {
+				fp = "hidden"
+			}
+			md["seal_key_fingerprint"] = fp
+			e.Metadata = md
+		}
+		out[i] = e
+	}
+	return out
+}
+
 // handleStatus returns a comprehensive server status overview.
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	info, err := s.authenticate(r)
@@ -2174,6 +2201,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	// Recent audit
 	entries, err := audit.Query(s.auditPath, audit.QueryOptions{Limit: 5})
 	if err == nil && len(entries) > 0 {
+		if s.authorize(info, acl.PathStatus, acl.ActionAdmin) != nil {
+			entries = readerEntries(entries)
+		}
 		status["recent_audit"] = entries
 	}
 

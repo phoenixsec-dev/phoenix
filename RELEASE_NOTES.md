@@ -78,7 +78,8 @@ could say yes, and the read failed anyway. Now the rule wins:
 `status:list` the server status (`phoenix status`), without `*:admin`. Give them
 live: `phoenix agent permissions <name> add "audit:list;status:list"`.
 
-- They only read: neither answer holds a secret value, a token or a hash.
+- They only read: neither answer holds a secret value, a token or a hash. An
+  agent's seal public key in a request line shows as its fingerprint to them.
 - Only a rule on exactly `audit` or `status` counts; `*:list` does not open the
   log. `audit:admin`, `status:admin` and `*:admin` work as before.
 - Listing or ending other agents' sessions and machine admin still need `admin`

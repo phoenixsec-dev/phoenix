@@ -241,6 +241,16 @@ func TestAuditAndStatusReadRight(t *testing.T) {
 			}
 		}
 	}
+	// An identity that may change permissions and lists every name still
+	// waits for a person before it reads the log: *:list is not audit:list.
+	if err := e.srv.acl.UpdateAgent("ops", "ops-token", []acl.Permission{
+		{Path: "agents", Actions: []acl.Action{acl.ActionAdmin}}, {Path: "policy", Actions: []acl.Action{acl.ActionAdmin}},
+		{Path: "**", Actions: []acl.Action{acl.ActionList}}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, body := e.perms("ops", "ops", "add", "audit", acl.ActionList); code != 202 {
+		t.Fatalf("self-grant of audit:list over **:list: %d %s", code, body)
+	}
 	if code, _, body := e.perms("admin", "ops", "add", "audit", acl.ActionList); code != 200 {
 		t.Fatalf("grant audit:list: %d %s", code, body)
 	}

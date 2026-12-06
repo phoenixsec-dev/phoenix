@@ -33,7 +33,10 @@ existing admins keep working with no edit, and an agent you trust less gets
 `ask` instead. Being able to ask never lets anything happen without a person.
 
 `audit: list` and `status: list` only read. Neither answer holds a secret value,
-a token or a token hash, and they change nothing. They count only when written
+a token or a token hash, and they change nothing. An agent's seal public key in
+a request line is shown to them as its fingerprint (`seal_key_fingerprint`):
+presenting that key is what `require_sealed` asks for, so a token alone must not
+be able to look it up. `admin` there sees the lines as they are. They count only when written
 on exactly `audit` or `status`: a wildcard such as `*: list` is about secret
 names and does not open the audit log. `admin` on those paths (and `*: admin`)
 keeps working as before. Why two rights and not one: they were already two

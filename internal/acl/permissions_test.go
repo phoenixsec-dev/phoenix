@@ -192,6 +192,12 @@ func TestWidens(t *testing.T) {
 		{perms("app/**", ActionReadValue), perms("app/x", ActionReadValue), true}, // errs to yes
 		{perms("*", ActionAdmin), perms("anything", ActionWrite), false},
 		{nil, perms("agents", ActionAsk), true},
+		// The read rights count only on exactly their path: a wildcard list
+		// does not already hold them, a wildcard admin does.
+		{perms("*", ActionList), perms("audit", ActionList), true},
+		{perms("**", ActionList), perms("status", ActionList), true},
+		{perms("audit", ActionList), perms("audit", ActionList), false},
+		{perms("**", ActionAdmin), perms("status", ActionList), false},
 	} {
 		if got := Widens(c.before, c.after); got != c.want {
 			t.Errorf("Widens(%v, %v) = %v", c.before, c.after, got)
