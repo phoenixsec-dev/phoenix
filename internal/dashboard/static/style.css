@@ -335,3 +335,10 @@ a.stat-card { text-decoration: none; }
 time[data-local] { cursor: pointer; text-decoration: underline dotted var(--text-secondary); text-underline-offset: 3px; }
 time[data-local][data-open] { text-decoration: none; }
 time[data-local="ago"] { white-space: pre-line; }
+
+/* Passkeys page (passkeys.html) */
+.card-form { display: grid; gap: 8px; margin: 20px 0; max-width: 520px; }
+.card-form .hint { margin: 0; }
+#passkey-code-field { display: grid; gap: 8px; }
+#passkey-code-field[hidden] { display: none; }
+#passkeys-second, #passkeys-fallback { margin: 12px 0; }
