@@ -1,0 +1,23 @@
+{
+ "_about": "Recorded 2026-12-04 from Chromium 140 with a CDP virtual authenticator (ctap2, internal, user verification on) against the spike dashboard. Public data only: no key or secret value is in here.",
+ "rp_id": "localhost",
+ "origin": "http://localhost:19090",
+ "registration": {
+  "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiTS1hb3hfYXJTcEdhWmJ5RlEzQlM2UlIwQU5ROWQ4M0xWM3dsU1MwbHhWQSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MTkwOTAiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+  "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikSZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NFAAAAAQECAwQFBgcIAQIDBAUGBwgAIJGVCJsisVV0tcW3ern2J5hJIp5yeY-i61Q2Doox03YKpQECAyYgASFYIAyVR1aBF73oj2s1f_MPchZXj5BoWDJSgQS1X04N9EUdIlgg5J2_fedqMN2KuBuBXuIVXOo_elc_7JeVb48eSa8C8Jw"
+ },
+ "assertions": [
+  {
+   "id": "kZUImyKxVXS1xbd6ufYnmEkinnJ5j6LrVDYOijHTdgo",
+   "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiV3JjT25GM2ZzWHd3T1Z0bm9kbkhnRDhCejVYblZCRmxwRWY4VXBCbG5tOCIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MTkwOTAiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+   "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAg",
+   "signature": "MEQCID1-_AGrPBdFjIqvOJvDigm4gwmEAIbrw2qI1dFrVQYCAiAjmx0pOZDt7u9FCPOxUNJAikAPmkpeEUBFICAMUdJO7g"
+  },
+  {
+   "id": "kZUImyKxVXS1xbd6ufYnmEkinnJ5j6LrVDYOijHTdgo",
+   "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiU1lHZEFHMmplbF9udVVFa29CZC1PWjdlTHhaVjVnUE4tYlE2VFNhZ2h3TSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MTkwOTAiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+   "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAw",
+   "signature": "MEUCIQCyqrPZ1_1PGLdT9ihtrkN4gjyo7ecvqYw-kp_ILVSVNwIgTe5_v8uxCaT1pCC8P-gMydl-34riwkyQzgEOb41DK94"
+  }
+ ]
+}

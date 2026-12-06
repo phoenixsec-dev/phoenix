@@ -1,0 +1,47 @@
+{{template "layout" .}}
+{{define "content"}}
+<h1 class="page-title">Passkeys</h1>
+<p class="hint">A passkey is a key kept by your phone or computer, unlocked with your fingerprint, face or PIN. Phoenix keeps only its public half, so there is nothing to type and nothing here worth stealing. In this trial version, a secret's page gets a <strong>Show with passkey</strong> button; the ordinary Show and Copy still ask for the password.</p>
+
+{{if .Off}}
+<div class="hint" id="passkeys-off">
+    <p>Passkeys are off on this server. They need the dashboard at an https address with a host name (not an IP address). Put this line right after <code>"dashboard": {</code> in <code>{{.Config}}</code>, with your own address:</p>
+    <pre class="config-line">"passkey_origin": "https://phoenix.example.com",</pre>
+    <p>Then restart Phoenix.</p>
+</div>
+{{else if .Problem}}
+<div class="flash flash-error flash-sticky" id="passkeys-problem">Passkeys are off: {{.Problem}}. The password works as before.</div>
+{{else}}
+{{if not .Here}}
+<div class="flash flash-info flash-sticky" id="passkeys-elsewhere">Passkeys work only at <a href="{{.Origin}}/dashboard/passkeys">{{.Origin}}</a>. This page was opened at another address.</div>
+{{end}}
+<div class="table-wrap">
+<table class="data-table stack" id="passkey-list">
+    <thead><tr><th>Name</th><th>Kind</th><th>Added</th><th>Last used</th><th></th></tr></thead>
+    <tbody>
+    {{range .Passkeys}}
+        <tr>
+            <td data-label="Name">{{.Name}}</td>
+            <td data-label="Kind">{{.Kind}}</td>
+            <td data-label="Added">{{agoTime .Added}}</td>
+            <td data-label="Last used">{{if .LastUsed.IsZero}}never{{else}}{{agoTime .LastUsed}}{{end}}</td>
+            <td>{{if $.Here}}<button type="button" class="btn btn-revoke btn-sm" data-remove="{{.ID}}" data-name="{{.Name}}">Remove</button>{{end}}</td>
+        </tr>
+    {{else}}
+        <tr><td colspan="5" class="hint">No passkeys yet.</td></tr>
+    {{end}}
+    </tbody>
+</table>
+</div>
+{{if .Here}}
+<form id="passkey-add" class="card-form" data-csrf="{{.CSRF}}">
+    <label for="passkey-name">Name it after the device it is on</label>
+    <input id="passkey-name" class="input" maxlength="40" placeholder="Pixel 9" required>
+    <button type="submit" class="btn btn-primary btn-block">Add a passkey</button>
+</form>
+{{end}}
+<div class="flash flash-sticky" id="passkey-message" role="status" hidden></div>
+{{end}}
+{{template "reauth" .}}
+{{end}}
+{{define "scripts"}}<script src="/dashboard/static/secrets.js"></script><script src="/dashboard/static/passkeys.js"></script>{{end}}

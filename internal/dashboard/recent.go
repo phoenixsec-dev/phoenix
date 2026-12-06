@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -108,12 +109,37 @@ func sameOrigin(r *http.Request) bool {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+	if err != nil || u.Host == "" {
+		return false
+	}
+	// "host:443" and "host" are the same site only when the request and the
+	// page agree it is https (or both http for :80).
+	reqScheme := "http"
+	if isTLS(r) {
+		reqScheme = "https"
+	}
+	if !strings.EqualFold(u.Host, r.Host) &&
+		(u.Scheme != reqScheme || !strings.EqualFold(canonicalAuthority(u.Scheme, u.Host), canonicalAuthority(reqScheme, r.Host))) {
 		return false
 	}
 	// An http page must not post to an https dashboard. The other way round is
 	// a TLS proxy that does not say X-Forwarded-Proto.
 	return u.Scheme == "https" || !isTLS(r)
+}
+
+// canonicalAuthority writes host[:port] the way a browser writes it in an
+// origin: without the scheme's default port. A proxy may forward
+// "host:443" while the browser says "https://host". An authority that does
+// not parse is returned as it is, so it matches nothing it shouldn't.
+func canonicalAuthority(scheme, authority string) string {
+	_, port, err := net.SplitHostPort(authority)
+	if err != nil {
+		return authority // no port, or malformed
+	}
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		return authority[:len(authority)-len(port)-1] // the host as written, brackets kept
+	}
+	return authority
 }
 
 // handleReauth: POST /dashboard/reauth with "password". It takes the same

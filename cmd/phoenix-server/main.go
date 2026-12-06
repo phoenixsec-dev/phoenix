@@ -369,6 +369,7 @@ func main() {
 			Settings:     switches,
 			Features:     features,
 			ConfigPath:   shownConfig,
+			PasskeyPath:  cfg.PasskeyStorePath(),
 		}
 		dash, err := dashboard.New(cfg.Dashboard, deps)
 		if err != nil {

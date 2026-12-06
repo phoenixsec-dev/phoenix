@@ -385,6 +385,7 @@ func (h *Handler) handleSecretOpen(w http.ResponseWriter, r *http.Request) {
 		"ReadOnly":  h.readOnly(),
 		"Done":      doneText[r.URL.Query().Get("done")],
 		"Plain":     unencrypted(r),
+		"Passkey":   h.passkeyReady(r), // SPIKE
 	})
 }
 

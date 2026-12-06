@@ -1,5 +1,12 @@
 # Release Notes
 
+## Unreleased
+
+- Spike branch only (`spike/passkeys`, not for release): a passkey
+  (fingerprint, face or PIN) can show a secret on the dashboard instead of
+  typing the password again. Off unless `dashboard.passkey_origin` is set.
+  See docs/dashboard.md, "Passkeys (spike)".
+
 ## v0.27.1 (2026-11-30)
 
 In short: the dashboard shows every time in your own time zone and says when

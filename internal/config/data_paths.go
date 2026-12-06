@@ -59,6 +59,7 @@ func (c *Config) dataFiles() []dataFile {
 		{field: grantsField, path: c.GrantStorePath(), written: true, locks: lock},
 		{field: "machines file", path: c.MachineStorePath(), written: true, locks: lock},
 		{field: "dashboard settings file", path: c.SettingsStorePath(), written: true, locks: lock},
+		{field: "dashboard passkeys file", path: c.PasskeyStorePath(), written: true, locks: lock},
 		{field: "config file", path: c.file},
 		// Rules change live (permission_changes.go), so the policy file is written.
 		{field: "policy.path", path: c.Policy.Path, written: true, locks: lock},

@@ -231,6 +231,7 @@ Add the hash to your server config:
 | `reveal` | `bool` | Show and copy secret values (default `false`) |
 | `notify_on_reveal` | `bool` | Ping the owner when a value is shown or copied (default `true`) |
 | `settings_path` | `string` | Where the Settings page saves what it switched off (default: `dashboard-settings.json` next to the ACL file) |
+| `passkey_origin` | `string` | **Spike branch only.** The exact address the dashboard is opened at, such as `https://phoenix.example.com`. Turns on passkeys; see [Passkeys (spike)](#passkeys-spike) |
 
 `password_hash` is required (generate it with `phoenix-server
 --hash-password`). The old `pin` field was removed: it stored a short
@@ -280,6 +281,25 @@ The password is stored as a bcrypt hash — the plaintext never appears
 in config. Config validation rejects non-bcrypt values in `password_hash`
 to prevent accidental plaintext storage. An agent reading the config file
 sees only the hash, which cannot be used to authenticate.
+
+### Passkeys (spike)
+
+Only on the `spike/passkeys` branch, to try the idea; the real feature will
+differ. With `passkey_origin` set, More > Passkeys adds a passkey (a key kept
+by your phone or computer, unlocked with a fingerprint, face or PIN), and a
+secret's page gets a **Show with passkey** button that shows the value after
+one tap, without typing the password again. The ordinary Show and Copy still
+use the password. Adding or removing a passkey needs the password typed in
+the last 5 minutes.
+
+Passkeys need an https address with a host name and a certificate the
+device trusts; an IP address never works. `http://localhost` works for
+trying it on one machine. Opened at any other address, the Passkeys page
+says where they work. The public keys are kept in
+`dashboard-passkeys.json` next to the ACL file (mode 0600, written
+atomically); a file that can't be read turns passkeys off and the page says
+why. Audit actions: `dashboard.passkey_add`, `dashboard.passkey_remove`,
+`dashboard.passkey` (a tap, allowed or refused with the reason).
 
 ## Pages
 

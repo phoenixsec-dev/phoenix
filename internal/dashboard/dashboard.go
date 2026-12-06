@@ -159,6 +159,8 @@ type Deps struct {
 	Features func() settings.List
 	// ConfigPath is named on pages that say which setting to change.
 	ConfigPath string
+	// PasskeyPath is the passkey file; "" = no passkeys (passkeys.go). SPIKE.
+	PasskeyPath string
 }
 
 // Handler serves the dashboard web UI.
@@ -176,6 +178,7 @@ type Handler struct {
 	cards      cardCache      // drawn request cards (requests.go)
 	trusted    []netip.Prefix // reverse proxies whose headers count (clientip.go)
 	hints      proxyHints
+	pk         passkeyState // passkeys.go (SPIKE)
 	mux        *http.ServeMux
 }
 
@@ -242,6 +245,7 @@ func New(cfg config.DashboardConfig, deps Deps) (*Handler, error) {
 		"templates/login.html",
 		"templates/more.html",
 		"templates/overview.html",
+		"templates/passkeys.html",
 		"templates/requests.html",
 		"templates/roles.html",
 		"templates/secret.html",
@@ -282,6 +286,9 @@ func New(cfg config.DashboardConfig, deps Deps) (*Handler, error) {
 	h.appRoutes()
 	h.secretRoutes()
 	h.settingsRoutes()
+	if err := h.passkeyRoutes(cfg.PasskeyOrigin); err != nil {
+		return nil, err
+	}
 
 	return h, nil
 }
