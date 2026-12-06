@@ -705,7 +705,10 @@ func refuseExisting(dir, configPath string) error {
 		return err
 	}
 	paths := []string{initConfigPath(dir, configPath)}
-	for _, name := range []string{"master.key", "store.json", "acl.json", "machines.json", "policy.json", "changes.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key"} {
+	// The passkey files too: a new install must never take over someone
+	// else's passkeys or a waiting one-time code.
+	for _, name := range []string{"master.key", "store.json", "acl.json", "machines.json", "policy.json", "changes.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key",
+		"dashboard-passkeys.json", "dashboard-passkey-code.json"} {
 		paths = append(paths, filepath.Join(dir, name))
 	}
 	for _, path := range paths {

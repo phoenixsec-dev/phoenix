@@ -170,6 +170,13 @@ func (h *Handler) maySwitch(w http.ResponseWriter, r *http.Request, sw settings.
 		h.denySecret(w, r, "settings.change", string(sw), "signed_out", "Your sign-in changed. Nothing was changed. Reload the page.", "to", to)
 		return false
 	}
+	// The password stood in for a tap while that was allowed; if the
+	// fallback was switched off meanwhile, a change admitted that way waits
+	// no longer.
+	if requestAuth(r) == authFallback && !h.fallbackOn() {
+		h.denySecret(w, r, "settings.change", string(sw), "fallback_off", "The password can no longer stand in for a passkey. Nothing was changed.", "to", to)
+		return false
+	}
 	if l, ok := requestLogin(r); !ok || (requestAuth(r) != authPasskey && !l.recent(time.Now())) {
 		if h.deps.Audit != nil {
 			ip := extractClientIP(r)

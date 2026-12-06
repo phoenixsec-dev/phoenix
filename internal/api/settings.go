@@ -55,7 +55,7 @@ func (s *Server) NotifyPasskey(text string, c settings.Change) {
 	if cfg.NotifyDashboardURL != "" {
 		link = strings.TrimRight(cfg.NotifyDashboardURL, "/") + "/dashboard/passkeys"
 	}
-	body := text + "\n"
+	body := notifyText(text, 400) + "\n" // names in it came from a person or an agent
 	if c.Login != "" {
 		body += fmt.Sprintf("Device: %s\nAddress: %s\nLogin: %s\nNot you? Sign that login out on the Sessions page, change the dashboard password and check your passkeys.\n",
 			notifyText(c.Device, 60), notifyText(c.IP, 60), c.Login)

@@ -22,6 +22,11 @@ import (
 
 // runPasskeyCode makes the code and prints it with what to do next.
 func runPasskeyCode(cfg *config.Config) error {
+	// The checks the server makes first: a config whose files collide with
+	// the code file must never have one of them replaced by it.
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("the config is not one the server would start with, so no code was made: %w", err)
+	}
 	path := cfg.PasskeyCodePath()
 	dir := fsutil.RealPath(filepath.Dir(path))
 	owner, err := mayMakeCode(dir, os.Geteuid())

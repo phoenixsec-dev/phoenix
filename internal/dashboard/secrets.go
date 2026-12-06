@@ -67,7 +67,7 @@ func (h *Handler) secretRoutes() {
 		}}
 	}
 	post("/dashboard/secrets/value", h.requireTap(tapRule{recentBefore: true, target: func(r *http.Request) (tapTarget, bool) {
-		return tapTarget{Action: "secret." + r.PostFormValue("use"), What: r.PostFormValue("path"), Extra: []string{formParts(r, "link")}}, true
+		return tapTarget{Action: "secret." + r.PostFormValue("use"), What: r.PostFormValue("path")}, true
 	}}, h.handleSecretValue))
 	post("/dashboard/secrets/new", h.requireTap(onSecret("secret.add"), h.handleSecretAdd))
 	post("/dashboard/secrets/details", h.requireTap(onSecret("secret.details"), h.handleSecretDetails))

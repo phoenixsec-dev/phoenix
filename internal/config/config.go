@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -245,6 +246,9 @@ func (d DashboardConfig) PasskeyFallbackAllowed() bool {
 	return d.PasskeyPasswordFallback == nil || *d.PasskeyPasswordFallback
 }
 
+// passkeyHost is a host name as browsers write it in an origin.
+var passkeyHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
+
 // PasskeyOriginParts checks passkey_origin and returns it written the way a
 // browser writes an origin, and the host name passkeys are tied to (the
 // WebAuthn "relying party ID"). Both are "" when it is not set. Only https
@@ -278,9 +282,14 @@ func (d DashboardConfig) PasskeyOriginParts() (origin, host string, err error) {
 			port = strconv.Itoa(n)
 		}
 	}
+	// A browser writes a host name in plain ASCII and reads all-number
+	// names ("127.1") as IP addresses, so only those spellings can match.
+	labels := strings.Split(host, ".")
 	switch {
-	case net.ParseIP(host) != nil:
+	case net.ParseIP(host) != nil || strings.Trim(labels[len(labels)-1], "0123456789") == "":
 		return "", "", bad("passkeys need a host name, not an IP address")
+	case !passkeyHost.MatchString(host):
+		return "", "", bad("the host name may have only a-z, 0-9, dots and dashes; write an international name in its xn-- form")
 	case u.Scheme == "http" && host != "localhost":
 		return "", "", bad("passkeys need https (plain http only on localhost)")
 	case u.Scheme != "https" && u.Scheme != "http":

@@ -64,8 +64,10 @@ type Store struct {
 }
 
 // OpenStore reads the passkey file. No file means no passkeys yet. A file
-// that can't be read is an error: the caller keeps passkeys off and says why,
-// and the password keeps working.
+// that can't be read is an error: the dashboard keeps passkeys in force and
+// says why (only the password fallback or the one-time code get past it). So
+// is a file another account could have written: whoever can write it could
+// add their own passkey.
 func OpenStore(path string) (*Store, error) {
 	// A link the owner put here is followed, as for the other data files: the
 	// server's lock, its leftover-file sweep and every save all act on the
@@ -80,6 +82,9 @@ func OpenStore(path string) (*Store, error) {
 	}
 	if !fi.Mode().IsRegular() || fi.Size() > maxStoreSize {
 		return nil, errors.New("passkey file: not a passkey file")
+	}
+	if fi.Mode().Perm()&0022 != 0 || !fsutil.TrustedOwner(fi) {
+		return nil, errors.New("passkey file: other accounts could have written it; it must be the server's own, mode 0600")
 	}
 	data, err := os.ReadFile(s.path)
 	if err != nil {
@@ -117,6 +122,11 @@ func OpenStore(path string) (*Store, error) {
 	return s, nil
 }
 
+// NewStore is an empty passkey file at path that has not been read: the
+// dashboard starts one when the one-time code replaces a file that can't be
+// read. Its first save replaces whatever is at path.
+func NewStore(path string) *Store { return &Store{path: fsutil.RealPath(path)} }
+
 // List returns a copy of the registered passkeys.
 func (s *Store) List() []Saved {
 	s.mu.Lock()
@@ -136,11 +146,12 @@ func (s *Store) Find(id []byte) (Saved, bool) {
 	return Saved{}, false
 }
 
-// Add saves a new passkey under name.
-func (s *Store) Add(c *Credential, name string, now time.Time) error {
+// Add saves a new passkey under name. Only the one-time code (byCode) may
+// take the last place: someone who lost every passkey must still get in.
+func (s *Store) Add(c *Credential, name string, now time.Time, byCode bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.keys) >= maxPasskeys {
+	if len(s.keys) >= maxPasskeys || (!byCode && len(s.keys) >= maxPasskeys-1) {
 		return errors.New("there are too many passkeys; remove one first")
 	}
 	for _, k := range s.keys {
@@ -179,13 +190,20 @@ func (s *Store) Used(id, publicKey []byte, u Use, now time.Time) error {
 	return errors.New("passkey was removed")
 }
 
-// Remove deletes the passkey with this credential ID.
+// ErrLastPasskey: the last passkey is never removed.
+var ErrLastPasskey = errors.New("this is the last passkey")
+
+// Remove deletes the passkey with this credential ID, never the last one:
+// checked under the same lock, so two removals at once can't take both.
 func (s *Store) Remove(id []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := slices.DeleteFunc(slices.Clone(s.keys), func(k Saved) bool { return bytes.Equal(k.ID, id) })
 	if len(next) == len(s.keys) {
 		return errors.New("no such passkey")
+	}
+	if len(next) == 0 {
+		return ErrLastPasskey
 	}
 	return s.save(next)
 }

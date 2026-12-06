@@ -1,8 +1,5 @@
 // Package passkey checks WebAuthn passkeys with Go's standard library only.
 //
-// SPIKE: this package exists to prove the approach on branch spike/passkeys.
-// It is not merged as is.
-//
 // It covers what the dashboard needs and nothing more: registering a passkey
 // with attestation "none" (we never trust who made the authenticator, only
 // that the same key signs later), and checking a sign-in (an "assertion").

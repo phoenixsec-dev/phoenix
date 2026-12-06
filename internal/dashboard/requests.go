@@ -54,12 +54,10 @@ func (h *Handler) requestRoutes() {
 	h.mux.HandleFunc("GET /dashboard/requests/{id}", h.fromOtherSite(h.requireAuth(h.handleRequests)))
 	h.mux.HandleFunc("GET /dashboard/requests/feed", h.handleRequestFeed)
 	// Saying yes needs a tap once passkeys are in force (tap.go); No never does.
-	h.mux.HandleFunc("POST /dashboard/requests/{id}/answer", h.requireAuth(h.requireTap(tapRule{target: func(r *http.Request) (tapTarget, bool) {
+	h.mux.HandleFunc("POST /dashboard/requests/{id}/answer", capBody(answerFormMax, h.requireAuth(h.requireTap(tapRule{target: func(r *http.Request) (tapTarget, bool) {
 		choice := r.PostFormValue("choice")
-		return tapTarget{Action: "request." + choice, What: r.PathValue("id"), Extra: []string{
-			formParts(r, "path"), r.PostFormValue("key"), r.PostFormValue("ttl"), r.PostFormValue("uses"), r.PostFormValue("other_key"),
-		}}, choice != "no"
-	}}, h.handleAnswer)))
+		return tapTarget{Action: "request." + choice, What: r.PathValue("id")}, choice != "no"
+	}}, h.handleAnswer))))
 	h.mux.HandleFunc("POST /dashboard/requests/grants/{id}/revoke", h.requireAuth(h.handleGrantRevoke))
 	h.mux.HandleFunc("POST /dashboard/requests/always/remove", h.requireAuth(h.handleAlwaysRemove))
 	// Addresses from before Approvals and Grants became one page. A fragment
@@ -536,6 +534,18 @@ func answerJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
+}
+
+// answerFormMax caps an answer's form, read before the CSRF check: an
+// answer is a few short fields and the request's paths.
+const answerFormMax = 256 << 10
+
+// capBody caps a POST's body at n bytes before anything reads the form.
+func capBody(n int64, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, n)
+		next(w, r)
+	}
 }
 
 // handleAnswer: POST /dashboard/requests/{id}/answer. Form: choice (no, once,

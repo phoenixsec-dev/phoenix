@@ -192,7 +192,7 @@
             say(card, '');
             send(form.getAttribute('action'), body).then(function (r) {
                 if (r.closed) endCard(card, r.message, r.ok ? r.state : (r.state || 'expired'));
-                else if (!r.ok) say(card, r.message);
+                else if (!r.ok) say(card, r.message || r.error || 'That did not work.');
             }).catch(function (err) {
                 say(card, err.message);
             }).then(function () {
@@ -251,7 +251,7 @@
             if (button.disabled) return;
             button.disabled = true;
             send(form.getAttribute('action'), new URLSearchParams(new FormData(form))).then(function (r) {
-                notice(r.message, !r.ok);
+                notice(r.message || r.error || 'That did not work.', !r.ok);
             }).catch(function (err) { notice(err.message, true); }).then(function () {
                 button.disabled = false;
                 button.blur();

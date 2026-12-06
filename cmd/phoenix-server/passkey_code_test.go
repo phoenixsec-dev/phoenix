@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/phoenixsec/phoenix/internal/config"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,5 +32,25 @@ func TestWhoMayMakeAPasskeyCode(t *testing.T) {
 	os.Chmod(open, 0777) // past the umask
 	if _, err := mayMakeCode(open, me); err == nil {
 		t.Fatal("a folder others can write")
+	}
+}
+
+// A config the server would refuse never gets a code written over one of its
+// files: here the store is named like the code file.
+func TestPasskeyCodeRefusesACollidingConfig(t *testing.T) {
+	dir := t.TempDir()
+	os.Chmod(dir, 0700)
+	store := filepath.Join(dir, "dashboard-passkey-code.json")
+	if err := os.WriteFile(store, []byte("synthetic store bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.Store.Path, cfg.Store.MasterKey = store, filepath.Join(dir, "master.key")
+	cfg.ACL.Path, cfg.Audit.Path = filepath.Join(dir, "acl.json"), filepath.Join(dir, "audit.log")
+	if err := runPasskeyCode(cfg); err == nil {
+		t.Fatal("a code was made over the store")
+	}
+	if b, _ := os.ReadFile(store); string(b) != "synthetic store bytes" {
+		t.Fatal("the store was overwritten")
 	}
 }

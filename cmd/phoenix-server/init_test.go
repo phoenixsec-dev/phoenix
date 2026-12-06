@@ -163,7 +163,7 @@ func TestAskPasskeyOrigin(t *testing.T) {
 // master key lives elsewhere, or was lost, still holds a store, CA and config
 // that nothing can make again.
 func TestInitRefusesToReplaceAnything(t *testing.T) {
-	for _, name := range []string{"master.key", "store.json", "acl.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key"} {
+	for _, name := range []string{"master.key", "store.json", "acl.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key", "dashboard-passkeys.json", "dashboard-passkey-code.json"} {
 		for _, kind := range []string{"file", "dangling link"} {
 			t.Run(name+" "+kind, func(t *testing.T) {
 				dir := t.TempDir()

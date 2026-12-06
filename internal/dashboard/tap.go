@@ -2,11 +2,14 @@ package dashboard
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,11 +54,10 @@ func requestAuth(r *http.Request) authHow {
 }
 
 // tapTarget is the one thing a tap unlocks. Action names what is done
-// ("secret.show"), What the thing it is done to (a path, a request ID), and
-// Extra anything else the tap must cover (an approval's paths and time).
+// ("secret.show"), What the thing it is done to (a path, a request ID). The
+// tap also covers every other field of the form (tapPurpose).
 type tapTarget struct {
 	Action, What string
-	Extra        []string
 }
 
 // tapRule says what a route's tap covers. target returns false when this
@@ -69,14 +71,30 @@ type tapRule struct {
 	noPassword bool
 }
 
-// tapPurpose ties a challenge to one login and one target. Each part goes in
-// with its length, so no two different targets give the same text.
-func tapPurpose(loginID string, t tapTarget) string {
-	var b strings.Builder
-	for _, p := range append([]string{loginID, t.Action, t.What}, t.Extra...) {
-		fmt.Fprintf(&b, "%d:%s;", len(p), p)
+// tapPurpose ties a challenge to one login, one target and the exact form
+// sent with it: every field but the form token and the tap's own, so a tap
+// asked for one edit or answer can't carry another. Each part goes in with
+// its length, and the result is a hash, so a long form keeps nothing big in
+// the waiting list.
+func tapPurpose(loginID string, t tapTarget, r *http.Request) string {
+	r.ParseForm() // a form that doesn't parse covers nothing, and its handler refuses it
+	h := sha256.New()
+	part := func(p string) { fmt.Fprintf(h, "%d:%s;", len(p), p) }
+	part(loginID)
+	part(t.Action)
+	part(t.What)
+	names := slices.Sorted(maps.Keys(r.PostForm))
+	for _, name := range names {
+		if name == "_csrf" || strings.HasPrefix(name, "pk_") {
+			continue
+		}
+		part(name)
+		for _, v := range r.PostForm[name] { // in the order sent: the handler reads the first
+			part(v)
+		}
+		part("")
 	}
-	return "tap:" + b.String()
+	return "tap:" + hex.EncodeToString(h.Sum(nil))
 }
 
 // passkeysInForce reports whether protected actions need a tap now. Never
@@ -145,7 +163,7 @@ func (h *Handler) requireTap(rule tapRule, next http.HandlerFunc) http.HandlerFu
 			pass(how)
 			return
 		}
-		purpose := tapPurpose(l.ID, t)
+		purpose := tapPurpose(l.ID, t, r)
 		why := h.tapUsable(r)
 		fallback := h.fallbackOn() && !rule.noPassword
 		switch {
@@ -160,16 +178,24 @@ func (h *Handler) requireTap(rule tapRule, next http.HandlerFunc) http.HandlerFu
 				writeError(w, http.StatusConflict, why)
 				return
 			}
-			if err := h.checkTap(r, l, purpose, t); errors.Is(err, errAuditFailed) {
+			k, err := h.checkTap(r, l, purpose, t)
+			if errors.Is(err, errAuditFailed) {
 				writeError(w, http.StatusInternalServerError, "The audit log can't be written, so nothing was done.")
 				return
 			} else if err != nil {
 				writeJSON(w, http.StatusForbidden, map[string]interface{}{"error": "The passkey was not accepted: " + passkeyText(err), "fallback": fallback})
 				return
 			}
+			r = r.WithContext(context.WithValue(r.Context(), tapKeyKey{}, k.ID))
 			pass(authPasskey)
-		case why == "" && r.PostFormValue("pk_password") != "1":
-			writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"error": "Use your passkey.", "passkey": true, "fallback": fallback})
+		case r.PostFormValue("pk_password") != "1":
+			// Always the passkey first, also where it can't work here: the
+			// page then hears why and offers the password, never quietly.
+			msg := "Use your passkey."
+			if why != "" {
+				msg = why
+			}
+			writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"error": msg, "passkey": true, "fallback": fallback})
 		case !fallback:
 			msg := "Only a passkey can do this."
 			if why != "" {
@@ -188,22 +214,23 @@ func (h *Handler) requireTap(rule tapRule, next http.HandlerFunc) http.HandlerFu
 				writeError(w, http.StatusInternalServerError, "The audit log can't be written, so nothing was done.")
 				return
 			}
-			h.pingPasskey(r, l, "Done with the password, not a passkey: "+tapText(t)+".")
+			h.pingPasskey(r, l, "The password was used instead of a passkey to "+tapText(t)+".")
 			pass(authFallback)
 		}
 	}
 }
 
-// tapText says in words what a tap or the password was used for.
+// tapText says in words what a tap or the password was used for: "show
+// shop/petstore". Whether it then worked is in the action's own audit line.
 func tapText(t tapTarget) string {
 	what := map[string]string{
-		"secret.show": "showed %s", "secret.copy": "copied %s", "secret.add": "added the secret %s",
-		"secret.details": "changed the details of %s", "secret.replace": "changed the value of %s",
-		"change.approve": "approved the permission change %s", "passkey.remove": "removed a passkey",
-		"settings.on": "switched on %s on the Settings page", "settings.off": "switched off %s on the Settings page",
+		"secret.show": "show %s", "secret.copy": "copy %s", "secret.add": "add the secret %s",
+		"secret.details": "change the details of %s", "secret.replace": "change the value of %s",
+		"change.approve": "approve the permission change %s", "passkey.remove": "remove a passkey",
+		"settings.on": "switch on %s on the Settings page", "settings.off": "switch off %s on the Settings page",
 	}[t.Action]
 	if what == "" && strings.HasPrefix(t.Action, "request.") {
-		what = "approved request %s (" + strings.TrimPrefix(t.Action, "request.") + ")"
+		what = "approve request %s (" + strings.TrimPrefix(t.Action, "request.") + ")"
 	}
 	if what == "" {
 		what = t.Action + " %s"
@@ -233,18 +260,22 @@ func (h *Handler) writeTapOptions(w http.ResponseWriter, purpose string) {
 // checkTap checks the tap the form carries against a challenge issued for
 // purpose, and saves the passkey's new counter. Allowed and refused taps are
 // both audited.
-func (h *Handler) checkTap(r *http.Request, l dashLogin, purpose string, t tapTarget) error {
+func (h *Handler) checkTap(r *http.Request, l dashLogin, purpose string, t tapTarget) (passkey.Saved, error) {
 	k, err := h.verifyAssertion(r, "pk_", h.pk.ch, purpose)
 	meta := map[string]string{"dashboard.login": l.ID, "passkey.name": k.Name}
 	if err != nil {
 		h.auditTap(r, false, "dashboard.passkey", t, passkeyReason(err), meta)
-		return err
+		return k, err
 	}
 	if aerr := h.auditTap(r, true, "dashboard.passkey", t, "", meta); aerr != nil {
-		return errAuditFailed
+		return k, errAuditFailed
 	}
-	return nil
+	return k, nil
 }
+
+// tapKeyKey is the request context key of the credential ID a tap was made
+// with, for adding a passkey: the one that allowed it must still be there.
+type tapKeyKey struct{}
 
 // errAuditFailed: the tap was good, but its audit line could not be written.
 var errAuditFailed = errors.New("audit log write failed")
@@ -324,12 +355,4 @@ func (h *Handler) pingPasskey(r *http.Request, l dashLogin, text string) {
 		return
 	}
 	n.NotifyPasskey(text, settings.Change{Text: text, Login: l.ID, Device: l.Device, IP: extractClientIP(r)})
-}
-
-// formParts returns the values of a form field, sorted, for a tap to cover.
-func formParts(r *http.Request, name string) string {
-	r.ParseForm() // a form that doesn't parse covers nothing, and its handler refuses it
-	v := append([]string(nil), r.PostForm[name]...)
-	sort.Strings(v)
-	return strings.Join(v, "\n")
 }

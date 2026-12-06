@@ -498,7 +498,9 @@ All dashboard actions are logged to the same audit trail as API actions.
 The secrets and settings actions, `dashboard.login` and `dashboard.reauth` carry metadata
 `dashboard.login`: the ID of the login that did it, the same on every line. Once
 passkeys are in force, a secret or settings line also carries `dashboard.auth`:
-`passkey`, or `password_fallback` when the password stood in for a tap.
+`passkey`, or `password_fallback` when the password stood in for a tap. An
+approval's tap or fallback is the `dashboard.passkey` or
+`dashboard.passkey_fallback` line just before it.
 
 Post-login actions use `dashboard@<client_ip>` for per-operator forensic
 distinction. Pre-login events (failures, rate limiting, expired cookies)

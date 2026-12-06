@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,10 +21,10 @@ func TestStoreRoundTripAndCounter(t *testing.T) {
 	}
 	c := register(t, newFakeKey(t, AlgES256))
 	c.BackupEligible = true // a synced passkey, backed up after it was added
-	if err := s.Add(c, "Pixel", time.Now()); err != nil {
+	if err := s.Add(c, "Pixel", time.Now(), false); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Add(c, "again", time.Now()); err == nil {
+	if err := s.Add(c, "again", time.Now(), false); err == nil {
 		t.Fatal("same passkey added twice")
 	}
 	if err := s.Used(c.ID, c.PublicKey, Use{SignCount: 2, BackupEligible: true}, time.Now()); err != nil {
@@ -57,8 +58,8 @@ func TestStoreRoundTripAndCounter(t *testing.T) {
 	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0600 {
 		t.Fatalf("mode %v", fi.Mode())
 	}
-	if err := again.Remove(c.ID); err != nil || len(again.List()) != 0 {
-		t.Fatalf("remove: %v", err)
+	if err := again.Remove(c.ID); !errors.Is(err, ErrLastPasskey) || len(again.List()) != 1 {
+		t.Fatalf("removing the last one: %v", err)
 	}
 }
 
@@ -86,7 +87,7 @@ func TestStoreFailedWriteKeepsOldFile(t *testing.T) {
 	path := filepath.Join(dir, "dashboard-passkeys.json")
 	s, _ := OpenStore(path)
 	c := register(t, newFakeKey(t, AlgES256))
-	if err := s.Add(c, "Pixel", time.Now()); err != nil {
+	if err := s.Add(c, "Pixel", time.Now(), false); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(path)
@@ -97,11 +98,11 @@ func TestStoreFailedWriteKeepsOldFile(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
-	if err := s.Remove(c.ID); err == nil {
+	if err := s.Used(c.ID, c.PublicKey, Use{SignCount: 9}, time.Now()); err == nil {
 		t.Fatal("write into a read-only folder succeeded")
 	}
 	after, _ := os.ReadFile(path)
-	if string(before) != string(after) || len(s.List()) != 1 {
+	if string(before) != string(after) || s.List()[0].SignCount != 0 {
 		t.Fatal("failed write changed the file or the list in force")
 	}
 }
@@ -111,7 +112,7 @@ func TestStoreRefusesDuplicates(t *testing.T) {
 	path := filepath.Join(dir, "p.json")
 	s, _ := OpenStore(path)
 	c := register(t, newFakeKey(t, AlgES256))
-	if err := s.Add(c, "a", time.Now()); err != nil {
+	if err := s.Add(c, "a", time.Now(), false); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(path)
@@ -132,7 +133,7 @@ func TestStoreDirSyncFailureIsReported(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "p.json")
 	s, _ := OpenStore(path)
 	c := register(t, newFakeKey(t, AlgES256))
-	if err := s.Add(c, "a", time.Now()); err != nil {
+	if err := s.Add(c, "a", time.Now(), false); err != nil {
 		t.Fatal(err)
 	}
 	old := writeFile
@@ -143,10 +144,10 @@ func TestStoreDirSyncFailureIsReported(t *testing.T) {
 		}
 		return fmt.Errorf("%w: test", fsutil.ErrDirSyncFailed)
 	}
-	if err := s.Remove(c.ID); !errors.Is(err, fsutil.ErrDirSyncFailed) {
-		t.Fatalf("remove: %v", err)
+	if err := s.Used(c.ID, c.PublicKey, Use{SignCount: 9}, time.Now()); !errors.Is(err, fsutil.ErrDirSyncFailed) {
+		t.Fatalf("used: %v", err)
 	}
-	if len(s.List()) != 0 {
+	if s.List()[0].SignCount != 9 {
 		t.Fatal("list in force does not match the file")
 	}
 }
@@ -164,7 +165,7 @@ func TestStoreFollowsALink(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := seed.Add(register(t, newFakeKey(t, AlgES256)), "first", time.Now()); err != nil {
+			if err := seed.Add(register(t, newFakeKey(t, AlgES256)), "first", time.Now(), false); err != nil {
 				t.Fatal(err)
 			}
 			want = 2
@@ -179,7 +180,7 @@ func TestStoreFollowsALink(t *testing.T) {
 		}
 		second := register(t, newFakeKey(t, AlgES256))
 		second.ID = []byte("second-credential")
-		if err := s.Add(second, "a", time.Now()); err != nil {
+		if err := s.Add(second, "a", time.Now(), false); err != nil {
 			t.Fatalf("exists=%v: save: %v", exists, err)
 		}
 		if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
@@ -189,5 +190,46 @@ func TestStoreFollowsALink(t *testing.T) {
 		if err != nil || len(again.List()) != want {
 			t.Fatalf("exists=%v: target not written: %v", exists, err)
 		}
+	}
+}
+
+// Two removals at once never take the last two; only the code takes the last
+// place; a file other accounts could write is refused.
+func TestStoreKeepsOneAndAPlace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.json")
+	s, _ := OpenStore(path)
+	for i := 0; i < maxPasskeys-1; i++ {
+		c := register(t, newFakeKey(t, AlgES256))
+		c.ID = []byte(fmt.Sprintf("key-%d", i))
+		if err := s.Add(c, "k", time.Now(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := register(t, newFakeKey(t, AlgES256))
+	if err := s.Add(c, "full", time.Now(), false); err == nil {
+		t.Fatal("a tap took the place kept for the code")
+	}
+	if err := s.Add(c, "code", time.Now(), true); err != nil {
+		t.Fatalf("the code at the last place: %v", err)
+	}
+	for len(s.List()) > 2 {
+		s.Remove(s.List()[0].ID)
+	}
+	ids := [][]byte{s.List()[0].ID, s.List()[1].ID}
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Add(1)
+		go func(id []byte) { defer wg.Done(); s.Remove(id) }(id)
+	}
+	wg.Wait()
+	again, err := OpenStore(path)
+	if err != nil || len(again.List()) != 1 {
+		t.Fatalf("after two removals at once: %v %d", err, len(again.List()))
+	}
+	if err := os.Chmod(path, 0660); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenStore(path); err == nil {
+		t.Fatal("a group-writable passkey file was trusted")
 	}
 }

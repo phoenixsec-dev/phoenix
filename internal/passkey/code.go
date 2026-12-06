@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,7 +22,7 @@ import (
 // or after losing them all. phoenix-server --passkey-code makes it, as root
 // or the server's own account, and leaves only its hash in the data folder,
 // which nobody else can write. The dashboard checks a typed code against that
-// file and removes it once a passkey was added with it.
+// file and uses it up before a passkey is added with it (ConsumeCode).
 
 // CodeTTL is how long a code works.
 const CodeTTL = 15 * time.Minute
@@ -93,31 +95,44 @@ func MakeCode(path, by string, now time.Time) (string, error) {
 }
 
 // ReadCode returns the waiting code, expired or not. ErrNoCode when there is
-// none. A file someone else could have written is refused.
+// none. A file someone else could have written is refused: a link, a file in
+// a folder others can write, or one not owned by this account or root. What is
+// checked is the open file itself, so it can't be swapped in between.
 func ReadCode(path string) (CodeInfo, error) {
-	fi, err := os.Lstat(path)
+	if fi, err := os.Stat(filepath.Dir(path)); err == nil && fi.Mode().Perm()&0022 != 0 {
+		return CodeInfo{}, errors.New("one-time code file: its folder can be written by other accounts; make it the server's own (chmod 700)")
+	}
+	f, err := fsutil.OpenNoFollow(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return CodeInfo{}, ErrNoCode
 	}
 	if err != nil {
-		return CodeInfo{}, fmt.Errorf("one-time code file: %w", err)
-	}
-	if !fi.Mode().IsRegular() || fi.Size() > 4<<10 || fi.Mode().Perm()&0022 != 0 || !fsutil.TrustedOwner(fi) {
 		return CodeInfo{}, errors.New("one-time code file: not one phoenix-server --passkey-code wrote; remove it and make a new code")
 	}
-	data, err := os.ReadFile(path)
+	defer f.Close()
+	fi, err := f.Stat()
 	if err != nil {
 		return CodeInfo{}, fmt.Errorf("one-time code file: %w", err)
 	}
-	var f codeFile
-	if err := json.Unmarshal(data, &f); err != nil || f.Version != codeVersion || len(f.Hash) != 64 || f.Expires.IsZero() {
+	if !fi.Mode().IsRegular() || fi.Size() > maxCodeFile || fi.Mode().Perm()&0022 != 0 || !fsutil.TrustedOwner(fi) {
+		return CodeInfo{}, errors.New("one-time code file: not one phoenix-server --passkey-code wrote; remove it and make a new code")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxCodeFile+1))
+	if err != nil {
+		return CodeInfo{}, fmt.Errorf("one-time code file: %w", err)
+	}
+	var cf codeFile
+	if err := json.Unmarshal(data, &cf); err != nil || cf.Version != codeVersion || len(cf.Hash) != 64 || cf.Expires.IsZero() {
 		return CodeInfo{}, errors.New("one-time code file: damaged; make a new code")
 	}
-	return CodeInfo{Hash: f.Hash, Made: f.Made, Expires: f.Expires, By: f.By}, nil
+	return CodeInfo{Hash: cf.Hash, Made: cf.Made, Expires: cf.Expires, By: cf.By}, nil
 }
 
+// maxCodeFile is far more than a code file needs.
+const maxCodeFile = 4 << 10
+
 // CheckCode reports whether typed is the waiting code and still good. It does
-// not use the code up: RemoveCode does, once it did its job.
+// not use the code up: ConsumeCode does.
 func CheckCode(path, typed string, now time.Time) (CodeInfo, error) {
 	info, err := ReadCode(path)
 	if err != nil {
@@ -132,15 +147,34 @@ func CheckCode(path, typed string, now time.Time) (CodeInfo, error) {
 	return info, nil
 }
 
-// RemoveCode deletes the code file, if the code in it is still the one with
-// this hash: a newer code made meanwhile stays.
-func RemoveCode(path, hash string) error {
-	info, err := ReadCode(path)
-	if errors.Is(err, ErrNoCode) || (err == nil && info.Hash != hash) {
-		return nil
+// ConsumeCode uses up the code with this hash, before what it allows is
+// saved: a code adds one passkey at most, even across a crash. It takes the
+// file away in one step (a rename) and only then checks it is still that
+// code; a newer one made meanwhile is put back. Any error means the code was
+// not used up, and nothing may be added with it.
+func ConsumeCode(path, hash string) error {
+	b := make([]byte, 8)
+	rand.Read(b)
+	aside := path + ".used-" + hex.EncodeToString(b)
+	if err := os.Rename(path, aside); errors.Is(err, fs.ErrNotExist) {
+		return ErrNoCode
+	} else if err != nil {
+		return fmt.Errorf("using up the one-time code: %w", err)
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	info, err := ReadCode(aside)
+	if err != nil || info.Hash != hash {
+		os.Link(aside, path) // a newer code goes back, unless an even newer one is there
+		os.Remove(aside)
+		if err != nil {
+			return err
+		}
+		return errors.New("a new one-time code was made meanwhile; use that one")
+	}
+	if err := os.Remove(aside); err != nil {
+		return fmt.Errorf("using up the one-time code: %w", err)
+	}
+	if err := fsutil.SyncDir(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("using up the one-time code: %w", err)
 	}
 	return nil
 }

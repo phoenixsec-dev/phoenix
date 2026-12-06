@@ -77,15 +77,8 @@ code="$(sed -n 's/^One-time code: //p' <<<"$code_out")"
 code_file="$RUN_DIR/dashboard-passkey-code.json"
 assert_eq "$(stat -c %a "$code_file")" 600 "code file mode"
 assert_not_contains "$(cat "$code_file")" "${code//-/}" "the code file holds the code"
-if [[ "$(id -u)" == 0 ]] && id nobody >/dev/null 2>&1; then
-  chmod 755 "$RUN_DIR" "$BIN_DIR" 2>/dev/null || true
-  if runuser -u nobody -- "$PHOENIX_SERVER_BIN" --passkey-code --config "$RUN_DIR/config.json" >/dev/null 2>"$RUN_DIR/nobody.err"; then
-    die "another account made a code"
-  fi
-  chmod 700 "$RUN_DIR"
-else
-  log "not root: another account's refusal is covered by the unit test (TestWhoMayMakeAPasskeyCode)"
-fi
+# Another account's refusal is the unit test TestWhoMayMakeAPasskeyCode: here
+# the folder holding this run's credentials stays private.
 out="$(post /dashboard/passkeys/options code=AAAA-BBBB-CCCC)"
 assert_eq "$(status "$out")" 403 "a wrong code"
 audit_has 'any(.[]; .action=="dashboard.passkey_code" and .status=="denied" and .reason=="wrong")' "wrong code not logged"
@@ -135,8 +128,8 @@ out="$(show_value pk_password=1)"
 assert_eq "$(status "$out")" 200 "the password instead of a passkey"
 audit_has 'any(.[]; .action=="dashboard.passkey_fallback" and .status=="allowed")' "fallback not logged"
 audit_has 'any(.[]; .action=="read_value" and .metadata["dashboard.auth"]=="password_fallback")' "read_value does not say fallback"
-for i in $(seq 1 20); do grep -q "with the password, not a passkey" "$RUN_DIR/pings.log" && break; sleep 0.25; done
-grep -q "with the password, not a passkey" "$RUN_DIR/pings.log" || die "no ping for the fallback"
+for i in $(seq 1 20); do grep -q "password was used instead of a passkey" "$RUN_DIR/pings.log" && break; sleep 0.25; done
+grep -q "password was used instead of a passkey" "$RUN_DIR/pings.log" || die "no ping for the fallback"
 
 # 6. The Settings switch turns the fallback off, with a tap.
 mapfile -t fields < <(tap /dashboard/settings/switch switch=passkey_fallback to=off)

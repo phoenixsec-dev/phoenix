@@ -71,10 +71,10 @@ var known = map[Switch]kind{
 	AlertNames: {damaged: true}, AlertLink: {},
 	Sessions: {damaged: true}, SSHLogins: {damaged: true}, LocalService: {damaged: true}, TrustProxies: {damaged: true},
 	LiveChanges: {damaged: true}, SelfWidenLive: {damaged: true}, PermissionAlerts: {safeOn: true, damaged: true, alert: true},
-	// A damaged file leaves PasskeysRequired as it is: the dashboard then goes
-	// by whether the passkey file holds any (or can't be read), so a damaged
-	// file never closes things on a server that never had passkeys.
-	PasskeyFallback: {damaged: true}, PasskeysRequired: {safeOn: true},
+	// A damaged file makes passkeys required (on a server with passkey_origin
+	// set): a missing passkey file then can't bring back the password alone;
+	// the fallback or the one-time code gets past it.
+	PasskeyFallback: {damaged: true}, PasskeysRequired: {safeOn: true, damaged: true},
 }
 
 // Known reports whether sw is a switch of this version.

@@ -46,7 +46,7 @@
             o.excludeCredentials = T.ids(o.excludeCredentials);
             var cred = await navigator.credentials.create({ publicKey: o });
             var done = await T.send('/dashboard/passkeys/add', Object.assign(base, {
-                name: el('passkey-name').value,
+                name: el('passkey-name').value, tapped: o.tapped || '',
                 clientDataJSON: T.toB64(cred.response.clientDataJSON),
                 attestationObject: T.toB64(cred.response.attestationObject)
             }));

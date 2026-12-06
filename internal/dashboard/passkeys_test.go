@@ -1,6 +1,8 @@
 package dashboard
 
 import (
+	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -9,10 +11,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"github.com/phoenixsec/phoenix/internal/audit"
+	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/passkey"
 	"github.com/phoenixsec/phoenix/internal/passkey/passkeytest"
 	"github.com/phoenixsec/phoenix/internal/settings"
@@ -32,6 +38,9 @@ type pkEnv struct {
 func withPasskeys(t *testing.T, e *secretsEnv) *pkEnv {
 	t.Helper()
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil { // the data folder is the server's own
+		t.Fatal(err)
+	}
 	p := &pkEnv{secretsEnv: e, dir: dir, notify: &fakeNotifier{}}
 	e.h.deps.Notify = p.notify
 	e.h.deps.Settings = settings.Open(filepath.Join(dir, "dashboard-settings.json"))
@@ -94,8 +103,10 @@ func (p *pkEnv) add(t *testing.T, name, code string, by *passkeytest.Key) (*pass
 	if opts.Code != http.StatusOK {
 		return k, opts
 	}
+	var o struct{ Tapped string }
+	json.Unmarshal(opts.Body.Bytes(), &o)
 	cd, ao := k.Create(challenge(t, opts))
-	return k, p.form("/dashboard/passkeys/add", nil, "name", name, "code", code, "clientDataJSON", cd, "attestationObject", ao)
+	return k, p.form("/dashboard/passkeys/add", nil, "name", name, "code", code, "tapped", o.Tapped, "clientDataJSON", cd, "attestationObject", ao)
 }
 
 // firstPasskey adds one with a code and checks it worked.
@@ -181,7 +192,7 @@ func TestPasswordFallback(t *testing.T) {
 	if !strings.Contains(log, `"action":"dashboard.passkey_fallback"`) || !strings.Contains(log, `"dashboard.auth":"password_fallback"`) {
 		t.Fatalf("audit: %s", log)
 	}
-	if len(p.notify.passkeyPings) == 0 || !strings.Contains(p.notify.passkeyPings[len(p.notify.passkeyPings)-1], "with the password, not a passkey") {
+	if len(p.notify.passkeyPings) == 0 || !strings.Contains(p.notify.passkeyPings[len(p.notify.passkeyPings)-1], "password was used instead of a passkey") {
 		t.Fatalf("pings: %q", p.notify.passkeyPings)
 	}
 	p.age(time.Hour)
@@ -365,11 +376,18 @@ func TestBrokenPasskeyFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.h.pk.store, p.h.pk.problem = nil, "damaged"
-	if w := p.showValue(); w.Code != http.StatusOK || !strings.Contains(p.audit.String(), "password_fallback") {
+	// The page hears why and offers the password; it never just goes ahead.
+	if w := p.showValue(); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "can't be read") {
+		t.Fatalf("broken file, no choice made: %d %s", w.Code, w.Body)
+	}
+	fallback := func() *httptest.ResponseRecorder {
+		return p.post("/dashboard/secrets/value", "path", "shop/petstore", "use", "show", "pk_password", "1")
+	}
+	if w := fallback(); w.Code != http.StatusOK || !strings.Contains(p.audit.String(), "password_fallback") {
 		t.Fatalf("broken file, fallback on: %d %s", w.Code, w.Body)
 	}
 	p.h.pkFallback = false
-	if w := p.showValue(); w.Code != http.StatusForbidden {
+	if w := fallback(); w.Code != http.StatusForbidden {
 		t.Fatalf("broken file, fallback off: %d", w.Code)
 	}
 	if _, w := p.add(t, "Phone", p.code(t), nil); w.Code != http.StatusOK {
@@ -378,6 +396,22 @@ func TestBrokenPasskeyFile(t *testing.T) {
 	aside, _ := filepath.Glob(p.h.deps.PasskeyPath + ".corrupt-*")
 	if len(aside) != 1 || p.h.pk.store == nil || len(p.h.pk.store.List()) != 1 {
 		t.Fatalf("aside %v, store %v", aside, p.h.pk.store)
+	}
+	if b, _ := os.ReadFile(aside[0]); string(b) != "{not json" {
+		t.Fatal("the copy kept aside is not the old file")
+	}
+	// Something that is not a file at the path is never moved: the code
+	// can't start over there.
+	p.h.pk.store, p.h.pk.problem = nil, "not a passkey file"
+	os.Remove(p.h.deps.PasskeyPath)
+	if err := os.Mkdir(p.h.deps.PasskeyPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, w := p.add(t, "Laptop", p.code(t), nil); w.Code == http.StatusOK {
+		t.Fatal("started over on top of a folder")
+	}
+	if fi, err := os.Stat(p.h.deps.PasskeyPath); err != nil || !fi.IsDir() {
+		t.Fatal("the folder at the passkey path was moved")
 	}
 }
 
@@ -438,5 +472,117 @@ func TestSameOriginDefaultPort(t *testing.T) {
 		if got := sameOrigin(r); got != tc.want {
 			t.Errorf("Host %s, Origin %s: %v", tc.host, tc.origin, got)
 		}
+	}
+}
+
+// A tap covers the whole form it was asked for: the same tap with another
+// value, link or field is refused (R1 H7).
+func TestTapCoversTheWholeForm(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	k := p.firstPasskey(t)
+	ch := challenge(t, p.form("/dashboard/secrets/replace", nil, "path", "shop/petstore", "value", "synthetic-new-a", "pk_options", "1"))
+	if w := p.form("/dashboard/secrets/replace", k.Get(ch, "pk_"), "path", "shop/petstore", "value", "synthetic-new-b"); w.Code != http.StatusForbidden {
+		t.Fatalf("a tap for one value saved another: %d %s", w.Code, w.Body)
+	}
+	ch = challenge(t, p.form("/dashboard/secrets/details", nil, "path", "shop/petstore", "description", "x", "pk_options", "1"))
+	if w := p.form("/dashboard/secrets/details", k.Get(ch, "pk_"), "path", "shop/petstore", "description", "x", "url", "https://elsewhere.example.com"); w.Code != http.StatusForbidden {
+		t.Fatalf("a tap for a description changed the link: %d %s", w.Code, w.Body)
+	}
+}
+
+// One code adds one passkey, also when two adds finish at once (R1 B1).
+func TestOneCodeOnePasskey(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	code := p.code(t)
+	type pending struct{ cd, ao, name string }
+	var ready []pending
+	for _, name := range []string{"A", "B"} {
+		k := passkeytest.New("example.com", "http://example.com", []byte("cred-"+name))
+		cd, ao := k.Create(challenge(t, p.form("/dashboard/passkeys/options", nil, "code", code)))
+		ready = append(ready, pending{cd, ao, name})
+	}
+	codes := make(chan int, 2)
+	var wg sync.WaitGroup
+	for _, r := range ready {
+		wg.Add(1)
+		go func(r pending) {
+			defer wg.Done()
+			codes <- p.form("/dashboard/passkeys/add", nil, "name", r.name, "code", code, "clientDataJSON", r.cd, "attestationObject", r.ao).Code
+		}(r)
+	}
+	wg.Wait()
+	close(codes)
+	ok := 0
+	for c := range codes {
+		if c == http.StatusOK {
+			ok++
+		}
+	}
+	if ok != 1 || len(p.h.pk.store.List()) != 1 {
+		t.Fatalf("%d adds worked, %d passkeys", ok, len(p.h.pk.store.List()))
+	}
+}
+
+// An add allowed by a tap stops working once that passkey is removed (R1 H6).
+func TestAddNeedsTheTappedPasskeyStill(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	first := p.firstPasskey(t)
+	second, _ := p.add(t, "Laptop", "", first)
+	// Options allowed by a tap of first...
+	ch := challenge(t, p.form("/dashboard/passkeys/options", nil, "pk_options", "1"))
+	opts := p.form("/dashboard/passkeys/options", first.Get(ch, "pk_"))
+	var o struct{ Tapped string }
+	json.Unmarshal(opts.Body.Bytes(), &o)
+	// ...then first is removed with a tap of second.
+	ch = challenge(t, p.form("/dashboard/passkeys/remove", nil, "id", hex.EncodeToString(first.ID), "pk_options", "1"))
+	if w := p.form("/dashboard/passkeys/remove", second.Get(ch, "pk_"), "id", hex.EncodeToString(first.ID)); w.Code != http.StatusOK {
+		t.Fatalf("remove: %d %s", w.Code, w.Body)
+	}
+	k := passkeytest.New("example.com", "http://example.com", []byte("cred-late"))
+	cd, ao := k.Create(challenge(t, opts))
+	if w := p.form("/dashboard/passkeys/add", nil, "name", "Late", "tapped", o.Tapped, "clientDataJSON", cd, "attestationObject", ao); w.Code != http.StatusForbidden {
+		t.Fatalf("add after the tapping passkey was removed: %d %s", w.Code, w.Body)
+	}
+}
+
+// A change let through by the password, waiting its turn, is refused once
+// the fallback was switched off meanwhile (R1 H4).
+func TestQueuedFallbackSwitchIsRefused(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	p.firstPasskey(t)
+	if err := p.h.deps.Settings.Set(settings.PasskeyFallback, false); err != nil {
+		t.Fatal(err)
+	}
+	l, _ := p.h.currentLogin(httptest.NewRequest("GET", "/", nil))
+	for _, nl := range p.h.logins.list(time.Now()) {
+		l = nl
+	}
+	r := httptest.NewRequest("POST", "/dashboard/settings/switch", nil)
+	r = r.WithContext(context.WithValue(context.WithValue(r.Context(), loginKey{}, l), authKey{}, authFallback))
+	w := httptest.NewRecorder()
+	if p.h.maySwitch(w, r, settings.PasskeyFallback, "on") {
+		t.Fatal("a queued password change went through after the fallback was switched off")
+	}
+}
+
+// A code made while the server was stopped is logged and pinged when it
+// starts (R1 B3).
+func TestCodeMadeBeforeStartIsLogged(t *testing.T) {
+	dir := t.TempDir()
+	os.Chmod(dir, 0700)
+	codePath := filepath.Join(dir, "dashboard-passkey-code.json")
+	if _, err := passkey.MakeCode(codePath, "root", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	buf := &bytes.Buffer{}
+	n := &fakeNotifier{}
+	hash, _ := bcrypt.GenerateFromPassword([]byte("testpass"), bcrypt.MinCost)
+	_, err := New(config.DashboardConfig{Enabled: true, PasswordHash: string(hash), PasskeyOrigin: "http://localhost"},
+		Deps{Audit: audit.NewWriterLogger(buf), Notify: n, PasskeyPath: filepath.Join(dir, "dashboard-passkeys.json"), PasskeyCodePath: codePath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `"action":"dashboard.passkey_code","path":"made"`) || len(n.passkeyPings) != 1 {
+		t.Fatalf("audit %s, pings %q", buf.String(), n.passkeyPings)
 	}
 }

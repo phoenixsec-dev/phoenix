@@ -166,8 +166,8 @@ func (rp RP) checkFlags(ad *authData) error {
 // returns what to store. challenge is the one this server issued for it,
 // already taken from the one-use list. The attestation statement is not
 // checked: the dashboard asks for attestation "none" and trusts the key
-// because a signed-in person with a fresh password added it, not because of
-// who made the authenticator.
+// because it was added with the server owner's one-time code or a tap of a
+// passkey already added, not because of who made the authenticator.
 func (rp RP) VerifyRegistration(challenge, clientDataJSON, attestationObject []byte) (*Credential, error) {
 	if err := rp.checkClientData(clientDataJSON, "webauthn.create", challenge); err != nil {
 		return nil, err
