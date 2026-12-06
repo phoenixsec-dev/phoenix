@@ -347,8 +347,8 @@ says how far it goes, and `phoenix request status <req_id>` shows it again:
 When the time or uses run out, reads say `GRANT_EXPIRED`; request again only if
 you still need it.
 
-`ADDRESS_NOT_ALLOWED` on a request, or `rule: only certain machine addresses
-may read this path; yours is ...` on a read: a rule lets only certain machines
+`ADDRESS_NOT_ALLOWED` on a request, or `rule: source address; yours is ...` on
+a read: a rule lets only certain machines
 read it, and yours is not one. No person can approve past it, so don't file a
 request. If the denial gives you a `phoenix policy add-source-ip` command, you
 may change rules: run it only when the user wants this machine let in (with

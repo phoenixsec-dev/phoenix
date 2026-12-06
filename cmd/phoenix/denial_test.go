@@ -245,7 +245,7 @@ func captureStderr(t *testing.T, fn func()) string {
 func TestRuleHint(t *testing.T) {
 	plain := formatDenialForPath(serverDenial{Code: "ATTESTATION_REQUIRED", Detail: "d", NextStep: "ask_user",
 		ruleInfo: ruleInfo{Rule: "source_address", YourAddress: "192.0.2.1"}}, "  ", "infra/db")
-	if !strings.Contains(plain, "yours is 192.0.2.1") || strings.Contains(plain, "phoenix policy add-source-ip '") {
+	if !strings.Contains(plain, "rule: source address; yours is 192.0.2.1") || strings.Contains(plain, "phoenix policy add-source-ip '") {
 		t.Fatalf("plain: %s", plain)
 	}
 	admin := formatDenialForPath(serverDenial{Code: "ATTESTATION_REQUIRED", Detail: "d", NextStep: "ask_user",

@@ -109,7 +109,7 @@ export PHOENIX_KEY_DIR="$RUN_DIR/keys"
 ops policy set 'infra/*' --source-ip 192.0.2.10 --reason "e2e: other machine only" >/dev/null
 out="$(courier get infra/key 2>&1 || true)"
 assert_contains "$out" "yours (127.0.0.1)" "the read denial names the caller's address"
-assert_contains "$out" "only certain machine addresses may read this path" "the client says which kind of rule"
+assert_contains "$out" "rule: source address; yours is 127.0.0.1" "the client says which kind of rule"
 assert_not_contains "$out" "192.0.2.10" "the denial lists an allowed address"
 assert_not_contains "$out" "add-source-ip 'infra" "a caller without policy rights is told the rule"
 out="$(courier request infra/other --reason "e2e: blocked machine" 2>&1 || true)"

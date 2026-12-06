@@ -49,9 +49,9 @@ func ruleHint(ri ruleInfo) string {
 	}
 	addr := net.ParseIP(ri.YourAddress)
 	if addr == nil {
-		return "rule: only certain machine addresses may read this path, and yours is not one of them"
+		return "rule: source address (only certain machines may read this path)"
 	}
-	hint := fmt.Sprintf("rule: only certain machine addresses may read this path; yours is %s", addr)
+	hint := fmt.Sprintf("rule: source address; yours is %s", addr)
 	if !rulePatternHint.MatchString(ri.RulePattern) {
 		return hint + ". A person, or an agent allowed to change rules, can add it (phoenix policy add-source-ip)"
 	}
