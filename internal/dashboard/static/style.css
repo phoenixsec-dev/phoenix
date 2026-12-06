@@ -188,6 +188,8 @@ body {
 .login-title { font-size: 1.4em; margin-bottom: 24px; background: var(--accent); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
 .login-card .input { margin-bottom: 16px; }
 .login-card .btn { width: 100%; }
+.login-passkey { display: grid; gap: 10px; margin: 16px 0; }
+.login-passkey .flash { margin: 0; }
 .login-hint { font-size: 0.85em; color: var(--orange); margin-bottom: 16px; line-height: 1.4; }
 
 /* Request-use grants (access requests) */

@@ -33,6 +33,8 @@ type Credential struct {
 	BackupEligible bool   // may be synced (iCloud, Google); fixed for the key's life
 	BackedUp       bool   // the authenticator's latest word: it is backed up now
 	AAGUID         []byte // which kind of authenticator, as it claims; unverified
+	// UserID is the user handle it was registered for; empty = RP.UserID.
+	UserID []byte
 }
 
 // Authenticator data flags (WebAuthn §6.1).
@@ -240,7 +242,11 @@ func (rp RP) VerifyAssertion(challenge []byte, cred Credential, a Assertion) (Us
 	if !bytes.Equal(a.CredentialID, cred.ID) {
 		return Use{}, fmt.Errorf("%w: credential ID", ErrMalformed)
 	}
-	if len(a.UserHandle) > 0 && !bytes.Equal(a.UserHandle, rp.UserID) {
+	user := cred.UserID
+	if len(user) == 0 {
+		user = rp.UserID
+	}
+	if len(a.UserHandle) > 0 && !bytes.Equal(a.UserHandle, user) {
 		return Use{}, ErrUser
 	}
 	if err := rp.checkClientData(a.ClientDataJSON, "webauthn.get", challenge); err != nil {

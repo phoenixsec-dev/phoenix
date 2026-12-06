@@ -40,6 +40,7 @@ type Saved struct {
 	BackupEligible bool      `json:"backup_eligible"`
 	BackedUp       bool      `json:"backed_up"`
 	AAGUID         []byte    `json:"aaguid"`
+	UserID         []byte    `json:"user_id,omitempty"` // whose it is; empty = the one dashboard person
 	Added          time.Time `json:"added"`
 	LastUsed       time.Time `json:"last_used,omitempty"`
 }
@@ -47,7 +48,7 @@ type Saved struct {
 // Credential is the part VerifyAssertion needs.
 func (s Saved) Credential() Credential {
 	return Credential{ID: s.ID, PublicKey: s.PublicKey, Alg: s.Alg, SignCount: s.SignCount,
-		BackupEligible: s.BackupEligible, BackedUp: s.BackedUp, AAGUID: s.AAGUID}
+		BackupEligible: s.BackupEligible, BackedUp: s.BackedUp, AAGUID: s.AAGUID, UserID: s.UserID}
 }
 
 type storeFile struct {
@@ -149,7 +150,7 @@ func (s *Store) Add(c *Credential, name string, now time.Time) error {
 	}
 	next := append(slices.Clone(s.keys), Saved{
 		ID: c.ID, Name: name, PublicKey: c.PublicKey, Alg: c.Alg, SignCount: c.SignCount,
-		BackupEligible: c.BackupEligible, BackedUp: c.BackedUp, AAGUID: c.AAGUID, Added: now,
+		BackupEligible: c.BackupEligible, BackedUp: c.BackedUp, AAGUID: c.AAGUID, UserID: c.UserID, Added: now,
 	})
 	return s.save(next)
 }

@@ -1,7 +1,6 @@
 package dashboard
 
 import (
-	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -10,9 +9,11 @@ import (
 	"time"
 )
 
-// Recent sign-in. Showing, copying or changing a secret needs the password to
-// have been typed in this browser within the last recentAuthWindow, not just a
-// valid cookie. The window is fixed: using it does not extend it.
+// Recent sign-in. Before passkeys (tap.go), showing, copying or changing a
+// secret needs the password to have been typed in this browser within the last
+// recentAuthWindow, not just a valid cookie; with passkeys, so does the
+// password standing in for a tap. The window is fixed: using it does not
+// extend it.
 
 // recentAuthWindow is how long typing the password (at login, or when asked
 // again) unlocks secret values and changes.
@@ -60,23 +61,8 @@ func (h *Handler) currentLogin(r *http.Request) (dashLogin, bool) {
 	return h.logins.find(p.Nonce)
 }
 
-// loginKey is the request context key of the login requireRecent admitted.
+// loginKey is the request context key of the login requireTap admitted.
 type loginKey struct{}
-
-// requireRecent lets a request through only within the window after the
-// password was typed. Otherwise it answers 401 with reauth set, and the page
-// asks for the password and tries again. The login goes along in the request
-// context, so whatever happens to it meanwhile, the audit line names it.
-func (h *Handler) requireRecent(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		l, ok := h.currentLogin(r)
-		if !ok || !l.recent(time.Now()) {
-			askPassword(w)
-			return
-		}
-		next(w, r.WithContext(context.WithValue(r.Context(), loginKey{}, l)))
-	}
-}
 
 // askPassword tells the page to ask for the password and try again.
 func askPassword(w http.ResponseWriter) {
@@ -90,7 +76,7 @@ func (h *Handler) stillSignedIn(r *http.Request) bool {
 	return ok && h.logins.valid(l.nonce, time.Now())
 }
 
-// requestLogin is the login requireRecent admitted this request for.
+// requestLogin is the login requireTap admitted this request for.
 func requestLogin(r *http.Request) (dashLogin, bool) {
 	l, ok := r.Context().Value(loginKey{}).(dashLogin)
 	return l, ok

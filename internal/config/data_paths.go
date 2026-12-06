@@ -60,6 +60,9 @@ func (c *Config) dataFiles() []dataFile {
 		{field: "machines file", path: c.MachineStorePath(), written: true, locks: lock},
 		{field: "dashboard settings file", path: c.SettingsStorePath(), written: true, locks: lock},
 		{field: "dashboard passkeys file", path: c.PasskeyStorePath(), written: true, locks: lock},
+		// Written by phoenix-server --passkey-code while the server runs, so
+		// it has no lock; the server only reads and removes it.
+		{field: "dashboard passkey code file", path: c.PasskeyCodePath(), written: true},
 		{field: "config file", path: c.file},
 		// Rules change live (permission_changes.go), so the policy file is written.
 		{field: "policy.path", path: c.Policy.Path, written: true, locks: lock},

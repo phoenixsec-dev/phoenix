@@ -215,20 +215,10 @@
         el.textContent = text;
     }
 
-    // send posts a form and returns the server's JSON answer.
+    // send posts a form and returns the server's JSON answer. A Yes may need
+    // a passkey tap or the password; PhoenixTap (tap.js) asks for it.
     function send(url, body) {
-        return fetch(url, {
-            method: 'POST', credentials: 'same-origin', cache: 'no-store',
-            headers: { 'Accept': 'application/json' }, body: body
-        }).then(function (r) {
-            var type = r.headers.get('Content-Type') || '';
-            if (type.indexOf('application/json') < 0) {
-                throw new Error(r.redirected ? 'You are signed out. Reload the page and log in.' : 'The server did not accept that. Reload the page and try again.');
-            }
-            return r.json();
-        }, function () {
-            throw new Error('Could not reach Phoenix. Nothing was confirmed; try again.');
-        });
+        return window.PhoenixTap.post(url, body, { keep: true });
     }
 
     // --- sections below the list (Requests page) -------------------------------

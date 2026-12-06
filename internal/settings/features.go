@@ -105,6 +105,7 @@ func Features(cfg *config.Config, st *Store, configPath string) List {
 		Problem: st.Problem(),
 		Groups: []Group{
 			{"Secrets", b.secrets()},
+			{"Passkeys", b.passkeys()},
 			{"Requests", b.requests()},
 			{"Permission changes", b.changes()},
 			{"Alerts", b.alerts()},
@@ -276,6 +277,38 @@ func (b lister) secrets() []Feature {
 		change, show = missing(change, "Find secrets is off."), missing(show, "Find secrets is off.")
 	}
 	return []Feature{find, change, show, rules, backend}
+}
+
+// passkeys is signing in and unlocking with a fingerprint, face or PIN
+// (docs/passkeys.md).
+func (b lister) passkeys() []Feature {
+	d := b.cfg.Dashboard
+	origin, _, _ := d.PasskeyOriginParts() // Validate refused a bad one
+	keys := b.config(Feature{Name: "Passkeys", What: "Sign in, and open, change or approve, with a fingerprint, face or phone PIN instead of the password.", On: origin != "" && d.Enabled}, "dashboard.passkey_origin", "https://phoenix.example.com")
+	if origin != "" {
+		keys.Value = origin
+		keys.Why = "Add them on the Passkeys page (More). They work only at this address."
+		keys.Line = strings.Replace(keys.Line, `"https://phoenix.example.com"`, `""`, 1)
+		keys.How = strings.Replace(keys.How, "change", "to stop offering them, change", 1)
+	} else {
+		keys.Why = "Needs the https address with a host name you open the dashboard at; an IP address never works."
+		keys.How = strings.TrimSuffix(keys.How, ":") + " (with your own address):"
+	}
+	if !d.Enabled {
+		keys = missing(keys, "The dashboard is off.")
+	}
+	keys = noSwitch(keys, "only the config file says which address they belong to.")
+
+	allowed := d.PasskeyFallbackAllowed()
+	fallback := b.config(Feature{Name: "Password instead of a passkey", What: "Once you have a passkey, the password can still do what a tap does. Each time is logged and pings you. Off: only a passkey does.", On: allowed}, "dashboard.passkey_password_fallback", !allowed)
+	if !allowed {
+		fallback.Why = "Only the config file can allow it, so a stolen password can't."
+	}
+	fallback = b.page(fallback, PasskeyFallback, allowed && d.Enabled)
+	if !d.Enabled {
+		fallback = missing(fallback, "The dashboard is off.")
+	}
+	return []Feature{keys, fallback}
 }
 
 func (b lister) requests() []Feature {

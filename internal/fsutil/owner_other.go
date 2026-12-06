@@ -12,3 +12,6 @@ func TrustedOwner(os.FileInfo) bool { return true }
 
 // Owned cannot tell on this system.
 func Owned(os.FileInfo) bool { return true }
+
+// OwnerOf is not available on this system.
+func OwnerOf(string) (uid, gid int, ok bool) { return 0, 0, false }

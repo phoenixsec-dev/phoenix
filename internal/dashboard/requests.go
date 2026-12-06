@@ -53,7 +53,13 @@ func (h *Handler) requestRoutes() {
 	h.mux.HandleFunc("GET /dashboard/requests", h.fromOtherSite(h.requireAuth(h.handleRequests)))
 	h.mux.HandleFunc("GET /dashboard/requests/{id}", h.fromOtherSite(h.requireAuth(h.handleRequests)))
 	h.mux.HandleFunc("GET /dashboard/requests/feed", h.handleRequestFeed)
-	h.mux.HandleFunc("POST /dashboard/requests/{id}/answer", h.requireAuth(h.handleAnswer))
+	// Saying yes needs a tap once passkeys are in force (tap.go); No never does.
+	h.mux.HandleFunc("POST /dashboard/requests/{id}/answer", h.requireAuth(h.requireTap(tapRule{target: func(r *http.Request) (tapTarget, bool) {
+		choice := r.PostFormValue("choice")
+		return tapTarget{Action: "request." + choice, What: r.PathValue("id"), Extra: []string{
+			formParts(r, "path"), r.PostFormValue("key"), r.PostFormValue("ttl"), r.PostFormValue("uses"), r.PostFormValue("other_key"),
+		}}, choice != "no"
+	}}, h.handleAnswer)))
 	h.mux.HandleFunc("POST /dashboard/requests/grants/{id}/revoke", h.requireAuth(h.handleGrantRevoke))
 	h.mux.HandleFunc("POST /dashboard/requests/always/remove", h.requireAuth(h.handleAlwaysRemove))
 	// Addresses from before Approvals and Grants became one page. A fragment

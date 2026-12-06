@@ -1,20 +1,23 @@
 {{template "layout" .}}
 {{define "content"}}
 <h1 class="page-title">Passkeys</h1>
-<p class="hint">A passkey is a key kept by your phone or computer, unlocked with your fingerprint, face or PIN. Phoenix keeps only its public half, so there is nothing to type and nothing here worth stealing. In this trial version, a secret's page gets a <strong>Show with passkey</strong> button; the ordinary Show and Copy still ask for the password.</p>
+<p class="hint">A passkey is a key kept by your phone or computer, unlocked with your fingerprint, face or PIN. Phoenix keeps only its public half, so there is nothing to type and nothing here worth stealing. With one added, you can sign in with it, and opening, changing or approving takes one tap.</p>
 
 {{if .Off}}
 <div class="hint" id="passkeys-off">
-    <p>Passkeys are off on this server. They need the dashboard at an https address with a host name (not an IP address). Put this line right after <code>"dashboard": {</code> in <code>{{.Config}}</code>, with your own address:</p>
+    {{if .IPOnly}}<p>This page was opened at an IP address. Passkeys never work at one: browsers allow them only at an https address with a host name.</p>{{end}}
+    <p>Passkeys are off on this server. They need the dashboard at an https address with a host name, and a certificate your phone trusts. Put this line right after <code>"dashboard": {</code> in <code>{{.Config}}</code>, with your own address:</p>
     <pre class="config-line">"passkey_origin": "https://phoenix.example.com",</pre>
-    <p>Then restart Phoenix.</p>
+    <p>Then restart Phoenix and open this page at that address.</p>
 </div>
-{{else if .Problem}}
-<div class="flash flash-error flash-sticky" id="passkeys-problem">Passkeys are off: {{.Problem}}. The password works as before.</div>
 {{else}}
+{{if .Problem}}
+<div class="flash flash-error flash-sticky" id="passkeys-problem">The passkey file can't be read: {{.Problem}}. {{if .Fallback}}Until it is fixed, the password does what a tap does, logged and pinged.{{else}}Until it is fixed, opening, changing and approving are closed.{{end}} A one-time code from the server's owner starts a new passkey file (the old one is kept aside).</div>
+{{end}}
 {{if not .Here}}
 <div class="flash flash-info flash-sticky" id="passkeys-elsewhere">Passkeys work only at <a href="{{.Origin}}/dashboard/passkeys">{{.Origin}}</a>. This page was opened at another address.</div>
 {{end}}
+{{if not .Problem}}
 <div class="table-wrap">
 <table class="data-table stack" id="passkey-list">
     <thead><tr><th>Name</th><th>Kind</th><th>Added</th><th>Last used</th><th></th></tr></thead>
@@ -25,7 +28,7 @@
             <td data-label="Kind">{{.Kind}}</td>
             <td data-label="Added">{{agoTime .Added}}</td>
             <td data-label="Last used">{{if .LastUsed.IsZero}}never{{else}}{{agoTime .LastUsed}}{{end}}</td>
-            <td>{{if $.Here}}<button type="button" class="btn btn-revoke btn-sm" data-remove="{{.ID}}" data-name="{{.Name}}">Remove</button>{{end}}</td>
+            <td>{{if and $.Here (gt (len $.Passkeys) 1)}}<button type="button" class="btn btn-revoke btn-sm" data-remove="{{.ID}}" data-name="{{.Name}}">Remove</button>{{end}}</td>
         </tr>
     {{else}}
         <tr><td colspan="5" class="hint">No passkeys yet.</td></tr>
@@ -33,15 +36,24 @@
     </tbody>
 </table>
 </div>
+{{if eq (len .Passkeys) 1}}<p class="hint" id="passkeys-second">Add a second one (a laptop, or another phone), so losing a device never locks you out. Only "Synced: backed up" ones survive losing the device they are on.</p>{{end}}
+{{end}}
+{{if .InForce}}<p class="hint" id="passkeys-fallback">{{if .Fallback}}The password can still do what a tap does. Each time, it is logged and you get a ping. The Settings page can switch that off.{{else}}Only a passkey opens, changes and approves. The password signs in and shows lists.{{end}}</p>{{end}}
 {{if .Here}}
-<form id="passkey-add" class="card-form" data-csrf="{{.CSRF}}">
+<form id="passkey-add" class="card-form" data-csrf="{{.CSRF}}" data-code="{{if or .Problem (not .Passkeys)}}1{{end}}">
     <label for="passkey-name">Name it after the device it is on</label>
     <input id="passkey-name" class="input" maxlength="40" placeholder="Pixel 9" required>
+    <div id="passkey-code-field"{{if and .Passkeys (not .Problem)}} hidden{{end}}>
+        <label for="passkey-code">One-time code</label>
+        <input id="passkey-code" class="input" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH-JKLM">
+        <p class="hint">The server's owner makes it, as root or as the account Phoenix runs as: <code>phoenix-server --passkey-code</code>. It works for 15 minutes, once. Agents can't make one.</p>
+    </div>
     <button type="submit" class="btn btn-primary btn-block">Add a passkey</button>
+    {{if and .Passkeys (not .Problem)}}<p class="hint">Adding one takes a tap of a passkey you already have. <a href="#" id="passkey-use-code">Lost them all? Use a one-time code.</a></p>{{end}}
 </form>
 {{end}}
 <div class="flash flash-sticky" id="passkey-message" role="status" hidden></div>
 {{end}}
-{{template "reauth" .}}
+{{template "needs-js" .}}
 {{end}}
-{{define "scripts"}}<script src="/dashboard/static/secrets.js"></script><script src="/dashboard/static/passkeys.js"></script>{{end}}
+{{define "scripts"}}<script src="/dashboard/static/passkeys.js"></script>{{end}}

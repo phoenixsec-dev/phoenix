@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -228,8 +231,66 @@ type DashboardConfig struct {
 	SettingsPath string `json:"settings_path,omitempty"`
 	// PasskeyOrigin is the exact address people open the dashboard at, such
 	// as "https://phoenix.example.com". Passkeys work only there: WebAuthn
-	// ties each one to that host name. Empty = no passkeys. SPIKE.
+	// ties each one to that host name. Empty = no passkeys (docs/passkeys.md).
 	PasskeyOrigin string `json:"passkey_origin,omitempty"`
+	// PasskeyPasswordFallback lets the password stand in for a passkey tap,
+	// logged and pinged each time. Default true; the Settings page can switch
+	// it off, never on past this.
+	PasskeyPasswordFallback *bool `json:"passkey_password_fallback,omitempty"`
+}
+
+// PasskeyFallbackAllowed reports whether the config lets the password stand in
+// for a passkey tap. On unless "passkey_password_fallback": false.
+func (d DashboardConfig) PasskeyFallbackAllowed() bool {
+	return d.PasskeyPasswordFallback == nil || *d.PasskeyPasswordFallback
+}
+
+// PasskeyOriginParts checks passkey_origin and returns it written the way a
+// browser writes an origin, and the host name passkeys are tied to (the
+// WebAuthn "relying party ID"). Both are "" when it is not set. Only https
+// with a host name works, or plain http on localhost for trying it out:
+// browsers refuse passkeys anywhere else.
+func (d DashboardConfig) PasskeyOriginParts() (origin, host string, err error) {
+	if d.PasskeyOrigin == "" {
+		return "", "", nil
+	}
+	bad := func(why string) error {
+		return fmt.Errorf("dashboard.passkey_origin: %s; it should look like https://phoenix.example.com", why)
+	}
+	u, perr := url.Parse(d.PasskeyOrigin)
+	if perr != nil || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.ForceQuery {
+		return "", "", bad("not an address of the form scheme://host[:port]")
+	}
+	host = strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") { // "host:443:8443"; IPv6 is refused below anyway
+		return "", "", bad("not an address of the form scheme://host[:port]")
+	}
+	port := u.Port()
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", "", bad("the port is not a number from 1 to 65535")
+		}
+		// Browsers leave the default port out of an origin, so must we.
+		if (u.Scheme == "https" && n == 443) || (u.Scheme == "http" && n == 80) {
+			port = ""
+		} else {
+			port = strconv.Itoa(n)
+		}
+	}
+	switch {
+	case net.ParseIP(host) != nil:
+		return "", "", bad("passkeys need a host name, not an IP address")
+	case u.Scheme == "http" && host != "localhost":
+		return "", "", bad("passkeys need https (plain http only on localhost)")
+	case u.Scheme != "https" && u.Scheme != "http":
+		return "", "", bad("passkeys need https")
+	}
+	origin = u.Scheme + "://" + host
+	if port != "" {
+		origin += ":" + port
+	}
+	return origin, host, nil
 }
 
 // NotifyOnRevealEnabled reports whether showing or copying a value pings the
@@ -401,14 +462,24 @@ func (c *Config) Raw() []byte { return c.raw }
 // settingsFileName is the settings file, kept next to the ACL file.
 const settingsFileName = "dashboard-settings.json"
 
-// passkeysFileName holds the dashboard's passkeys (public keys only). SPIKE.
+// passkeysFileName holds the dashboard's passkeys (public keys only).
 const passkeysFileName = "dashboard-passkeys.json"
+
+// passkeyCodeFileName holds the one-time code for adding a passkey.
+const passkeyCodeFileName = "dashboard-passkey-code.json"
 
 // PasskeyStorePath is the passkey file, next to the ACL file. Named even
 // while passkeys are off, so no other file may take its place: it may still
-// hold passkeys for when they are turned on again. SPIKE.
+// hold passkeys for when they are turned on again.
 func (c *Config) PasskeyStorePath() string {
 	return parentResolved(rawDir(c.ACL.Path) + "/" + passkeysFileName)
+}
+
+// PasskeyCodePath is where phoenix-server --passkey-code leaves the one-time
+// code for adding a passkey, next to the ACL file: only root and the server's
+// own account can write there.
+func (c *Config) PasskeyCodePath() string {
+	return parentResolved(rawDir(c.ACL.Path) + "/" + passkeyCodeFileName)
 }
 
 // SettingsStorePath is where the Settings page saves what it switched off:
@@ -499,6 +570,9 @@ func (c *Config) Validate() error {
 	}
 
 	if _, err := c.Dashboard.TrustedProxyPrefixes(); err != nil {
+		return err
+	}
+	if _, _, err := c.Dashboard.PasskeyOriginParts(); err != nil {
 		return err
 	}
 

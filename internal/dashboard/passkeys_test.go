@@ -1,14 +1,12 @@
 package dashboard
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,148 +14,370 @@ import (
 
 	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/passkey"
+	"github.com/phoenixsec/phoenix/internal/passkey/passkeytest"
+	"github.com/phoenixsec/phoenix/internal/settings"
 )
 
-// passkey_origin must be an address browsers allow passkeys on; anything
-// else stops the server with a reason instead of failing on the phone later.
-func TestPasskeyOrigin(t *testing.T) {
-	for origin, want := range map[string]string{
-		"":                                  "",
-		"https://Phoenix.Example.com":       "https://phoenix.example.com",
-		"https://phoenix.example.com:8443/": "https://phoenix.example.com:8443",
-		"https://phoenix.example.com:443":   "https://phoenix.example.com", // browsers drop the default port
-		"http://localhost:80":               "http://localhost",
-		"http://localhost:9090":             "http://localhost:9090",
-	} {
-		rp, err := passkeyRP(origin)
-		if err != nil || (rp == nil) != (want == "") || (rp != nil && rp.Origin != want) {
-			t.Errorf("%q: %+v %v", origin, rp, err)
-		}
-	}
-	for _, origin := range []string{
-		"https://192.168.1.5", "http://phoenix.example.com", "https://[::1]:9443",
-		"https://phoenix.example.com/dashboard", "phoenix.example.com", "ftp://phoenix.example.com",
-		"https://user@phoenix.example.com", "https://:8443", "https://phoenix.example.com:0",
-		"https://phoenix.example.com:99999", "https://phoenix.example.com:443:8443",
-	} {
-		if _, err := passkeyRP(origin); err == nil {
-			t.Errorf("%q accepted", origin)
-		}
-	}
+// The tests run the dashboard at http://example.com, the address httptest
+// uses, as if passkey_origin said so.
+
+// pkEnv is a test dashboard with passkeys set up and its pings recorded.
+type pkEnv struct {
+	*secretsEnv
+	dir    string
+	notify *fakeNotifier
 }
 
-// testPasskey is a software passkey already added to the dashboard.
-type testPasskey struct {
-	key   *ecdsa.PrivateKey
-	id    []byte
-	count uint32
-}
-
-// withPasskey turns passkeys on for the test dashboard (at http://example.com,
-// the address httptest uses) and adds one ES256 passkey.
-func withPasskey(t *testing.T, e *secretsEnv) *testPasskey {
+// withPasskeys turns passkeys on for e, with no passkey added yet.
+func withPasskeys(t *testing.T, e *secretsEnv) *pkEnv {
 	t.Helper()
-	st, err := passkey.OpenStore(filepath.Join(t.TempDir(), "dashboard-passkeys.json"))
+	dir := t.TempDir()
+	p := &pkEnv{secretsEnv: e, dir: dir, notify: &fakeNotifier{}}
+	e.h.deps.Notify = p.notify
+	e.h.deps.Settings = settings.Open(filepath.Join(dir, "dashboard-settings.json"))
+	e.h.deps.PasskeyPath = filepath.Join(dir, "dashboard-passkeys.json")
+	e.h.deps.PasskeyCodePath = filepath.Join(dir, "dashboard-passkey-code.json")
+	st, err := passkey.OpenStore(e.h.deps.PasskeyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.h.pk.rp = &passkey.RP{ID: "example.com", Origin: "http://example.com", UserID: passkeyUserID}
-	e.h.pk.store = st
-	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	x, y := make([]byte, 32), make([]byte, 32)
-	k.X.FillBytes(x)
-	k.Y.FillBytes(y)
-	// COSE map: kty 2, alg -7, crv 1, x, y.
-	cose := append(append(append([]byte{0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20}, x...), 0x22, 0x58, 0x20), y...)
-	p := &testPasskey{key: k, id: []byte("test-credential")}
-	if err := st.Add(&passkey.Credential{ID: p.id, PublicKey: cose, Alg: passkey.AlgES256}, "Test phone", time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	e.h.pk.store, e.h.pk.codePath = st, e.h.deps.PasskeyCodePath
+	e.h.pkFallback = true
 	return p
 }
 
-// options asks for a challenge to show path.
-func (e *secretsEnv) passkeyOptions(t *testing.T, path string) []byte {
+// form posts fields, an object of extra fields after them.
+func (p *pkEnv) form(path string, extra map[string]string, fields ...string) *httptest.ResponseRecorder {
+	form := url.Values{"_csrf": {p.csrf}}
+	for i := 0; i+1 < len(fields); i += 2 {
+		form.Set(fields[i], fields[i+1])
+	}
+	for k, v := range extra {
+		form.Set(k, v)
+	}
+	return p.do("POST", path, form)
+}
+
+// challenge reads the challenge out of an options answer.
+func challenge(t *testing.T, w *httptest.ResponseRecorder) []byte {
 	t.Helper()
-	w := e.post("/dashboard/secrets/value/options", "path", path, "use", "show")
 	var o struct{ Challenge string }
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &o) != nil {
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &o) != nil || o.Challenge == "" {
 		t.Fatalf("options: %d %s", w.Code, w.Body)
 	}
 	ch, _ := b64.DecodeString(o.Challenge)
 	return ch
 }
 
-// answer signs challenge as the phone would, returning the form fields.
-func (p *testPasskey) answer(challenge []byte) []string {
-	p.count++
-	cd, _ := json.Marshal(map[string]any{"type": "webauthn.get", "challenge": b64.EncodeToString(challenge), "origin": "http://example.com"})
-	rpHash := sha256.Sum256([]byte("example.com"))
-	ad := append(rpHash[:], 0x05, byte(p.count>>24), byte(p.count>>16), byte(p.count>>8), byte(p.count)) // UP+UV
-	h := sha256.Sum256(cd)
-	digest := sha256.Sum256(append(append([]byte(nil), ad...), h[:]...))
-	sig, _ := ecdsa.SignASN1(rand.Reader, p.key, digest[:])
-	return []string{"id", b64.EncodeToString(p.id), "clientDataJSON", b64.EncodeToString(cd),
-		"authenticatorData", b64.EncodeToString(ad), "signature", b64.EncodeToString(sig)}
-}
-
-func (e *secretsEnv) showWithPasskey(path string, answer []string) *http.Response {
-	w := e.post("/dashboard/secrets/value/passkey", append([]string{"path", path, "use", "show"}, answer...)...)
-	return w.Result()
-}
-
-// One tap shows one value, without the recent password, and is audited.
-// The same answer twice, or for another secret, gets nothing.
-func TestShowWithPasskey(t *testing.T) {
-	e := newSecretsEnv(t, revealOn, "")
-	p := withPasskey(t, e)
-	e.age(time.Hour) // the password alone would be asked again
-
-	answer := p.answer(e.passkeyOptions(t, "shop/petstore"))
-	w := e.post("/dashboard/secrets/value/passkey", append([]string{"path", "shop/petstore", "use", "show"}, answer...)...)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), fakeValue) {
-		t.Fatalf("show with passkey: %d %s", w.Code, w.Body)
+// code makes a one-time code as phoenix-server --passkey-code would.
+func (p *pkEnv) code(t *testing.T) string {
+	t.Helper()
+	c, err := passkey.MakeCode(p.h.pk.codePath, "root", time.Now())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if log := e.audit.String(); !strings.Contains(log, `"action":"dashboard.passkey"`) || !strings.Contains(log, `"action":"read_value"`) {
+	return c
+}
+
+// add adds a passkey: with the code when code is set, else with a tap of by.
+func (p *pkEnv) add(t *testing.T, name, code string, by *passkeytest.Key) (*passkeytest.Key, *httptest.ResponseRecorder) {
+	t.Helper()
+	k := passkeytest.New("example.com", "http://example.com", []byte("cred-"+name))
+	var opts *httptest.ResponseRecorder
+	if code != "" {
+		opts = p.form("/dashboard/passkeys/options", nil, "code", code)
+	} else {
+		ch := challenge(t, p.form("/dashboard/passkeys/options", nil, "pk_options", "1"))
+		opts = p.form("/dashboard/passkeys/options", by.Get(ch, "pk_"))
+	}
+	if opts.Code != http.StatusOK {
+		return k, opts
+	}
+	cd, ao := k.Create(challenge(t, opts))
+	return k, p.form("/dashboard/passkeys/add", nil, "name", name, "code", code, "clientDataJSON", cd, "attestationObject", ao)
+}
+
+// firstPasskey adds one with a code and checks it worked.
+func (p *pkEnv) firstPasskey(t *testing.T) *passkeytest.Key {
+	t.Helper()
+	k, w := p.add(t, "Phone", p.code(t), nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("adding the first passkey: %d %s", w.Code, w.Body)
+	}
+	return k
+}
+
+// tapShow shows the test secret with a tap of k.
+func (p *pkEnv) tapShow(t *testing.T, k *passkeytest.Key, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	ch := challenge(t, p.form("/dashboard/secrets/value", nil, "path", "shop/petstore", "use", "show", "pk_options", "1"))
+	return p.form("/dashboard/secrets/value", k.Get(ch, "pk_"), "path", path, "use", "show")
+}
+
+// Before any passkey nothing changes: the recent password shows a value, and
+// a page that never had passkeys is not closed by a missing file.
+func TestBeforeTheFirstPasskeyNothingChanges(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	if w := p.showValue(); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), fakeValue) {
+		t.Fatalf("show with the password: %d %s", w.Code, w.Body)
+	}
+	if strings.Contains(p.audit.String(), "password_fallback") || len(p.notify.passkeyPings) > 0 {
+		t.Fatal("the password before any passkey counted as a fallback")
+	}
+	// Adding the first one is never just being signed in.
+	if w := p.form("/dashboard/passkeys/options", nil); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "one-time code") {
+		t.Fatalf("first passkey without a code: %d %s", w.Code, w.Body)
+	}
+}
+
+// One tap shows one value, and is audited. The same answer twice, or a tap
+// asked for one secret spent on another, gets nothing.
+func TestTapShowsOneValue(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	k := p.firstPasskey(t)
+	p.age(time.Hour)
+
+	w := p.showValue()
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `"passkey":true`) {
+		t.Fatalf("no tap: %d %s", w.Code, w.Body)
+	}
+	ch := challenge(t, p.form("/dashboard/secrets/value", nil, "path", "shop/petstore", "use", "show", "pk_options", "1"))
+	answer := k.Get(ch, "pk_")
+	if w := p.form("/dashboard/secrets/value", answer, "path", "shop/petstore", "use", "show"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), fakeValue) {
+		t.Fatalf("show with a tap: %d %s", w.Code, w.Body)
+	}
+	log := p.audit.String()
+	if !strings.Contains(log, `"action":"dashboard.passkey"`) || !strings.Contains(log, `"dashboard.auth":"passkey"`) {
 		t.Fatalf("audit: %s", log)
 	}
-	if got := e.showWithPasskey("shop/petstore", answer); got.StatusCode != http.StatusForbidden {
-		t.Fatalf("replayed answer: %d", got.StatusCode)
+	if w := p.form("/dashboard/secrets/value", answer, "path", "shop/petstore", "use", "show"); w.Code != http.StatusForbidden {
+		t.Fatalf("replayed answer: %d", w.Code)
 	}
-	// A tap asked for one secret can't open another.
-	answer = p.answer(e.passkeyOptions(t, "shop/petstore"))
-	if got := e.showWithPasskey("shop/other", answer); got.StatusCode != http.StatusForbidden {
-		t.Fatalf("answer used for another secret: %d", got.StatusCode)
+	if w := p.tapShow(t, k, "shop/other"); w.Code != http.StatusForbidden {
+		t.Fatalf("a tap for one secret opened another: %d", w.Code)
 	}
-	// Show only, in the spike: copy is refused on both routes.
-	if w := e.post("/dashboard/secrets/value/options", "path", "shop/petstore", "use", "copy"); w.Code != http.StatusBadRequest {
-		t.Fatalf("options for copy: %d", w.Code)
-	}
-	w = e.post("/dashboard/secrets/value/passkey", append([]string{"path", "shop/petstore", "use", "copy"}, p.answer(e.passkeyOptions(t, "shop/petstore"))...)...)
-	if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), fakeValue) {
-		t.Fatalf("copy with passkey: %d", w.Code)
+	// Asked to show, it can't copy.
+	ch = challenge(t, p.form("/dashboard/secrets/value", nil, "path", "shop/petstore", "use", "show", "pk_options", "1"))
+	if w := p.form("/dashboard/secrets/value", k.Get(ch, "pk_"), "path", "shop/petstore", "use", "copy"); w.Code != http.StatusForbidden {
+		t.Fatalf("a tap to show was used to copy: %d", w.Code)
 	}
 }
 
-// Adding and removing a passkey is logged first; without a log line
-// nothing changes.
+// The password still works instead of a tap, but says so in the audit line
+// and pings the owner; it still needs to be typed lately. Switched off on the
+// Settings page or in the config, it does not work at all.
+func TestPasswordFallback(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	p.firstPasskey(t)
+	fallback := func() *httptest.ResponseRecorder {
+		return p.post("/dashboard/secrets/value", "path", "shop/petstore", "use", "show", "pk_password", "1")
+	}
+	w := fallback()
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), fakeValue) {
+		t.Fatalf("the password instead of a passkey: %d %s", w.Code, w.Body)
+	}
+	log := p.audit.String()
+	if !strings.Contains(log, `"action":"dashboard.passkey_fallback"`) || !strings.Contains(log, `"dashboard.auth":"password_fallback"`) {
+		t.Fatalf("audit: %s", log)
+	}
+	if len(p.notify.passkeyPings) == 0 || !strings.Contains(p.notify.passkeyPings[len(p.notify.passkeyPings)-1], "with the password, not a passkey") {
+		t.Fatalf("pings: %q", p.notify.passkeyPings)
+	}
+	p.age(time.Hour)
+	if w := fallback(); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `"reauth":true`) {
+		t.Fatalf("an old password as fallback: %d %s", w.Code, w.Body)
+	}
+	p.age(0)
+	if err := p.h.deps.Settings.Set(settings.PasskeyFallback, false); err != nil {
+		t.Fatal(err)
+	}
+	if w := fallback(); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), fakeValue) {
+		t.Fatalf("fallback switched off: %d %s", w.Code, w.Body)
+	}
+	if err := p.h.deps.Settings.Set(settings.PasskeyFallback, true); err != nil {
+		t.Fatal(err)
+	}
+	p.h.pkFallback = false // "passkey_password_fallback": false
+	if w := fallback(); w.Code != http.StatusForbidden {
+		t.Fatalf("fallback off in the config: %d", w.Code)
+	}
+}
+
+// Approving needs a tap; saying No never does. A tap for one answer can't be
+// spent on a wider one.
+func TestApprovalsNeedATapButNoDoesNot(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	k := p.firstPasskey(t)
+	p.age(time.Hour)
+	if w := p.post("/dashboard/requests/changes/chg_0123456789abcdef/answer", "choice", "yes"); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `"passkey":true`) {
+		t.Fatalf("yes without a tap: %d %s", w.Code, w.Body)
+	}
+	if w := p.post("/dashboard/requests/changes/chg_0123456789abcdef/answer", "choice", "no"); w.Code == http.StatusUnauthorized {
+		t.Fatalf("no asked for a tap: %d %s", w.Code, w.Body)
+	}
+	if w := p.post("/dashboard/requests/req_1/answer", "choice", "once", "path", "shop/petstore"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("once without a tap: %d %s", w.Code, w.Body)
+	}
+	ch := challenge(t, p.form("/dashboard/requests/req_1/answer", nil, "choice", "once", "path", "shop/petstore", "pk_options", "1"))
+	if w := p.form("/dashboard/requests/req_1/answer", k.Get(ch, "pk_"), "choice", "always", "path", "shop/petstore"); w.Code != http.StatusForbidden {
+		t.Fatalf("a tap for once answered always: %d %s", w.Code, w.Body)
+	}
+}
+
+// The Settings page needs a tap, and a tap alone is enough there.
+func TestSettingsSwitchWithATap(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	p.h.deps.Features = func() settings.List {
+		return settings.List{Groups: []settings.Group{{Name: "Passkeys", Features: []settings.Feature{
+			{Name: "Password instead of a passkey", On: true, Switch: settings.PasskeyFallback, SwitchOn: !p.h.deps.Settings.Off(settings.PasskeyFallback)}}}}}
+	}
+	k := p.firstPasskey(t)
+	p.age(time.Hour)
+	if w := p.post("/dashboard/settings/switch", "switch", "passkey_fallback", "to", "off"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("switch without a tap: %d %s", w.Code, w.Body)
+	}
+	ch := challenge(t, p.form("/dashboard/settings/switch", nil, "switch", "passkey_fallback", "to", "off", "pk_options", "1"))
+	if w := p.form("/dashboard/settings/switch", k.Get(ch, "pk_"), "switch", "passkey_fallback", "to", "off"); w.Code != http.StatusOK || !p.h.deps.Settings.Off(settings.PasskeyFallback) {
+		t.Fatalf("switch with a tap: %d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(p.audit.String(), `"action":"settings.change","path":"passkey_fallback"`) {
+		t.Fatalf("audit: %s", p.audit.String())
+	}
+}
+
+// Adding a passkey needs the one-time code or a tap of one already added,
+// never the password alone. The code works once; a wrong one is refused.
+func TestAddingNeedsTheCodeOrATap(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	code := p.code(t)
+	if w := p.form("/dashboard/passkeys/options", nil, "code", "AAAA-BBBB-CCCC"); w.Code != http.StatusForbidden {
+		t.Fatalf("wrong code: %d", w.Code)
+	}
+	first, w := p.add(t, "Phone", code, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("add with the code: %d %s", w.Code, w.Body)
+	}
+	if _, err := os.Stat(p.h.pk.codePath); !os.IsNotExist(err) {
+		t.Fatal("the code was not used up")
+	}
+	if !p.h.deps.Settings.On(settings.PasskeysRequired) {
+		t.Fatal("passkeys_required not saved")
+	}
+	if _, w := p.add(t, "Again", code, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("the code twice: %d", w.Code)
+	}
+	// The password never adds one, not even with the fallback on.
+	if w := p.form("/dashboard/passkeys/options", nil, "pk_password", "1"); w.Code != http.StatusForbidden {
+		t.Fatalf("password for adding: %d %s", w.Code, w.Body)
+	}
+	if _, w := p.add(t, "Laptop", "", first); w.Code != http.StatusOK {
+		t.Fatalf("add with a tap: %d %s", w.Code, w.Body)
+	}
+	if n := len(p.h.pk.store.List()); n != 2 {
+		t.Fatalf("%d passkeys", n)
+	}
+	log := p.audit.String()
+	for _, want := range []string{`"action":"dashboard.passkey_code","path":"made"`, `"action":"dashboard.passkey_code","path":"used"`, `"dashboard.auth":"one_time_code"`} {
+		if !strings.Contains(log, want) {
+			t.Errorf("audit lacks %s", want)
+		}
+	}
+	if len(p.notify.passkeyPings) < 3 {
+		t.Errorf("pings: %q", p.notify.passkeyPings)
+	}
+}
+
+// The last passkey stays; another goes with a tap and stops working at once.
+func TestRemovePasskeys(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	first := p.firstPasskey(t)
+	ch := challenge(t, p.form("/dashboard/passkeys/remove", nil, "id", hex.EncodeToString(first.ID), "pk_options", "1"))
+	if w := p.form("/dashboard/passkeys/remove", first.Get(ch, "pk_"), "id", hex.EncodeToString(first.ID)); w.Code != http.StatusConflict {
+		t.Fatalf("removing the last one: %d %s", w.Code, w.Body)
+	}
+	second, _ := p.add(t, "Laptop", "", first)
+	ch = challenge(t, p.form("/dashboard/passkeys/remove", nil, "id", hex.EncodeToString(first.ID), "pk_options", "1"))
+	if w := p.form("/dashboard/passkeys/remove", second.Get(ch, "pk_"), "id", hex.EncodeToString(first.ID)); w.Code != http.StatusOK {
+		t.Fatalf("remove: %d %s", w.Code, w.Body)
+	}
+	if w := p.tapShow(t, first, "shop/petstore"); w.Code != http.StatusForbidden {
+		t.Fatalf("a removed passkey still works: %d", w.Code)
+	}
+}
+
+// Changes to passkeys are logged first; without a log line nothing changes.
 func TestPasskeyChangesNeedTheAuditLog(t *testing.T) {
-	e := newSecretsEnv(t, revealOn, "")
-	p := withPasskey(t, e)
-	id := hex.EncodeToString(p.id)
-	e.h.deps.Audit = audit.NewWriterLogger(failingWriter{})
-	if w := e.post("/dashboard/passkeys/remove", "id", id); w.Code != http.StatusInternalServerError {
-		t.Fatalf("remove with a failing log: %d", w.Code)
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	first := p.firstPasskey(t)
+	second, _ := p.add(t, "Laptop", "", first)
+	p.h.deps.Audit = audit.NewWriterLogger(failingWriter{})
+	ch := challenge(t, p.form("/dashboard/passkeys/remove", nil, "id", hex.EncodeToString(first.ID), "pk_options", "1"))
+	if w := p.form("/dashboard/passkeys/remove", second.Get(ch, "pk_"), "id", hex.EncodeToString(first.ID)); w.Code != http.StatusInternalServerError {
+		t.Fatalf("remove with a failing log: %d %s", w.Code, w.Body)
 	}
-	e.h.deps.Audit = nil
-	if w := e.post("/dashboard/passkeys/remove", "id", id); w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("remove with no log: %d", w.Code)
-	}
-	if w := e.post("/dashboard/passkeys/add", "name", "x"); w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("add with no log: %d", w.Code)
-	}
-	if _, ok := e.h.pk.store.Find(p.id); !ok {
+	if _, ok := p.h.pk.store.Find(first.ID); !ok {
 		t.Fatal("passkey removed without an audit line")
+	}
+}
+
+// Signing in with a passkey starts a login the password was not typed for:
+// the password fallback still asks for it.
+func TestSignInWithAPasskey(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	if strings.Contains(p.do("GET", "/dashboard/login", nil).Body.String(), "passkey-signin") {
+		t.Fatal("sign-in offers a passkey before there is one")
+	}
+	k := p.firstPasskey(t)
+	if !strings.Contains(p.do("GET", "/dashboard/login", nil).Body.String(), "passkey-signin") {
+		t.Fatal("sign-in does not offer the passkey")
+	}
+	p.cookie = nil
+	ch := challenge(t, p.do("POST", "/dashboard/login/passkey/options", url.Values{}))
+	form := url.Values{"next": {"/dashboard/requests"}}
+	for f, v := range k.Get(ch, "") {
+		form.Set(f, v)
+	}
+	w := p.do("POST", "/dashboard/login/passkey", form)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"next":"/dashboard/requests"`) {
+		t.Fatalf("sign-in: %d %s", w.Code, w.Body)
+	}
+	p.newCookie(t, w)
+	p.csrf = csrfFromCookie(t, p.h, p.cookie)
+	if !strings.Contains(p.audit.String(), `"action":"dashboard.login","path":"login"`) || !strings.Contains(p.audit.String(), `"dashboard.auth":"passkey"`) {
+		t.Fatalf("audit: %s", p.audit.String())
+	}
+	if w := p.post("/dashboard/secrets/value", "path", "shop/petstore", "use", "show", "pk_password", "1"); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `"reauth":true`) {
+		t.Fatalf("fallback right after a passkey sign-in: %d %s", w.Code, w.Body)
+	}
+	// The same answer twice signs nobody in.
+	if w := p.do("POST", "/dashboard/login/passkey", form); w.Code != http.StatusForbidden {
+		t.Fatalf("replayed sign-in: %d", w.Code)
+	}
+}
+
+// A passkey file that can't be read keeps passkeys in force: the password
+// works only as the logged fallback, and the code starts a new file, keeping
+// the old one aside.
+func TestBrokenPasskeyFile(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	if err := os.WriteFile(p.h.deps.PasskeyPath, []byte("{not json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p.h.pk.store, p.h.pk.problem = nil, "damaged"
+	if w := p.showValue(); w.Code != http.StatusOK || !strings.Contains(p.audit.String(), "password_fallback") {
+		t.Fatalf("broken file, fallback on: %d %s", w.Code, w.Body)
+	}
+	p.h.pkFallback = false
+	if w := p.showValue(); w.Code != http.StatusForbidden {
+		t.Fatalf("broken file, fallback off: %d", w.Code)
+	}
+	if _, w := p.add(t, "Phone", p.code(t), nil); w.Code != http.StatusOK {
+		t.Fatalf("add with the code over a broken file: %d %s", w.Code, w.Body)
+	}
+	aside, _ := filepath.Glob(p.h.deps.PasskeyPath + ".corrupt-*")
+	if len(aside) != 1 || p.h.pk.store == nil || len(p.h.pk.store.List()) != 1 {
+		t.Fatalf("aside %v, store %v", aside, p.h.pk.store)
 	}
 }
 

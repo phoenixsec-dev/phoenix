@@ -159,8 +159,10 @@ type Deps struct {
 	Features func() settings.List
 	// ConfigPath is named on pages that say which setting to change.
 	ConfigPath string
-	// PasskeyPath is the passkey file; "" = no passkeys (passkeys.go). SPIKE.
-	PasskeyPath string
+	// PasskeyPath is the passkey file; "" = no passkeys (passkeys.go).
+	// PasskeyCodePath is where phoenix-server --passkey-code leaves the
+	// one-time code for adding one.
+	PasskeyPath, PasskeyCodePath string
 }
 
 // Handler serves the dashboard web UI.
@@ -178,7 +180,8 @@ type Handler struct {
 	cards      cardCache      // drawn request cards (requests.go)
 	trusted    []netip.Prefix // reverse proxies whose headers count (clientip.go)
 	hints      proxyHints
-	pk         passkeyState // passkeys.go (SPIKE)
+	pk         passkeyState // passkeys.go
+	pkFallback bool         // the config lets the password stand in for a passkey tap (tap.go)
 	mux        *http.ServeMux
 }
 
@@ -286,7 +289,7 @@ func New(cfg config.DashboardConfig, deps Deps) (*Handler, error) {
 	h.appRoutes()
 	h.secretRoutes()
 	h.settingsRoutes()
-	if err := h.passkeyRoutes(cfg.PasskeyOrigin); err != nil {
+	if err := h.passkeyRoutes(cfg); err != nil {
 		return nil, err
 	}
 
@@ -317,8 +320,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 	h.render(w, "login.html", map[string]interface{}{
-		"Error": r.URL.Query().Get("error"),
-		"Next":  safeNext(r.URL.Query().Get("next")),
+		"Error":   r.URL.Query().Get("error"),
+		"Next":    safeNext(r.URL.Query().Get("next")),
+		"Passkey": h.signInReady(r),
 	})
 }
 
@@ -344,12 +348,17 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.loginRL.recordSuccess(clientIP)
-	h.mintDashboardSession(w, r, clientIP, "dashboard.login")
+	if to, ok := h.mintDashboardSession(w, r, clientIP, "dashboard.login", true); ok {
+		http.Redirect(w, r, to, http.StatusSeeOther)
+	}
 }
 
 // mintDashboardSession creates a new dashboard cookie and records the login
 // in the login table, signing out the least recently used one if at the cap.
-func (h *Handler) mintDashboardSession(w http.ResponseWriter, r *http.Request, clientIP, auditAction string) {
+// password says the password was typed for it (a passkey sign-in did not, so
+// the password-only actions still ask for it). It returns where to go next;
+// false means it already answered with an error.
+func (h *Handler) mintDashboardSession(w http.ResponseWriter, r *http.Request, clientIP, auditAction string, password bool) (string, bool) {
 	now := time.Now()
 	nonce := randomHex(16)
 	payload := cookiePayload{
@@ -360,10 +369,14 @@ func (h *Handler) mintDashboardSession(w http.ResponseWriter, r *http.Request, c
 	cookie, err := h.signCookie(payload)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
+		return "", false
 	}
 
 	h.setLoginCookie(w, r, cookie, h.sessionTTL)
+	authAt, how := now, "password"
+	if !password {
+		authAt, how = time.Time{}, "passkey"
+	}
 
 	ua := r.UserAgent()
 	if len(ua) > 256 {
@@ -377,13 +390,13 @@ func (h *Handler) mintDashboardSession(w http.ResponseWriter, r *http.Request, c
 		UserAgent: ua,
 		IP:        clientIP,
 		Started:   now,
-		authAt:    now,
+		authAt:    authAt,
 		LastUsed:  now,
 		Expires:   time.Unix(payload.Exp, 0),
 	}, now)
 
 	if h.deps.Audit != nil {
-		h.deps.Audit.LogAllowedWithMetadata("dashboard@"+clientIP, auditAction, "login", clientIP, map[string]string{"dashboard.login": id})
+		h.deps.Audit.LogAllowedWithMetadata("dashboard@"+clientIP, auditAction, "login", clientIP, map[string]string{"dashboard.login": id, "dashboard.auth": how})
 		if evicted != nil {
 			h.deps.Audit.LogAllowed("dashboard@"+clientIP, "dashboard.login_evicted", evicted.ID, evicted.IP)
 		}
@@ -393,7 +406,7 @@ func (h *Handler) mintDashboardSession(w http.ResponseWriter, r *http.Request, c
 	if next := safeNext(r.FormValue("next")); next != "" {
 		to = next
 	}
-	http.Redirect(w, r, to, http.StatusSeeOther)
+	return to, true
 }
 
 // setLoginCookie sends a signed login cookie that lasts ttl.
