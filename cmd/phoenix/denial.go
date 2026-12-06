@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/phoenixsec/phoenix/internal/policy"
 )
 
 // Client side of the server's denial contract (internal/api/denial.go,
@@ -34,19 +36,24 @@ type ruleInfo struct {
 // for a caller that may change rules, the command that lets its address in,
 // with the MCP way on a line of its own. Each part is checked before it is
 // pasted: the address must parse, and the pattern is quoted as one shell
-// argument and left out when it could not be one (a leading dash, control or
-// invisible characters). nil when the denial names no rule this client knows.
+// argument and left out when it could not be one or the live change route
+// would refuse it (policy.CheckPattern). nil when the denial names no rule
+// this client knows.
 func ruleHint(ri ruleInfo) []string {
+	addr := net.ParseIP(ri.YourAddress)
+	from := ""
+	if addr != nil {
+		from = fmt.Sprintf(" (your address: %s)", addr)
+	}
 	switch ri.Rule {
 	case "sealed_only":
-		return []string{"rule: this path is only handed out sealed"}
+		return []string{"rule: this path is only handed out sealed" + from}
 	case "attestation":
-		return []string{"rule: an attestation rule on this path was not met"}
+		return []string{"rule: an attestation rule on this path was not met" + from}
 	case "source_address":
 	default:
 		return nil
 	}
-	addr := net.ParseIP(ri.YourAddress)
 	if addr == nil {
 		return []string{"rule: source address (only certain machines may read this path)"}
 	}
@@ -54,7 +61,7 @@ func ruleHint(ri ruleInfo) []string {
 	p := ri.RulePattern
 	cmd := fmt.Sprintf(`phoenix policy add-source-ip %s %s --reason "why"`, shellQuote(p), addr)
 	mcp := "or with MCP: phoenix_policy_rule op=add_source_ip"
-	if p == "" || strings.HasPrefix(p, "-") || cleanPath(p) != p {
+	if strings.HasPrefix(p, "-") || cleanPath(p) != p || policy.CheckPattern(p) != nil {
 		ri.RuleChange = ""
 	}
 	switch ri.RuleChange {
@@ -272,8 +279,10 @@ func formatRefError(ref, msg string, codes map[string]refDenial) string {
 	if code := cleanCode(d.Code); code != "" {
 		msg = fmt.Sprintf("[%s] %s", code, msg)
 	}
-	if hint := ruleHint(d.ruleInfo); hint != nil {
-		msg += "; " + strings.Join(hint, "; ")
+	msg = fmt.Sprintf("%s (next: %s)", msg, denialHintForPath(d.Code, d.NextStep, ref))
+	// Each rule line on its own, so a command in it can be copied whole.
+	for _, line := range ruleHint(d.ruleInfo) {
+		msg += "\n  " + line
 	}
-	return fmt.Sprintf("%s (next: %s)", msg, denialHintForPath(d.Code, d.NextStep, ref))
+	return msg
 }

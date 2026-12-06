@@ -248,7 +248,7 @@ func TestAuditDeniedDetailIsCapped(t *testing.T) {
 // The server's fix command carries the pattern as exactly one shell argument,
 // or is left out when it could not be one.
 func TestAddSourceIPCommandQuoting(t *testing.T) {
-	for _, p := range []string{"team's/*", "x'; rm -rf / #", "infra/*"} {
+	for _, p := range []string{"team's/*", "x';printf;'/*", "infra/*"} {
 		cmd := addSourceIPCommand(p, "192.0.2.1")
 		out, err := exec.Command("sh", "-c", `printf '%s\0' `+strings.TrimPrefix(cmd, "phoenix ")).Output()
 		if err != nil {
@@ -258,7 +258,7 @@ func TestAddSourceIPCommandQuoting(t *testing.T) {
 			t.Fatalf("pattern %q came back as %q", p, args)
 		}
 	}
-	for _, c := range [][2]string{{"-rf", "192.0.2.1"}, {"a\u202e/*", "192.0.2.1"}, {"infra/*", "$(id)"}} {
+	for _, c := range [][2]string{{"-rf", "192.0.2.1"}, {"a\u202e/*", "192.0.2.1"}, {"infra/*", "$(id)"}, {"team ops/*", "192.0.2.1"}} {
 		if cmd := addSourceIPCommand(c[0], c[1]); cmd != "" {
 			t.Fatalf("unsafe command made: %s", cmd)
 		}

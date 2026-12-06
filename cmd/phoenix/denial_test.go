@@ -255,7 +255,7 @@ func TestRuleHint(t *testing.T) {
 		t.Fatalf("asker: %s", admin)
 	}
 	// A pattern is pasted as exactly one shell argument, or not at all.
-	for _, p := range []string{"team's/*", "_ops/*", "équipe/*", strings.Repeat("a", 400) + "/*", "x'; rm -rf / #"} {
+	for _, p := range []string{"team's/*", "_ops/*", "équipe/*", strings.Repeat("a", 400) + "/*", "x';printf;'/*"} {
 		h := strings.Join(ruleHint(ruleInfo{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: p, RuleChange: "at_once"}), "\n")
 		_, cmd, ok := strings.Cut(h, "You may change rules: ")
 		if !ok {
@@ -280,7 +280,30 @@ func TestRuleHint(t *testing.T) {
 			t.Fatalf("unsafe hint: %s", h)
 		}
 	}
-	if got := formatRefError("phoenix://infra/db", "m", map[string]refDenial{"phoenix://infra/db": {Code: "SEALED_REQUIRED", NextStep: "use_exec", ruleInfo: ruleInfo{Rule: "sealed_only"}}}); !strings.Contains(got, "only handed out sealed") {
+	// A rule the live route would refuse (a space) gets no command.
+	if h := strings.Join(ruleHint(ruleInfo{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: "team ops/*", RuleChange: "at_once"}), "\n"); strings.Contains(h, "add-source-ip '") {
+		t.Fatalf("command for a pattern the live route refuses: %s", h)
+	}
+	// Per-ref errors (resolve, exec, verify, MCP): the command is a line of its
+	// own that a shell parses, for at_once and ask alike.
+	for _, change := range []string{"at_once", "ask"} {
+		out := formatRefError("phoenix://infra/db", "attestation required", map[string]refDenial{"phoenix://infra/db": {Code: "ATTESTATION_REQUIRED", NextStep: "ask_user",
+			ruleInfo: ruleInfo{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: "infra/*", RuleChange: change}}})
+		var cmd string
+		for _, line := range strings.Split(out, "\n") {
+			if _, after, ok := strings.Cut(line, ": phoenix policy add-source-ip"); ok {
+				cmd = "phoenix policy add-source-ip" + after
+			}
+		}
+		if cmd == "" {
+			t.Fatalf("%s: no command line in %q", change, out)
+		}
+		if err := exec.Command("sh", "-n", "-c", cmd).Run(); err != nil {
+			t.Fatalf("%s: %q does not parse: %v", change, cmd, err)
+		}
+	}
+	// Sealed-only says so, and shows the caller's address.
+	if got := formatRefError("phoenix://infra/db", "m", map[string]refDenial{"phoenix://infra/db": {Code: "SEALED_REQUIRED", NextStep: "use_exec", ruleInfo: ruleInfo{Rule: "sealed_only", YourAddress: "192.0.2.1"}}}); !strings.Contains(got, "only handed out sealed (your address: 192.0.2.1)") {
 		t.Fatalf("ref: %s", got)
 	}
 }

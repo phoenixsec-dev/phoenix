@@ -375,6 +375,22 @@ func TestRequestFromBlockedAddressRefused(t *testing.T) {
 	}
 }
 
+// A request from an address nobody knows is not let past an address rule.
+func TestRequestFromUnknownAddressRefused(t *testing.T) {
+	e := newGrantEnv(t)
+	e.srv.SetPolicy(blockOtherAddresses(t))
+	req := httptest.NewRequest("POST", "/v1/access-requests", strings.NewReader(`{"paths":["infra/other"],"reason":"r"}`))
+	req.Header.Set("Authorization", "Bearer "+courierTok)
+	req.RemoteAddr = ""
+	w := httptest.NewRecorder()
+	e.srv.ServeHTTP(w, req)
+	expect(t, w, http.StatusForbidden, CodeAddressNotAllowed)
+	l := expect(t, e.do("GET", "/v1/access-requests", approverTok, ""), http.StatusOK, "")
+	if rs := l["requests"].([]any); len(rs) != 0 {
+		t.Fatalf("a request was filed: %v", rs)
+	}
+}
+
 // A request filed before the rule blocked its address cannot be approved. The
 // check is on the address that asked, not the approver's, and the answer
 // says so. An approval already given is not reported as failed.
@@ -382,7 +398,7 @@ func TestApproveRefusedWhenAddressNowBlocked(t *testing.T) {
 	e := newGrantEnv(t)
 	id := e.request(t, courierTok, "infra/other")
 	done := e.request(t, courierTok, "infra/b2/app-key")
-	e.approve(t, done, "")
+	gid := e.approve(t, done, "")
 	e.srv.SetPolicy(blockOtherAddresses(t))
 	// From the allowed address the approver itself would pass; the agent's would not.
 	d := expect(t, e.do("POST", "/v1/access-requests/"+id+"/approve", approverTok, "", "RemoteAddr: 10.9.9.9"), http.StatusForbidden, CodeAddressNotAllowed)
@@ -395,8 +411,9 @@ func TestApproveRefusedWhenAddressNowBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.srv.SetPolicy(pe)
-	if w := e.do("POST", "/v1/access-requests/"+done+"/approve", approverTok, ""); w.Code == http.StatusForbidden {
-		t.Fatalf("replayed approval reported as refused: %s", failBody(w.Body.String()))
+	m := expect(t, e.do("POST", "/v1/access-requests/"+done+"/approve", approverTok, ""), http.StatusOK, "")
+	if m["grant_id"] != gid {
+		t.Fatalf("replayed approval = %v, want grant %s", m, gid)
 	}
 }
 

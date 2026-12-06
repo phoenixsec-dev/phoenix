@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/phoenixsec/phoenix/internal/acl"
@@ -420,16 +419,12 @@ func (s *Server) ruleChangeFor(info *authInfo, pattern string) (string, string) 
 }
 
 // addSourceIPCommand is the command that adds ip to the rule on pattern, with
-// pattern quoted for a POSIX shell, or "" when it can't be one safe argument
-// (a leading dash, a control or invisible character) or ip is not an address.
+// pattern quoted for a POSIX shell, or "" when the live change route would
+// refuse the pattern (policy.CheckPattern: spaces, control or invisible
+// characters, too long), it starts with a dash, or ip is not an address.
 func addSourceIPCommand(pattern, ip string) string {
-	if pattern == "" || strings.HasPrefix(pattern, "-") || net.ParseIP(ip) == nil {
+	if strings.HasPrefix(pattern, "-") || policy.CheckPattern(pattern) != nil || net.ParseIP(ip) == nil {
 		return ""
-	}
-	for _, r := range pattern {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			return ""
-		}
 	}
 	return fmt.Sprintf(`phoenix policy add-source-ip %s %s --reason "why"`, shellQuote(pattern), ip)
 }

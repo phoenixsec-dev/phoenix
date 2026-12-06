@@ -181,7 +181,7 @@ func Widens(before, after []Permission) bool {
 	// A wildcard covers a read right (audit, status) only with admin: their
 	// list counts only when written on exactly that path (AuthorizeExact).
 	exactOnly := func(path string, act Action) bool {
-		return act != ActionAdmin && (path == PathAudit || path == PathStatus)
+		return act == ActionList && (path == PathAudit || path == PathStatus)
 	}
 	covered := func(path string, act Action) bool {
 		for _, p := range []string{path, "*", "**"} {

@@ -125,6 +125,11 @@ func WithSourceIPs(pattern string, before *Rule, ips []string) (*Rule, error) {
 	return &after, nil
 }
 
+// CheckPattern reports whether a live change would accept p as a rule's
+// pattern. A denial offers its fix command only for such a pattern: a rule
+// loaded from a hand-written file may hold one the live route refuses.
+func CheckPattern(p string) error { return checkPattern(p) }
+
 // checkPattern refuses a path pattern the rules can't match the way they look,
 // with the check access request patterns use (one wildcard, at the end).
 func checkPattern(p string) error {

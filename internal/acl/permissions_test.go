@@ -198,6 +198,7 @@ func TestWidens(t *testing.T) {
 		{perms("**", ActionList), perms("status", ActionList), true},
 		{perms("audit", ActionList), perms("audit", ActionList), false},
 		{perms("**", ActionAdmin), perms("status", ActionList), false},
+		{perms("**", ActionWrite), perms("audit", ActionWrite), false}, // only list is exact-only
 	} {
 		if got := Widens(c.before, c.after); got != c.want {
 			t.Errorf("Widens(%v, %v) = %v", c.before, c.after, got)

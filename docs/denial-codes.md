@@ -72,9 +72,11 @@ show it.
 With `rule_pattern`, the phoenix CLI and MCP server suggest
 `phoenix policy add-source-ip '<pattern>' <your_address> --reason "why"`
 (MCP: `phoenix_policy_rule` `op=add_source_ip`), which adds that one address and
-keeps the rest of the rule. The pattern is quoted as one shell argument; when it
-can't be one (a leading dash, a control or invisible character) no command is
-given.
+keeps the rest of the rule. The pattern is quoted as one shell argument, on a line
+of its own. No command is given when the pattern starts with a dash or is one
+the live change route would refuse (a space, a control or invisible character,
+too long: a rule written into the policy file by hand); an operator changes
+that rule in the file.
 
 ## Next steps
 
@@ -184,7 +186,7 @@ Returned by `/v1/access-requests*` and `/v1/grants*` (see
 | `SESSION_CANNOT_REQUEST` | 403 | `request_use` if the request could succeed under the current settings, else `ask_user` | Sent with a `phxs_` session token; resend with the agent's own bearer token |
 | `REQUESTS_DISABLED` | 501 | `ask_user` | The feature is off in the config or on the Settings page (or this server has no grant store) |
 | `REQUESTS_DEGRADED` | 503 | `ask_user` | The grants file could not be saved or was quarantined |
-| `NOT_REQUESTABLE` | 403 | `ask_user` | A path matches `deny_paths` (also re-checked at approval) |
+| `NOT_REQUESTABLE` | 403 | `ask_user` | For a secret, a path matches `deny_paths` (the never-ask list). For an SSH login, logins are off or the machine is not configured. Also re-checked at approval |
 | `ADDRESS_NOT_ALLOWED` | 403 | `ask_user` | A path's policy rule (`source_ip`) does not allow the address the request comes from, so no approval could make it work; nobody is asked. Also re-checked at approval, against the address that asked |
 | `ALREADY_ALLOWED` | 409 | `none` | The ACL already allows every requested path |
 | `SEAL_KEY_NOT_REGISTERED` | 400 | `ask_user` | `require_sealed` is on, the agent has no registered seal key and the request brought none |
