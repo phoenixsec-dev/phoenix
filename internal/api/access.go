@@ -1221,7 +1221,7 @@ func (s *Server) approveRequest(id, approver, ip string, apiApprover bool, label
 		for _, p := range check {
 			if _, blocked := s.sourceBlocked(p, rq.SourceIP); blocked && rq.Status == grant.StatusPending {
 				return reject(CodeAddressNotAllowed, fmt.Sprintf("%s asked from %s, and a rule on %s does not let that address read it, so a yes would not let it read the secret. "+
-					"The rule has to change instead (phoenix policy add-source-ip)", rq.Agent, rq.SourceIP, p), http.StatusForbidden)
+					"The rule has to change instead", rq.Agent, rq.SourceIP, p), http.StatusForbidden)
 			}
 		}
 		if cfg.RequireSealed && rq.SealKey == "" && !s.hasSealKey(rq.Agent) {

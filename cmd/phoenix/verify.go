@@ -120,7 +120,13 @@ func cmdVerify(args []string) error {
 			problem = "no value returned by server"
 		}
 		if problem != "" {
-			fmt.Printf("%-50s FAIL (%s)\n", displayRef(ref), problem)
+			// A rule hint adds lines; they follow the bracket, so a command
+			// on one of them copies whole.
+			first, rest, _ := strings.Cut(problem, "\n")
+			fmt.Printf("%-50s FAIL (%s)\n", displayRef(ref), first)
+			if rest != "" {
+				fmt.Println(rest)
+			}
 			failCount++
 		} else {
 			fmt.Printf("%-50s OK\n", ref)

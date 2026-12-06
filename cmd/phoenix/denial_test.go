@@ -257,11 +257,11 @@ func TestRuleHint(t *testing.T) {
 	// A pattern is pasted as exactly one shell argument, or not at all.
 	for _, p := range []string{"team's/*", "_ops/*", "équipe/*", strings.Repeat("a", 400) + "/*", "x';printf;'/*"} {
 		h := strings.Join(ruleHint(ruleInfo{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: p, RuleChange: "at_once"}), "\n")
-		_, cmd, ok := strings.Cut(h, "You may change rules: ")
-		if !ok {
-			t.Fatalf("no command for %q: %s", p, h)
+		lines := strings.Split(h, "\n")
+		if len(lines) < 2 || !strings.HasPrefix(lines[1], "phoenix policy add-source-ip ") {
+			t.Fatalf("no command line for %q: %s", p, h)
 		}
-		cmd, _, _ = strings.Cut(cmd, "\n")
+		cmd := lines[1]
 		out, err := exec.Command("sh", "-c", `printf '%s\0' `+strings.TrimPrefix(cmd, "phoenix ")).Output()
 		if err != nil {
 			t.Fatalf("sh on %q: %v", cmd, err)
@@ -289,10 +289,11 @@ func TestRuleHint(t *testing.T) {
 	for _, change := range []string{"at_once", "ask"} {
 		out := formatRefError("phoenix://infra/db", "attestation required", map[string]refDenial{"phoenix://infra/db": {Code: "ATTESTATION_REQUIRED", NextStep: "ask_user",
 			ruleInfo: ruleInfo{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: "infra/*", RuleChange: change}}})
+		// The whole displayed line, indent and all, is the command.
 		var cmd string
 		for _, line := range strings.Split(out, "\n") {
-			if _, after, ok := strings.Cut(line, ": phoenix policy add-source-ip"); ok {
-				cmd = "phoenix policy add-source-ip" + after
+			if strings.HasPrefix(strings.TrimSpace(line), "phoenix policy add-source-ip ") {
+				cmd = line
 			}
 		}
 		if cmd == "" {

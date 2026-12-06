@@ -439,7 +439,7 @@ func addressRemediation(d ruleDetail) string {
 	if cmd := addSourceIPCommand(d.RulePattern, d.YourAddress); d.RuleChange != "" && cmd != "" {
 		return "you may change rules: " + cmd
 	}
-	return "ask the user: a person, or an agent allowed to change rules, adds this address with phoenix policy add-source-ip"
+	return "ask the user or Phoenix operator to change the rule"
 }
 
 // denyAttestation audits and writes the denial for a request that did not
@@ -537,7 +537,7 @@ func capDenialDetail(s string) string {
 // caller's own address, never the allowed ones.
 func addressNotAllowedDetail(path, ip string) string {
 	return fmt.Sprintf("your address (%s) may not read %s: a rule lets only certain machine addresses read it, and no approval can get past that, so nobody was asked. "+
-		"The rule has to change instead (phoenix policy add-source-ip)", ip, path)
+		"The rule has to change instead; ask the user", ip, path)
 }
 
 // neverAskDetail says why a request for a deny_paths path was refused.

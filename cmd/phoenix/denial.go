@@ -66,11 +66,11 @@ func ruleHint(ri ruleInfo) []string {
 	}
 	switch ri.RuleChange {
 	case "at_once":
-		return []string{hint + " You may change rules: " + cmd, mcp}
+		return []string{hint + " You may change rules, with:", cmd, mcp}
 	case "ask":
-		return []string{hint + " You may ask for a rule change (a person approves it on the Requests page): " + cmd, mcp}
+		return []string{hint + " You may ask for a rule change (a person approves it on the Requests page), with:", cmd, mcp}
 	}
-	return []string{hint + " A person, or an agent allowed to change rules, can add it (phoenix policy add-source-ip)."}
+	return []string{hint + " The rule has to change; ask the user or Phoenix operator."}
 }
 
 // shellQuote quotes s as one POSIX shell argument, whatever it holds.
