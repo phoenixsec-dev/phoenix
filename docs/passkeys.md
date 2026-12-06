@@ -105,7 +105,7 @@ A thief with your phone still needs your fingerprint, face or the phone's PIN.
 Remove that passkey from another device.
 
 If the passkey file can't be read (damaged, or written by a newer Phoenix), the
-page says why. Adding a passkey with a code then puts the old file aside (as
+page says why. Adding a passkey with a code then moves the old file aside (as
 `dashboard-passkeys.json.corrupt-<time>`) and starts a new one.
 
 ## The password fallback
@@ -151,7 +151,7 @@ tab, the password comes first with the passkey under it.
 | `dashboard.login` | Signed in; metadata `dashboard.auth`: `password` or `passkey`. A refused passkey sign-in is denied with reason `passkey_<why>` |
 | `dashboard.passkey` | A tap for one action (metadata `dashboard.action`, path = the secret, request or switch), or refused with the reason: `challenge` (too slow or used twice), `origin`, `rp_id`, `no_user_verification`, `signature`, `counter`, `unknown_passkey`, `malformed` |
 | `dashboard.passkey_fallback` | The password used instead of a tap (allowed, pinged), or refused with `fallback_off` |
-| `dashboard.passkey_add` / `dashboard.passkey_remove` | A passkey added or removed (metadata `dashboard.auth`: `passkey` or `one_time_code`); pinged |
+| `dashboard.passkey_add` / `dashboard.passkey_remove` | A passkey added (metadata `dashboard.auth`: `passkey` or `one_time_code`) or removed (`passkey`, `one_time_code` or `password_fallback`); pinged |
 | `dashboard.passkey_code` | A code was made (path `made`, logged and pinged within 15 seconds of the server seeing it), used (`used`), or a typed one refused (`wrong`, `expired`, `none`, `rate_limited`) |
 
 The secret and Settings lines of an action done after a tap carry

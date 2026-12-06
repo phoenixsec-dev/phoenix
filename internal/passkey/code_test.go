@@ -111,3 +111,21 @@ func privateDir(t *testing.T) string {
 	}
 	return dir
 }
+
+// A used code the disk did not confirm allows nothing (R3-03).
+func TestUnconfirmedCodeAllowsNothing(t *testing.T) {
+	path := filepath.Join(privateDir(t), "code.json")
+	if _, err := MakeCode(path, "root", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := ReadCode(path)
+	old := syncDir
+	t.Cleanup(func() { syncDir = old })
+	syncDir = func(string) error { return errors.New("injected") }
+	if err := ConsumeCode(path, info.Hash); !errors.Is(err, ErrCodeUnconfirmed) {
+		t.Fatalf("unconfirmed: %v", err)
+	}
+	if _, err := ReadCode(path); !errors.Is(err, ErrNoCode) {
+		t.Fatal("the code is still there")
+	}
+}

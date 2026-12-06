@@ -602,6 +602,9 @@ func TestTapPurposeGroupsFields(t *testing.T) {
 		{"description": {"x"}, "url": {""}},
 		{"description": {"x", "", ""}},
 		{"description": {"x"}, "_csrf": {"other"}}, // the token is not covered: same as the second
+		// Shared one tap with the third under the old encoding, where an empty
+		// value also ended a field:
+		{"description": {"x", "", "url", ""}},
 	}
 	seen := map[string]int{}
 	for i, f := range forms {
@@ -687,5 +690,26 @@ func TestStartOverMakesTheFileOurs(t *testing.T) {
 	}
 	if st, err := passkey.OpenStore(p.h.deps.PasskeyPath); err != nil || len(st.List()) != 1 {
 		t.Fatalf("the next start can't read it: %v", err)
+	}
+}
+
+// Starting over from a broken file saves passkeys_required first: if it
+// can't be saved, the broken file stays where it is and the code is not used,
+// so a restart can't find passkeys off (R3-01).
+func TestStartOverSavesRequiredFirst(t *testing.T) {
+	p := withPasskeys(t, newSecretsEnv(t, revealOn, ""))
+	if err := os.WriteFile(p.h.deps.PasskeyPath, []byte("{not json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p.h.pk.store, p.h.pk.problem = nil, "damaged"
+	p.h.deps.Settings = settings.Open(filepath.Join(p.dir, "missing", "dashboard-settings.json"))
+	if _, w := p.add(t, "Phone", p.code(t), nil); w.Code != http.StatusInternalServerError {
+		t.Fatalf("add with settings that can't be saved: %d %s", w.Code, w.Body)
+	}
+	if b, _ := os.ReadFile(p.h.deps.PasskeyPath); string(b) != "{not json" {
+		t.Fatal("the broken file was moved before passkeys_required was saved")
+	}
+	if _, err := passkey.ReadCode(p.h.pk.codePath); err != nil {
+		t.Fatal("the code was used up")
 	}
 }

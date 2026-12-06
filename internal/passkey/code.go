@@ -161,16 +161,30 @@ func ConsumeCode(path, hash string) error {
 	if err != nil || info.Hash != hash {
 		// A newer code goes back, unless an even newer one is there; the
 		// copy aside goes only once it is back (or superseded).
-		if lerr := os.Link(aside, path); lerr == nil || errors.Is(lerr, fs.ErrExist) {
+		lerr := os.Link(aside, path)
+		if lerr == nil || errors.Is(lerr, fs.ErrExist) {
 			os.Remove(aside)
 		}
 		if err != nil {
 			return err
 		}
+		if lerr != nil && !errors.Is(lerr, fs.ErrExist) {
+			return errors.New("a new one-time code was made meanwhile and could not be put back; make another")
+		}
 		return errors.New("a new one-time code was made meanwhile; use that one")
 	}
-	// It is used up from here on, whether or not the disk confirms it.
+	// It is used up from here on. Unless the disk confirms that, nothing may
+	// be done with it: after a power cut it could be back.
 	os.Remove(aside)
-	fsutil.SyncDir(filepath.Dir(path))
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("%w: %v", ErrCodeUnconfirmed, err)
+	}
 	return nil
 }
+
+// ErrCodeUnconfirmed: the code is used up, but the disk did not confirm it,
+// so nothing was done with it. A new code is needed.
+var ErrCodeUnconfirmed = errors.New("the one-time code is used up, but the disk did not confirm it, so nothing was done; make a new code")
+
+// syncDir is fsutil.SyncDir; tests replace it to inject a failure.
+var syncDir = fsutil.SyncDir

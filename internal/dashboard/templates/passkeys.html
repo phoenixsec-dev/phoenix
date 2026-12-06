@@ -12,7 +12,7 @@
 </div>
 {{else}}
 {{if .Problem}}
-<div class="flash flash-error flash-sticky" id="passkeys-problem">The passkey file can't be read: {{.Problem}}. {{if .Fallback}}Until it is fixed, the password does what a tap does, logged and pinged.{{else}}Until it is fixed, opening, changing and approving are closed.{{end}} A one-time code from the server's owner starts a new passkey file (the old one is kept aside).</div>
+<div class="flash flash-error flash-sticky" id="passkeys-problem">The passkey file can't be read: {{.Problem}}. {{if .Fallback}}Until it is fixed, the password does what a tap does, logged and pinged.{{else}}Until it is fixed, opening, changing and approving are closed.{{end}} A one-time code from the server's owner starts a new passkey file (the old one is moved aside).</div>
 {{end}}
 {{if not .Here}}
 <div class="flash flash-info flash-sticky" id="passkeys-elsewhere">Passkeys work only at <a href="{{.Origin}}/dashboard/passkeys">{{.Origin}}</a>. This page was opened at another address.</div>

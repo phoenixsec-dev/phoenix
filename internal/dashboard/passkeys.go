@@ -462,10 +462,23 @@ func (h *Handler) handlePasskeyAdd(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	fresh := st == nil
+	// "Required" is saved before anything else: before the passkey (a crash
+	// between the two leaves it required with no passkey, which the code
+	// fixes, never the other way) and before a broken file is moved aside
+	// (without the file, this switch is what keeps passkeys in force). Then
+	// it must really be on the disk.
+	if h.deps.Settings == nil {
+		writeError(w, http.StatusServiceUnavailable, "The passkey was not added: there is no settings file.")
+		return
+	}
+	if err := h.deps.Settings.Set(settings.PasskeysRequired, true); err != nil && (fresh || !errors.Is(err, fsutil.ErrDirSyncFailed)) {
+		log.Printf("dashboard: saving that passkeys are required: %v", err)
+		writeError(w, http.StatusInternalServerError, "The passkey was not added: the settings file could not be saved.")
+		return
+	}
 	if fresh {
-		// Only the code gets past a file that can't be read: a copy of it is
-		// kept aside and a new file started, which this passkey is the first
-		// of. The old file stays where it is until the new one replaces it.
+		// Only the code gets past a file that can't be read: it is moved
+		// aside and a new file started, which this passkey is the first of.
 		var aside string
 		var err error
 		if st, aside, err = h.startOverPasskeys(); err != nil {
@@ -486,15 +499,6 @@ func (h *Handler) handlePasskeyAdd(w http.ResponseWriter, r *http.Request) {
 		}
 		h.deps.Audit.LogAllowedWithMetadata("dashboard@"+ip, "dashboard.passkey_code", "used", ip, meta)
 	}
-	// "Required" is saved before the passkey: a crash between the two leaves
-	// it required with no passkey, which the code fixes, never the other way.
-	if h.deps.Settings != nil {
-		if err := h.deps.Settings.Set(settings.PasskeysRequired, true); err != nil && !errors.Is(err, fsutil.ErrDirSyncFailed) {
-			log.Printf("dashboard: saving that passkeys are required: %v", err)
-			writeError(w, http.StatusInternalServerError, "The passkey was not added: the settings file could not be saved."+usedUp(code))
-			return
-		}
-	}
 	// The audit line comes first, as for a value: no line, no change.
 	md := map[string]string{"passkey.backup_eligible": fmt.Sprint(c.BackupEligible), "passkey.backed_up": fmt.Sprint(c.BackedUp)}
 	for k, v := range meta {
@@ -512,10 +516,8 @@ func (h *Handler) handlePasskeyAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil || errors.Is(err, fsutil.ErrDirSyncFailed) {
 		h.pingPasskey(r, l, "A passkey was added on the dashboard: "+name+".")
-	} else if code.Hash != "" {
-		err = fmt.Errorf("%w; the one-time code is used up, so make a new one", err)
 	}
-	h.passkeySaved(w, err, "added", "dashboard.passkey_add", name, ip, r)
+	h.passkeySaved(w, err, "added", "dashboard.passkey_add", name, ip, meta, code)
 }
 
 // fullText answers an add when all 20 places are taken.
@@ -529,11 +531,12 @@ func usedUp(code passkey.CodeInfo) string {
 	return " The one-time code is used up: make a new one."
 }
 
-// startOverPasskeys keeps a copy of a passkey file that can't be read under
-// the quarantine name the data path checks reserve (a hard link, which never
-// replaces anything), and returns a new empty store whose first save
-// replaces the old file. Anything but a regular file at the path is left for
-// the owner. Called with pk.mu held.
+// startOverPasskeys moves a passkey file that can't be read aside, under the
+// quarantine name the data path checks reserve, and returns a new empty store
+// for the path. A rename needs only the folder's rights, so it works on a file
+// another account owns too, and the new file is the server's own. Never over
+// an existing name; anything but a regular file at the path is left for the
+// owner. The caller saved passkeys_required first. Called with pk.mu held.
 func (h *Handler) startOverPasskeys() (*passkey.Store, string, error) {
 	path := fsutil.RealPath(h.deps.PasskeyPath)
 	fi, err := os.Lstat(path)
@@ -548,28 +551,21 @@ func (h *Handler) startOverPasskeys() (*passkey.Store, string, error) {
 	}
 	for i := int64(0); i < 100; i++ {
 		aside := fmt.Sprintf("%s.corrupt-%d", path, time.Now().UnixNano()+i)
-		err := os.Link(path, aside)
-		if err == nil {
-			// A file another account owns or could write is not left at the
-			// path: the new one would take its owner from it.
-			if fi.Mode().Perm()&0022 != 0 || !fsutil.TrustedOwner(fi) {
-				if err := os.Remove(path); err != nil {
-					return nil, "", fmt.Errorf("removing the old passkey file: %w", err)
-				}
-			}
-			return passkey.NewStore(path), aside, nil
+		if _, err := os.Lstat(aside); !errors.Is(err, os.ErrNotExist) {
+			continue // taken (or can't tell): never replace it
 		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, "", fmt.Errorf("keeping a copy of the old passkey file: %w", err)
+		if err := os.Rename(path, aside); err != nil {
+			return nil, "", fmt.Errorf("moving the old passkey file aside: %w", err)
 		}
+		return passkey.NewStore(path), aside, nil
 	}
-	return nil, "", errors.New("no free name to keep a copy of the old passkey file")
+	return nil, "", errors.New("no free name to move the old passkey file to")
 }
 
 // passkeySaved answers an add or remove that was already logged. A failure
 // gets its own audit line, so the log never shows a change that didn't
 // happen without saying so.
-func (h *Handler) passkeySaved(w http.ResponseWriter, err error, done, action, name, ip string, r *http.Request) {
+func (h *Handler) passkeySaved(w http.ResponseWriter, err error, done, action, name, ip string, meta map[string]string, code passkey.CodeInfo) {
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
@@ -579,20 +575,16 @@ func (h *Handler) passkeySaved(w http.ResponseWriter, err error, done, action, n
 			"warning": "The passkey was " + done + ", but the disk did not confirm the save. After a power cut, check this page again."})
 	default:
 		log.Printf("dashboard: passkey not %s: %v", done, err)
-		if aerr := h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, action, name, ip, "save_failed", h.auditMeta(r)); aerr != nil {
+		if aerr := h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, action, name, ip, "save_failed", meta); aerr != nil {
 			log.Printf("dashboard: audit write failed: passkey %q logged as %s but not saved: %v", name, done, aerr)
 		}
-		writeError(w, http.StatusInternalServerError, "The passkey was not "+done+": "+err.Error()+".")
+		writeError(w, http.StatusInternalServerError, "The passkey was not "+done+": "+err.Error()+"."+usedUp(code))
 	}
 }
 
 // handlePasskeyRemove: POST /dashboard/passkeys/remove with id (hex). The last
 // one stays: with none, only the one-time code gets back in.
 func (h *Handler) handlePasskeyRemove(w http.ResponseWriter, r *http.Request) {
-	if h.pk.rp != nil && !h.atPasskeyOrigin(r) {
-		writeError(w, http.StatusConflict, "Passkeys work only at "+h.pk.rp.Origin+".")
-		return
-	}
 	l, ok := h.currentLogin(r)
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "You are signed out.")
@@ -602,6 +594,11 @@ func (h *Handler) handlePasskeyRemove(w http.ResponseWriter, r *http.Request) {
 	meta["dashboard.login"] = l.ID
 	var code passkey.CodeInfo
 	if typed := r.PostFormValue("code"); typed != "" {
+		// The code is typed on the Passkeys page, at the passkeys' address.
+		if h.pk.rp != nil && !h.atPasskeyOrigin(r) {
+			writeError(w, http.StatusConflict, "Passkeys work only at "+h.pk.rp.Origin+".")
+			return
+		}
 		if code, ok = h.checkCode(w, r, l, typed); !ok {
 			return
 		}
@@ -639,7 +636,7 @@ func (h *Handler) handlePasskeyRemove(w http.ResponseWriter, r *http.Request) {
 		h.deps.Audit.LogAllowedWithMetadata("dashboard@"+ip, "dashboard.passkey_code", "used", ip, meta)
 	}
 	if err := h.deps.Audit.LogAllowedWithMetadata("dashboard@"+ip, "dashboard.passkey_remove", k.Name, ip, meta); err != nil {
-		writeError(w, http.StatusInternalServerError, "The audit log can't be written, so the passkey was not removed.")
+		writeError(w, http.StatusInternalServerError, "The audit log can't be written, so the passkey was not removed."+usedUp(code))
 		return
 	}
 	err = st.Remove(id)
@@ -651,7 +648,7 @@ func (h *Handler) handlePasskeyRemove(w http.ResponseWriter, r *http.Request) {
 	if err == nil || errors.Is(err, fsutil.ErrDirSyncFailed) {
 		h.pingPasskey(r, l, "A passkey was removed on the dashboard: "+k.Name+".")
 	}
-	h.passkeySaved(w, err, "removed", "dashboard.passkey_remove", k.Name, ip, r)
+	h.passkeySaved(w, err, "removed", "dashboard.passkey_remove", k.Name, ip, meta, code)
 }
 
 // signInPurpose is the purpose of a sign-in challenge: no login yet.
