@@ -354,6 +354,25 @@ func (a *ACL) Authorize(agentName string, secretPath string, action Action) erro
 	return agent.authorize(secretPath, action)
 }
 
+// AuthorizeExact is Authorize counting only a rule written on exactly path,
+// never a wildcard one. A read right such as "audit:list" uses it, so that a
+// rule like "*:list", which is about secret names, does not quietly open the
+// audit log too.
+func (a *ACL) AuthorizeExact(agentName, path string, action Action) error {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	agent, ok := a.config.Agents[agentName]
+	if !ok {
+		return ErrAccessDenied
+	}
+	for _, perm := range agent.Permissions {
+		if perm.Path == path && hasAction(perm.Actions, action) {
+			return nil
+		}
+	}
+	return ErrAccessDenied
+}
+
 // authorize checks the agent's own rules.
 func (agent Agent) authorize(secretPath string, action Action) error {
 	for _, perm := range agent.Permissions {

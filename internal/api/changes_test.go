@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -218,6 +219,110 @@ func TestChangeAuditLine(t *testing.T) {
 		if strings.Contains(string(data), tok) {
 			t.Errorf("the audit log holds %q", tok)
 		}
+	}
+}
+
+// audit:list and status:list let an identity read the audit log and the
+// status, granted live like any permission, without *:admin. A wildcard list
+// rule does not count, and neither right reaches anything else.
+func TestAuditAndStatusReadRight(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	if err := e.srv.acl.AddAgent("lister", "lister-token", []acl.Permission{{Path: "*", Actions: []acl.Action{acl.ActionList}}, {Path: "**", Actions: []acl.Action{acl.ActionList}}}); err != nil {
+		t.Fatal(err)
+	}
+	get := func(who, path string) (int, string) {
+		code, _, body := e.call(who, "GET", path, nil)
+		return code, body
+	}
+	for _, who := range []string{"ops", "lister"} {
+		for _, path := range []string{"/v1/audit", "/v1/status"} {
+			if code, body := get(who, path); code != 403 || !strings.Contains(body, ":list") {
+				t.Fatalf("%s %s before: %d %s", who, path, code, body)
+			}
+		}
+	}
+	// An identity that may change permissions and lists every name still
+	// waits for a person before it reads the log: *:list is not audit:list.
+	if err := e.srv.acl.UpdateAgent("ops", "ops-token", []acl.Permission{
+		{Path: "agents", Actions: []acl.Action{acl.ActionAdmin}}, {Path: "policy", Actions: []acl.Action{acl.ActionAdmin}},
+		{Path: "**", Actions: []acl.Action{acl.ActionList}}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, body := e.perms("ops", "ops", "add", "audit", acl.ActionList); code != 202 {
+		t.Fatalf("self-grant of audit:list over **:list: %d %s", code, body)
+	}
+	if code, _, body := e.perms("admin", "ops", "add", "audit", acl.ActionList); code != 200 {
+		t.Fatalf("grant audit:list: %d %s", code, body)
+	}
+	if code, _, body := e.perms("admin", "ops", "add", "status", acl.ActionList); code != 200 {
+		t.Fatalf("grant status:list: %d %s", code, body)
+	}
+	for _, path := range []string{"/v1/audit", "/v1/status"} {
+		code, body := get("ops", path)
+		if code != 200 {
+			t.Fatalf("ops %s after: %d %s", path, code, body)
+		}
+		for _, leak := range []string{"sha256:", "ops-token", "token_hash"} {
+			if strings.Contains(body, leak) {
+				t.Errorf("%s answer holds %q", path, leak)
+			}
+		}
+	}
+	// Reading is all it gives.
+	if err := e.srv.acl.AddAgent("auditor", "auditor-token", []acl.Permission{{Path: "audit", Actions: []acl.Action{acl.ActionList}}, {Path: "status", Actions: []acl.Action{acl.ActionList}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/v1/audit", "/v1/status"} {
+		if code, body := get("auditor", path); code != 200 {
+			t.Fatalf("auditor %s: %d %s", path, code, body)
+		}
+	}
+	for _, path := range []string{"/v1/agents", "/v1/sessions?agent=ops", "/v1/policy/rules"} {
+		if code, body := get("auditor", path); code == 200 {
+			t.Errorf("auditor reached %s: %s", path, body)
+		}
+	}
+}
+
+// add_source_ip widens the address list of one rule and leaves the rest of
+// it alone; it never makes a rule where there was no address limit.
+func TestPolicyAddSourceIP(t *testing.T) {
+	e := newChangeEnv(t, config.PermissionChangesConfig{})
+	add := func(who, path string, rule map[string]any) (int, string) {
+		code, _, body := e.call(who, "POST", "/v1/policy/rules", map[string]any{"op": "add_source_ip", "path": path, "rule": rule})
+		return code, body
+	}
+	ip := func(a string) map[string]any { return map[string]any{"source_ip": []string{a}} }
+	if code, body := add("ops", "app/*", ip("198.51.100.7")); code != 400 || !strings.Contains(body, "use set") {
+		t.Fatalf("no rule yet: %d %s", code, body)
+	}
+	if code, _, body := e.call("ops", "POST", "/v1/policy/rules", map[string]any{"op": "set", "path": "app/*", "rule": map[string]any{"source_ip": []string{"192.0.2.1"}, "require_sealed": true}}); code != 200 {
+		t.Fatalf("set: %d %s", code, body)
+	}
+	if code, body := add("asker", "app/*", ip("198.51.100.7")); code != 202 {
+		t.Fatalf("asker: %d %s", code, body)
+	}
+	if code, body := add("ops", "app/*", map[string]any{"source_ip": []string{"198.51.100.7"}, "require_sealed": true}); code != 400 {
+		t.Fatalf("other fields: %d %s", code, body)
+	}
+	if code, body := add("ops", "app/*", ip("not-an-ip")); code != 400 {
+		t.Fatalf("bad address: %d %s", code, body)
+	}
+	if code, body := add("ops", "app/*", ip("198.51.100.7")); code != 200 {
+		t.Fatalf("ops: %d %s", code, body)
+	}
+	r := e.srv.policy.Rule("app/*")
+	if r == nil || !slices.Equal(r.AllowedIPs, []string{"192.0.2.1", "198.51.100.7"}) || !r.RequireSealed {
+		t.Fatalf("rule after add = %+v", r)
+	}
+	if code, _, _ := e.call("ops", "POST", "/v1/policy/rules", map[string]any{"op": "add_source_ip", "path": "app/*", "rule": ip("192.0.2.1")}); code != 200 {
+		t.Fatalf("re-adding: %d", code)
+	}
+	if r := e.srv.policy.Rule("app/*"); len(r.AllowedIPs) != 2 {
+		t.Fatalf("an address was added twice: %v", r.AllowedIPs)
+	}
+	if code, _ := add("worker", "app/*", ip("203.0.113.9")); code != 403 {
+		t.Fatalf("worker: %d", code)
 	}
 }
 

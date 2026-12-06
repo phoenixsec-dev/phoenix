@@ -248,7 +248,7 @@ func main() {
 		err = cmdStatus(args)
 	case "policy":
 		if len(args) < 1 {
-			fmt.Fprintln(os.Stderr, "usage: phoenix policy <rules|set|remove|show|test>")
+			fmt.Fprintln(os.Stderr, "usage: phoenix policy <rules|show|set|add-source-ip|remove|test>")
 			os.Exit(1)
 		}
 		switch args[0] {
@@ -258,6 +258,8 @@ func main() {
 			err = cmdPolicySet(args[1:])
 		case "remove":
 			err = cmdPolicyRemove(args[1:])
+		case "add-source-ip":
+			err = cmdPolicyAddSourceIP(args[1:])
 		case "show":
 			err = cmdPolicyShow(args[1:])
 		case "test":
@@ -411,15 +413,16 @@ Usage:
                                               not a hostile command; values under 4 bytes are not
                                               redacted; exit code is passed through
   phoenix verify <file> [--dry-run]           Check phoenix:// refs in file are resolvable
-  phoenix status                              Show server health, secrets, agents, policy
+  phoenix status                              Show server health, secrets, agents, policy (status:list)
   phoenix policy rules                        The rules for secrets in force on the server
   phoenix policy set <path> [--source-ip ip,cidr] [--require-sealed] [--allow-unseal]
+  phoenix policy add-source-ip <path> <ip>    Let one more address read; keeps the rest of the rule
   phoenix policy remove <path>                Change a rule live (no restart); at once or waits for a person
   phoenix changes [-n N]                      Permission and rule changes: waiting and applied
   phoenix changes status <chr_id>             Has a person answered a change you asked for?
   phoenix changes undo <chg_id>               Undo one change, if nothing changed the same thing since
   phoenix reload <acl|policy>                 Load a hand-edited acl.json or policy file without a restart
-  phoenix policy show <path>                  Show attestation requirements for path (local file)
+  phoenix policy show <path> [--file f]       The rule that applies to path (live; --file: a policy file)
   phoenix policy test -a <agent> -i <ip> [-t time] <p>  Dry-run attestation check
   phoenix rotate-master                       Rotate master encryption key
   phoenix emergency get <path> --data-dir <d> [--confirm]  Break-glass offline secret retrieval
@@ -2156,38 +2159,73 @@ func cmdKeypairShow(args []string) error {
 	return nil
 }
 
+// cmdPolicyShow: phoenix policy show <secret-path> [--file policy.json].
+// Without --file it shows the rule in force on the server for that path (as
+// phoenix policy rules does for all of them; it needs admin or ask on
+// "policy"). --file reads a policy file instead, for checking one offline.
 func cmdPolicyShow(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: phoenix policy show <secret-path>")
+	usage := errors.New("usage: " + cmdSpecs["policy show"].usage)
+	var path, file string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--file":
+			// An empty value must not quietly switch to the live server.
+			if i+1 >= len(args) || args[i+1] == "" {
+				return usage
+			}
+			file = args[i+1]
+			i++
+		default:
+			if path != "" {
+				return usage
+			}
+			path = strings.TrimPrefix(args[i], "phoenix://")
+		}
 	}
-	path := args[0]
-
-	policyPath := os.Getenv("PHOENIX_POLICY")
-	if policyPath == "" {
-		return fmt.Errorf("PHOENIX_POLICY environment variable not set")
+	if path == "" {
+		return usage
 	}
-
-	data, err := os.ReadFile(policyPath)
-	if err != nil {
-		return fmt.Errorf("reading policy file: %w", err)
+	var pe *policy.Engine
+	if file != "" {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return fmt.Errorf("reading policy file: %w", err)
+		}
+		if pe, err = policy.Load(data); err != nil {
+			return fmt.Errorf("loading policy: %w", err)
+		}
+	} else {
+		if os.Getenv("PHOENIX_POLICY") != "" {
+			// It used to be read here; say so rather than ignore it.
+			fmt.Fprintln(os.Stderr, `Note: policy show no longer reads PHOENIX_POLICY; this is the server's live rule. For the file: phoenix policy show <path> --file "$PHOENIX_POLICY"`)
+		}
+		if err := requireAuth(); err != nil {
+			return err
+		}
+		var v struct {
+			Rules map[string]policy.Rule `json:"rules"`
+		}
+		if err := ownJSON("GET", "/v1/policy/rules", nil, &v); err != nil {
+			return err
+		}
+		data, err := json.Marshal(map[string]any{"attestation": v.Rules})
+		if err != nil {
+			return err
+		}
+		if pe, err = policy.Load(data); err != nil {
+			return fmt.Errorf("reading the server's rules: %w", err)
+		}
 	}
-
-	pe, err := policy.Load(data)
-	if err != nil {
-		return fmt.Errorf("loading policy: %w", err)
-	}
-	if len(pe.Rules()) == 0 {
-		fmt.Printf("No attestation policies configured.\n")
-		return nil
-	}
-
 	rule, pattern := pe.RuleFor(path)
 	if rule == nil {
-		fmt.Printf("No attestation policy matches path %q\n", path)
+		fmt.Printf("No rule matches %s: no address or sealing limit applies to it.\n", cleanPath(path))
 		return nil
 	}
-	fmt.Printf("Pattern: %s\n", pattern)
+	fmt.Printf("Pattern: %s\n", cleanPath(pattern))
 	printPolicyRule(rule)
+	if rule.AllowUnseal {
+		fmt.Printf("  allow_unseal: true\n")
+	}
 	return nil
 }
 

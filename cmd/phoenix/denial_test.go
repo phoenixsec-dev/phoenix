@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -238,4 +239,72 @@ func captureStderr(t *testing.T, fn func()) string {
 	fn()
 	w.Close()
 	return <-done
+}
+
+// An address-rule denial is told in our words: the caller's address, and the
+// command only for a caller allowed to change rules, with checked parts.
+func TestRuleHint(t *testing.T) {
+	plain := formatDenialForPath(serverDenial{Code: "ATTESTATION_REQUIRED", Detail: "d", NextStep: "ask_user",
+		ruleInfo: ruleInfo{Rule: "source_address", YourAddress: "192.0.2.1"}}, "  ", "infra/db")
+	if !strings.Contains(plain, "rule: source address; yours is 192.0.2.1") || strings.Contains(plain, "phoenix policy add-source-ip '") {
+		t.Fatalf("plain: %s", plain)
+	}
+	admin := formatDenialForPath(serverDenial{Code: "ATTESTATION_REQUIRED", Detail: "d", NextStep: "ask_user",
+		ruleInfo: ruleInfo{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: "infra/*", RuleChange: "ask"}}, "  ", "infra/db")
+	if !strings.Contains(admin, `phoenix policy add-source-ip 'infra/*' 192.0.2.1 --reason "why"`+"\n") || !strings.Contains(admin, "Requests page") || !strings.Contains(admin, "\n  or with MCP:") {
+		t.Fatalf("asker: %s", admin)
+	}
+	// A pattern is pasted as exactly one shell argument, or not at all.
+	for _, p := range []string{"team's/*", "_ops/*", "équipe/*", strings.Repeat("a", 400) + "/*", "x';printf;'/*"} {
+		h := strings.Join(ruleHint(ruleInfo{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: p, RuleChange: "at_once"}), "\n")
+		lines := strings.Split(h, "\n")
+		if len(lines) < 2 || !strings.HasPrefix(lines[1], "phoenix policy add-source-ip ") {
+			t.Fatalf("no command line for %q: %s", p, h)
+		}
+		cmd := lines[1]
+		out, err := exec.Command("sh", "-c", `printf '%s\0' `+strings.TrimPrefix(cmd, "phoenix ")).Output()
+		if err != nil {
+			t.Fatalf("sh on %q: %v", cmd, err)
+		}
+		args := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+		if len(args) != 6 || args[2] != p || args[3] != "192.0.2.1" {
+			t.Fatalf("pattern %q came back as %q", p, args)
+		}
+	}
+	for _, ri := range []ruleInfo{
+		{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: "-rf", RuleChange: "at_once"},
+		{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: "a\u202e/*", RuleChange: "at_once"},
+		{Rule: "source_address", YourAddress: "$(id)", RulePattern: "infra/*", RuleChange: "at_once"},
+	} {
+		if h := strings.Join(ruleHint(ri), "\n"); strings.Contains(h, "$(id)") || strings.Contains(h, "add-source-ip '") {
+			t.Fatalf("unsafe hint: %s", h)
+		}
+	}
+	// A rule the live route would refuse (a space) gets no command.
+	if h := strings.Join(ruleHint(ruleInfo{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: "team ops/*", RuleChange: "at_once"}), "\n"); strings.Contains(h, "add-source-ip '") {
+		t.Fatalf("command for a pattern the live route refuses: %s", h)
+	}
+	// Per-ref errors (resolve, exec, verify, MCP): the command is a line of its
+	// own that a shell parses, for at_once and ask alike.
+	for _, change := range []string{"at_once", "ask"} {
+		out := formatRefError("phoenix://infra/db", "attestation required", map[string]refDenial{"phoenix://infra/db": {Code: "ATTESTATION_REQUIRED", NextStep: "ask_user",
+			ruleInfo: ruleInfo{Rule: "source_address", YourAddress: "192.0.2.1", RulePattern: "infra/*", RuleChange: change}}})
+		// The whole displayed line, indent and all, is the command.
+		var cmd string
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "phoenix policy add-source-ip ") {
+				cmd = line
+			}
+		}
+		if cmd == "" {
+			t.Fatalf("%s: no command line in %q", change, out)
+		}
+		if err := exec.Command("sh", "-n", "-c", cmd).Run(); err != nil {
+			t.Fatalf("%s: %q does not parse: %v", change, cmd, err)
+		}
+	}
+	// Sealed-only says so, and shows the caller's address.
+	if got := formatRefError("phoenix://infra/db", "m", map[string]refDenial{"phoenix://infra/db": {Code: "SEALED_REQUIRED", NextStep: "use_exec", ruleInfo: ruleInfo{Rule: "sealed_only", YourAddress: "192.0.2.1"}}}); !strings.Contains(got, "only handed out sealed (your address: 192.0.2.1)") {
+		t.Fatalf("ref: %s", got)
+	}
 }

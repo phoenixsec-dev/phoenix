@@ -798,7 +798,7 @@ func (s *Server) checkSessionScope(w http.ResponseWriter, r *http.Request, info 
 		jsonDeniedStep(w, "access_denied", CodeScopeExceeded,
 			fmt.Sprintf("path %q is outside session scope for role %q", path, info.SessionRole),
 			"request a session with a role that includes this namespace",
-			s.denialNextStep(info, CodeScopeExceeded, path, "read_value"), http.StatusForbidden)
+			s.denialNextStep(info, CodeScopeExceeded, path, "read_value", ip), http.StatusForbidden)
 		return false
 	}
 	return true
@@ -1319,9 +1319,8 @@ func (s *Server) handleAuditQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Only admin agents can query the audit log
-	if err := s.authorize(info, "audit", acl.ActionAdmin); err != nil {
-		jsonError(w, "access denied: admin required", http.StatusForbidden)
+	if !s.mayRead(info, acl.PathAudit) {
+		jsonError(w, `access denied: reading the audit log needs "audit:list" (or admin)`, http.StatusForbidden)
 		return
 	}
 
@@ -1366,7 +1365,11 @@ func (s *Server) handleAuditQuery(w http.ResponseWriter, r *http.Request) {
 	// before it found `limit` matches; older entries may exist.
 	// identity_filters: this server knows who, host and authority, so a client
 	// can tell a filtered answer from an older server's unfiltered one.
-	jsonOK(w, map[string]interface{}{"entries": res.Entries, "truncated": res.Truncated, "identity_filters": true})
+	entries := res.Entries
+	if s.authorize(info, acl.PathAudit, acl.ActionAdmin) != nil {
+		entries = readerEntries(entries)
+	}
+	jsonOK(w, map[string]interface{}{"entries": entries, "truncated": res.Truncated, "identity_filters": true})
 }
 
 // maxAuditQueryLimit caps how many entries one GET /v1/audit returns.
@@ -1963,7 +1966,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		if dec.Reason != "" {
 			s.auditDenied(r, info, "resolve", path, ip, dec.Reason)
 			code, msg := resolveDenial(dec.Reason)
-			denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value"))
+			denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value", ip))
 			continue
 		}
 		if dec.Grant != nil && dec.Grant.SealedOnly && sealKey == nil {
@@ -1975,7 +1978,10 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		// Attestation policy check (per-ref)
 		if err := s.attestFull(r, path, info, sealKey != nil); err != nil {
 			s.auditDeniedDetail(r, info, "resolve", path, ip, "attestation", err.Error())
-			deny(refStr, attestationDenialCode(err), "attestation required")
+			// The errors string stays as it always was; error_codes carry the rule.
+			code := attestationDenialCode(err)
+			errors[refStr] = "attestation required"
+			errorCodes[refStr] = refDenial{Code: code, NextStep: nextStepFor(code), ruleDetail: s.policyRuleDetail(info, err, ip)}
 			continue
 		}
 
@@ -1988,7 +1994,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 			if dec.Grant != nil && !s.grantsOn() { // switched off during the read
 				s.auditDenied(r, info, "dry-resolve", path, ip, reasonRequestsOff)
 				code, msg := resolveDenial(reasonRequestsOff)
-				denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value"))
+				denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value", ip))
 				continue
 			}
 			if err != nil {
@@ -2017,7 +2023,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		if dec.Grant != nil && !s.grantsOn() { // as in the dry run above
 			s.auditDenied(r, info, "resolve", path, ip, reasonRequestsOff)
 			code, msg := resolveDenial(reasonRequestsOff)
-			denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value"))
+			denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value", ip))
 			continue
 		}
 		if err != nil {
@@ -2068,7 +2074,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 			if reasons[i] != "" {
 				s.auditDenied(r, info, "resolve", d.path, ip, reasons[i])
 				code, msg := resolveDenial(reasons[i])
-				denyStep(d.ref, code, msg, s.denialNextStep(info, code, d.path, "read_value"))
+				denyStep(d.ref, code, msg, s.denialNextStep(info, code, d.path, "read_value", ip))
 			}
 		}
 		for _, d := range deliveries {
@@ -2100,6 +2106,42 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, resp)
 }
 
+// mayRead reports whether info may read the audit log (acl.PathAudit) or the
+// server status (acl.PathStatus): admin there, as always (so *:admin), or list
+// on exactly that path. list is read-only: neither answer holds a secret
+// value, a token or a token hash, and these routes change nothing. A wildcard
+// list rule does not count (see acl.AuthorizeExact). Sessions and machine
+// sockets never get here: authenticate refuses them.
+func (s *Server) mayRead(info *authInfo, path string) bool {
+	if s.authorize(info, path, acl.ActionAdmin) == nil {
+		return true
+	}
+	return s.acl.AuthorizeExact(info.Agent, path, acl.ActionList) == nil && s.loginEnded(info) == ""
+}
+
+// readerEntries is entries as a reader with only list (audit:list,
+// status:list) may see them: an agent's seal public key in a grant line is
+// shown as its fingerprint. Presenting that key is what require_sealed asks
+// for, so a token alone must not be able to look it up (sealKeyFingerprint).
+// Admin there sees the lines as they are.
+func readerEntries(entries []audit.Entry) []audit.Entry {
+	out := make([]audit.Entry, len(entries))
+	for i, e := range entries {
+		if key, ok := e.Metadata["seal_public_key"]; ok {
+			md := maps.Clone(e.Metadata)
+			delete(md, "seal_public_key")
+			fp := sealKeyFingerprint(key)
+			if fp == "" {
+				fp = "hidden"
+			}
+			md["seal_key_fingerprint"] = fp
+			e.Metadata = md
+		}
+		out[i] = e
+	}
+	return out
+}
+
 // handleStatus returns a comprehensive server status overview.
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	info, err := s.authenticate(r)
@@ -2108,9 +2150,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Only admin agents can view full status
-	if err := s.authorize(info, "status", acl.ActionAdmin); err != nil {
-		jsonError(w, "access denied: admin required", http.StatusForbidden)
+	if !s.mayRead(info, acl.PathStatus) {
+		jsonError(w, `access denied: the server status needs "status:list" (or admin)`, http.StatusForbidden)
 		return
 	}
 
@@ -2158,6 +2199,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	// Recent audit
 	entries, err := audit.Query(s.auditPath, audit.QueryOptions{Limit: 5})
 	if err == nil && len(entries) > 0 {
+		if s.authorize(info, acl.PathStatus, acl.ActionAdmin) != nil {
+			entries = readerEntries(entries)
+		}
 		status["recent_audit"] = entries
 	}
 

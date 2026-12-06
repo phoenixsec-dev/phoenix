@@ -419,14 +419,17 @@ func TestKeyForAnAllowedSealedPath(t *testing.T) {
 	}
 	e.srv.SetPolicy(pe)
 	expect(t, e.do("POST", "/v1/access-requests", freshTok, askBody("", "infra/other")), http.StatusConflict, CodeAlreadyAllowed)
-	// From an address the policy refuses, a key would not help, and the answer
-	// must not say that the path is sealed.
+	// From an address the policy refuses, a key would not help: the machine
+	// rule wins, and the answer must not say that the path is sealed.
 	both, err := policy.Load([]byte(`{"attestation": {"infra/**": {"require_sealed": true, "source_ip": ["10.9.9.9"]}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.srv.SetPolicy(both)
-	expect(t, e.do("POST", "/v1/access-requests", freshTok, askBody(e.sealPub, "infra/other")), http.StatusConflict, CodeAlreadyAllowed)
+	d := expect(t, e.do("POST", "/v1/access-requests", freshTok, askBody(e.sealPub, "infra/other")), http.StatusForbidden, CodeAddressNotAllowed)
+	if detail, _ := d["detail"].(string); strings.Contains(detail, "seal") {
+		t.Fatalf("detail mentions sealing: %q", detail)
+	}
 	e.srv.SetPolicy(pe)
 	e.approve(t, e.ask(t, e.sealPub, "infra/other"), `{"seal_public_key":"`+e.sealPub+`"}`)
 	if got := e.openSealed(t, e.sealedGet("infra/other", freshTok)); got != "other-secret-value" {
@@ -684,4 +687,34 @@ func TestKeyWhenSealingIsNotRequired(t *testing.T) {
 	if e.keyOf(t, "fresh") != e.sealPub {
 		t.Fatal("not registered")
 	}
+}
+
+// A reader with only audit:list or status:list never sees a seal public key in
+// the log: a token alone must not be able to look its key up. Admin there does.
+func TestAuditReaderSeesNoSealKey(t *testing.T) {
+	e := newKeyEnv(t)
+	e.ask(t, e.sealPub, "infra/other") // the request line carries the key it brings
+	if err := e.srv.acl.AddAgent("auditor", "auditor-token", []acl.Permission{
+		{Path: "audit", Actions: []acl.Action{acl.ActionList}}, {Path: "status", Actions: []acl.Action{acl.ActionList}}}); err != nil {
+		t.Fatal(err)
+	}
+	fp := sealKeyFingerprint(e.sealPub)
+	for _, path := range []string{"/v1/audit", "/v1/status"} {
+		body := expect200Body(t, e.do("GET", path, "auditor-token", ""))
+		if strings.Contains(body, e.sealPub) || !strings.Contains(body, fp) {
+			t.Fatalf("%s as audit/status:list: key shown or fingerprint missing", path)
+		}
+	}
+	if body := expect200Body(t, e.do("GET", "/v1/audit", adminTok, "")); !strings.Contains(body, e.sealPub) {
+		t.Fatal("admin no longer sees the log as it is")
+	}
+}
+
+// expect200Body checks for 200 and returns the body.
+func expect200Body(t *testing.T, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, failBody(w.Body.String()))
+	}
+	return w.Body.String()
 }

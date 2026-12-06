@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/policy"
 )
 
@@ -109,15 +111,35 @@ func TestAttestationDenialDetailGoesToAuditOnly(t *testing.T) {
 	}
 	srv.SetPolicy(p)
 
-	req := httptest.NewRequest("GET", "/v1/secrets/secure/key", nil)
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	w := httptest.NewRecorder()
-	srv.ServeHTTP(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("status %d, want 403", w.Code)
+	if err := srv.acl.AddAgent("plain", "plain-token", []acl.Permission{{Path: "secure/*", Actions: []acl.Action{acl.ActionReadValue}}}); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(w.Body.String(), "secure/*") || strings.Contains(w.Body.String(), "10.9.9.9") {
-		t.Fatalf("response leaks policy text: %s", failBody(w.Body.String()))
+	get := func(tok string) map[string]string {
+		req := httptest.NewRequest("GET", "/v1/secrets/secure/key", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("status %d, want 403", w.Code)
+		}
+		if strings.Contains(w.Body.String(), "10.9.9.9") {
+			t.Fatalf("response lists an allowed address: %s", failBody(w.Body.String()))
+		}
+		return decodeDenial(t, w)
+	}
+	// Anyone is told the kind of rule and their own address, not the rule.
+	d := get("plain-token")
+	if d["rule"] != policy.KindSourceAddress || d["your_address"] != "192.0.2.1" || !strings.Contains(d["detail"], "192.0.2.1") {
+		t.Fatalf("plain denial = %v", d)
+	}
+	if d["rule_pattern"] != "" || d["rule_change"] != "" || strings.Contains(d["remediation"], "secure/*") {
+		t.Fatalf("plain denial names the rule: %v", d)
+	}
+	// A caller that may change rules (and could read them anyway) gets the command.
+	d = get(adminToken)
+	if d["rule_pattern"] != "secure/*" || d["rule_change"] != "at_once" ||
+		!strings.Contains(d["remediation"], "phoenix policy add-source-ip 'secure/*' 192.0.2.1") {
+		t.Fatalf("admin denial = %v", d)
 	}
 
 	entries, _ := queryAPIAuditEntries(t, srv, adminToken)
@@ -168,10 +190,10 @@ func TestResolveErrorCodesForMixedRefs(t *testing.T) {
 		t.Fatalf("%d values", len(resp.Values))
 	}
 	want := map[string]refDenial{
-		"phoenix://other/hidden": {CodeACLDenied, NextAskUser},
-		"phoenix://test/locked":  {CodeSealedRequired, NextUseExec},
-		"phoenix://test/missing": {CodeNotFound, NextNone},
-		"not-a-ref":              {CodeInvalidRef, NextNone},
+		"phoenix://other/hidden": {Code: CodeACLDenied, NextStep: NextAskUser},
+		"phoenix://test/locked":  {Code: CodeSealedRequired, NextStep: NextUseExec, ruleDetail: ruleDetail{Rule: policy.KindSealedOnly, YourAddress: "192.0.2.1"}},
+		"phoenix://test/missing": {Code: CodeNotFound, NextStep: NextNone},
+		"not-a-ref":              {Code: CodeInvalidRef, NextStep: NextNone},
 	}
 	if len(resp.ErrorCodes) != len(want) {
 		t.Fatalf("error_codes = %v, want %v", resp.ErrorCodes, want)
@@ -220,5 +242,28 @@ func TestAuditDeniedDetailIsCapped(t *testing.T) {
 	}
 	if short := capDenialDetail("short"); short != "short" {
 		t.Fatalf("short detail changed: %q", short)
+	}
+}
+
+// The server's fix command carries the pattern as exactly one shell argument,
+// or is left out when it could not be one.
+func TestAddSourceIPCommandQuoting(t *testing.T) {
+	for _, p := range []string{"team's/*", "x';printf;'/*", "infra/*"} {
+		cmd := addSourceIPCommand(p, "192.0.2.1")
+		out, err := exec.Command("sh", "-c", `printf '%s\0' `+strings.TrimPrefix(cmd, "phoenix ")).Output()
+		if err != nil {
+			t.Fatalf("sh on %q: %v", cmd, err)
+		}
+		if args := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"); len(args) != 6 || args[2] != p {
+			t.Fatalf("pattern %q came back as %q", p, args)
+		}
+	}
+	for _, c := range [][2]string{{"-rf", "192.0.2.1"}, {"a\u202e/*", "192.0.2.1"}, {"infra/*", "$(id)"}, {"team ops/*", "192.0.2.1"}} {
+		if cmd := addSourceIPCommand(c[0], c[1]); cmd != "" {
+			t.Fatalf("unsafe command made: %s", cmd)
+		}
+	}
+	if r := addressRemediation(ruleDetail{Rule: policy.KindSourceAddress, YourAddress: "192.0.2.1", RulePattern: "-rf", RuleChange: "at_once"}); strings.Contains(r, "-rf") {
+		t.Fatalf("remediation pastes an unsafe pattern: %s", r)
 	}
 }

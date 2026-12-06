@@ -1620,7 +1620,11 @@ func TestAttestationSourceIPOnResolve(t *testing.T) {
 	json.NewDecoder(w.Body).Decode(&resp)
 	errors, _ := resp["errors"].(map[string]interface{})
 	if errors["phoenix://infra/db-pass"] != "attestation required" {
-		t.Fatal("expected attestation required error")
+		t.Fatal("the legacy errors string changed")
+	}
+	codes, _ := resp["error_codes"].(map[string]interface{})
+	if d, _ := codes["phoenix://infra/db-pass"].(map[string]interface{}); d["rule"] != "source_address" || d["your_address"] != "192.0.2.50" {
+		t.Fatalf("error_codes entry = %v", d)
 	}
 
 	// Resolve from allowed IP — should succeed

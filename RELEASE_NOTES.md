@@ -35,6 +35,57 @@ Phoenix stores only its public half. See docs/passkeys.md.
 **Downgrading:** a Phoenix before this release ignores the passkey files, so
 the dashboard goes back to the password alone.
 
+### Changed: a request can't get around a machine rule
+
+A policy rule with `source_ip` says where a secret may be read from. Before,
+an agent on a machine the rule blocked could still ask for the secret, a person
+could say yes, and the read failed anyway. Now the rule wins:
+
+- Such a request is refused at once with `ADDRESS_NOT_ALLOWED`, naming the
+  agent's own address (never the allowed ones). No card, no ping.
+- A denial no longer suggests `phoenix request` for a path the caller's
+  address can't read.
+- A waiting request the rule now blocks is refused when someone answers it.
+- To let a new machine in, change the rule (`phoenix policy add-source-ip`);
+  an agent with `policy: ask` sends that to the Requests page.
+- `require_sealed` rules don't block requests: they are about how a value is
+  delivered, not where, and still apply to every read with a grant.
+- A grant made before this that the rule blocks stays until it runs out, but
+  every read with it is refused, as before.
+
+### Changed: denials say plainly what blocked a read
+
+- A read refused by a policy rule now says which kind of rule
+  (`rule: source_address`, `sealed_only` or `attestation`) and, for an address
+  rule, your own address (every policy denial carries `your_address`): "a rule on this path lets only certain machine
+  addresses read it, and yours (192.0.2.1) is not one of them". It never lists
+  the allowed addresses. The code is still `ATTESTATION_REQUIRED`.
+- An identity with `admin` or `ask` on `policy` is also given the exact command:
+  `phoenix policy add-source-ip '<pattern>' <your address>`.
+- **New:** `phoenix policy add-source-ip <path> <ip,...>` (MCP:
+  `phoenix_policy_rule` `op=add_source_ip`) adds addresses to a rule and keeps
+  the rest of it, so nobody has to know or retype the list.
+- A request refused by `deny_paths` says the path is on the server's never-ask
+  list in its config, and that only a person changes that list.
+- `phoenix policy show <path>` shows the live rule from the server (needs
+  `admin` or `ask` on `policy`), like `phoenix policy rules`. The old file mode
+  is `--file <policy.json>`; `PHOENIX_POLICY` is no longer read by `show`, and
+  it says so when the variable is set. `phoenix policy test` is unchanged.
+
+### New: a read-only right for the audit log and status
+
+`audit:list` lets an identity read the audit log (`phoenix audit`), and
+`status:list` the server status (`phoenix status`), without `*:admin`. Give them
+live: `phoenix agent permissions <name> add "audit:list;status:list"`.
+
+- They only read: neither answer holds a secret value, a token or a hash. An
+  agent's seal public key in a request line shows as its fingerprint to them.
+- Only a rule on exactly `audit` or `status` counts; `*:list` does not open the
+  log. `audit:admin`, `status:admin` and `*:admin` work as before.
+- Listing or ending other agents' sessions and machine admin still need `admin`
+  on `sessions` and `machines`.
+- A refusal now says which right is missing instead of "admin required".
+
 ## v0.27.1 (2026-11-30)
 
 In short: the dashboard shows every time in your own time zone and says when
