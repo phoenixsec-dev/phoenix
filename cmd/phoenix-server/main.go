@@ -273,6 +273,10 @@ func main() {
 		if err != nil {
 			log.Fatalf("loading attestation policy: %v", err)
 		}
+		// A request-only secret nobody may ask for could never be read.
+		if err := pe.DeadEnds(cfg.AccessRequestsSettings().DenyPaths); err != nil {
+			log.Fatalf("loading attestation policy: %v", err)
+		}
 		srv.SetPolicy(pe)
 		log.Printf("  Policy: %s (%d rules)", cfg.Policy.Path, len(pe.Rules()))
 	}
@@ -571,6 +575,9 @@ func runCheckConfig(path string) error {
 	}
 	if cfg.Policy.Path != "" {
 		pe, err := policy.LoadFile(cfg.Policy.Path)
+		if err == nil {
+			err = pe.DeadEnds(cfg.AccessRequestsSettings().DenyPaths)
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("policy %s: %w", cfg.Policy.Path, err))
 		} else {

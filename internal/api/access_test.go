@@ -786,7 +786,7 @@ func TestSessionCannotUseOrRequestGrant(t *testing.T) {
 func TestPolicyCheckUnsealTruthTable(t *testing.T) {
 	e := newGrantEnv(t)
 	e.addSessions(t)
-	pe, err := policy.Load([]byte(`{"attestation":{"infra/*":{"allow_unseal":true},"dev/**":{"allow_unseal":true},"dev/locked":{"allow_unseal":false}}}`))
+	pe, err := policy.Load([]byte(`{"attestation":{"infra/*":{"allow_unseal":true},"dev/**":{"allow_unseal":true},"dev/locked":{"allow_unseal":false},"dev/vault":{"allow_unseal":true,"request_only":true}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -807,6 +807,7 @@ func TestPolicyCheckUnsealTruthTable(t *testing.T) {
 	}{
 		{"ACL + allow_unseal", courierTok, "dev/db", true},
 		{"ACL + allow_unseal false", courierTok, "dev/locked", false},
+		{"ACL + allow_unseal, request-only", courierTok, "dev/vault", false},
 		{"ACL + no rule", "admin-token", "elsewhere/x", false},
 		{"active grant never unseals", courierTok, "infra/other", false},
 		{"no access", courierTok, "prod/x", false},
