@@ -73,6 +73,12 @@ phoenix agent permissions helper   add "agents:ask;policy:ask"
   page only ever switches towards asking: the config file allows; the page
   switches within it.
 
+- **It takes `request_only` off a rule for secrets.** Removing such a rule,
+  setting it without `request_only`, undoing the change that added it, or
+  reloading a hand-edited policy file that drops it always waits for a person,
+  even for `admin` on `policy` with `self_widen: "live"`. Adding `request_only`
+  is live. See [request-only secrets](policy-and-attestation.md#request-only-secrets).
+
 An agent that may create identities can still create a new one with more than
 itself (that is what `agents: admin` means). Give `ask` instead of `admin` to an
 agent you don't trust with that.
@@ -102,6 +108,7 @@ phoenix agent permissions courier set    "app/*:list,read_value;logs/**:list"
 phoenix policy rules
 phoenix policy set "app/*" --source-ip 192.0.2.10,10.0.0.0/24 --require-sealed
 phoenix policy add-source-ip "app/*" 192.0.2.44   # one more address; the rest stays
+phoenix policy set "cloud/root-token" --request-only  # only an approved request reads it
 phoenix policy show app/db                        # the rule that applies to one path
 phoenix policy remove "app/*"
 

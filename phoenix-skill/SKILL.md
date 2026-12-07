@@ -290,6 +290,7 @@ phoenix policy rules
 phoenix policy set "app/*" --source-ip 192.0.2.10,10.0.0.0/24 --require-sealed --reason "why"
 phoenix policy add-source-ip "app/*" 192.0.2.44 --reason "why"    # keeps the rest
 phoenix policy remove "app/*"
+phoenix policy set "cloud/root-token" --request-only --reason "why"  # only an approved request reads it
 ```
 
 MCP: `phoenix_permissions`, `phoenix_policy_rule`, `phoenix_changes`,
@@ -301,7 +302,8 @@ The answer says which happened:
   (or `policy`).
 - `Asked` with a `chr_...` id: a person approves it on the dashboard's Requests
   page, and it says why it waits (you have `ask`, not `admin`; it gives you more
-  than you have; or every change waits right now). Tell the user in chat what you
+  than you have; it takes `request_only` off a rule, which always needs a person;
+  or every change waits right now). Tell the user in chat what you
   asked for, then check with `phoenix changes status chr_...`. Do not ask again,
   and do not look for another way: waiting is the intended path.
 - `403 ... needs admin or ask`: you may not; ask the user.
@@ -346,6 +348,11 @@ says how far it goes, and `phoenix request status <req_id>` shows it again:
 
 When the time or uses run out, reads say `GRANT_EXPIRED`; request again only if
 you still need it.
+
+`REQUEST_ONLY`: a rule makes this secret readable only through a request a person
+approves, whatever your own permissions say. That is on purpose, not a mistake to
+fix: request it as above for each job that needs it (there is no Always), and
+never try to take the rule off to get at it.
 
 `ADDRESS_NOT_ALLOWED` on a request, or `rule: source address; yours is ...` on
 a read: a rule lets only certain machines

@@ -321,6 +321,22 @@ path in `deny_paths`, no path whose address rule blocks the address that
 asked, TTL clamped to `max_grant_ttl`, `require_sealed` and
 `bind_source_ip`, the agent still exists, at most 10 active grants.
 
+## Request-only secrets
+
+A policy rule with `request_only: true` makes a secret readable by agents only
+through a request: no standing permission reads it, `*:admin` included. The
+denial is `REQUEST_ONLY` with `next_step: request_use`, and a request is filed
+even when the agent's ACL allows `read_value` (it is never `ALREADY_ALLOWED`).
+The card says "Request-only" and has no Always button; an API approval with
+Always is refused with `ALWAYS_NOT_ALLOWED`. Once and timed answers work as
+usual, and the grant still passes the path's `source_ip` and `require_sealed`.
+An Always answer given before the path became request-only stops reading it.
+See [policy-and-attestation.md](policy-and-attestation.md#request-only-secrets)
+for setting the rule and why taking it off always needs a person.
+
+A request-only path that is also in `deny_paths` could never be read; Phoenix
+refuses that pair.
+
 ## Machine rules win over requests
 
 A policy rule with `source_ip` says *where* a secret may be read from. A request
