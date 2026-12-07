@@ -2180,6 +2180,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			if rule.AllowUnseal {
 				checks = append(checks, "unseal-allowed")
 			}
+			if rule.RequestOnly {
+				checks = append(checks, "request-only")
+			}
 			policySummary[pattern] = strings.Join(checks, " + ")
 		}
 		status["policy_rules"] = len(rules)

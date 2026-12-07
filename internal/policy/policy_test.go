@@ -483,3 +483,40 @@ func TestDeadEnds(t *testing.T) {
 		t.Fatalf("dead end: %v", err)
 	}
 }
+
+// A rule that only says request_only is an overlay: it never hides a wider
+// rule's address or sealing limit from the most-specific pick.
+func TestRequestOnlyOverlayKeepsParentLimits(t *testing.T) {
+	e, err := Load([]byte(`{"attestation":{"cloud/*":{"source_ip":["10.0.0.1"],"require_sealed":true},"cloud/key":{"request_only":true}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, p := e.RuleFor("cloud/key"); r == nil || p != "cloud/*" {
+		t.Fatalf("RuleFor = %v %q, want the parent", r, p)
+	}
+	if err := e.Evaluate("cloud/key", &RequestContext{SourceIP: "10.0.0.2"}); err == nil {
+		t.Fatal("the overlay dropped the parent's address limit")
+	}
+	if _, blocked := e.SourceBlocked("cloud/key", "10.0.0.2"); !blocked {
+		t.Fatal("SourceBlocked lost the parent's address limit")
+	}
+	if _, ok := e.RequestOnly("cloud/key"); !ok {
+		t.Fatal("not request-only")
+	}
+	// With its own limits it is an ordinary rule again.
+	e, _ = Load([]byte(`{"attestation":{"cloud/*":{"source_ip":["10.0.0.1"]},"cloud/key":{"request_only":true,"require_sealed":true}}}`))
+	if _, p := e.RuleFor("cloud/key"); p != "cloud/key" {
+		t.Fatalf("pattern = %q", p)
+	}
+}
+
+// A request_only rule whose pattern the matcher would read literally is
+// refused at load; other rules load as before.
+func TestRequestOnlyBadPatternRefused(t *testing.T) {
+	if _, err := Load([]byte(`{"attestation":{"cloud/*/token":{"request_only":true}}}`)); err == nil {
+		t.Fatal("a request_only rule that matches nothing loaded")
+	}
+	if _, err := Load([]byte(`{"attestation":{"cloud/*/token":{"require_sealed":true}}}`)); err != nil {
+		t.Fatalf("older rules must load unchanged: %v", err)
+	}
+}

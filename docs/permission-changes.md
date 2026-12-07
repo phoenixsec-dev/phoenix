@@ -77,7 +77,7 @@ phoenix agent permissions helper   add "agents:ask;policy:ask"
   setting it without `request_only`, undoing the change that added it, or
   reloading a hand-edited policy file that drops it always waits for a person,
   even for `admin` on `policy` with `self_widen: "live"`. Adding `request_only`
-  is live. See [request-only secrets](policy-and-attestation.md#request-only-secrets).
+  is an ordinary change. See [request-only secrets](policy-and-attestation.md#request-only-secrets).
 
 An agent that may create identities can still create a new one with more than
 itself (that is what `agents: admin` means). Give `ask` instead of `admin` to an

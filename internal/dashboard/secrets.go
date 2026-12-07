@@ -217,8 +217,7 @@ func (h *Handler) secretReaders(path string) []secretReader {
 		names := h.deps.ACL.ListAgents()
 		sort.Strings(names)
 		for _, n := range names {
-			// Request-only: own permissions read nothing, only grants below.
-			if !h.requestOnly(path) && h.canRead(n, path) {
+			if h.canRead(n, path) {
 				out = append(out, secretReader{Agent: n})
 			}
 		}
@@ -236,9 +235,10 @@ func (h *Handler) secretReaders(path string) []secretReader {
 }
 
 // canRead reports whether agent's own permissions let it read path now. Without
-// a token it can use them only through a machine's socket.
+// a token it can use them only through a machine's socket. On a request-only
+// path they never do: only a grant reads it.
 func (h *Handler) canRead(agent, path string) bool {
-	if h.deps.ACL == nil {
+	if h.deps.ACL == nil || h.requestOnly(path) {
 		return false
 	}
 	a, err := h.deps.ACL.GetAgent(agent)

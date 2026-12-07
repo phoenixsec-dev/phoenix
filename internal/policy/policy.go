@@ -134,6 +134,16 @@ func Load(data []byte) (*Engine, error) {
 		if pf.Attestation == nil {
 			pf.Attestation = make(map[string]Rule)
 		}
+		// A request_only rule on a pattern the matcher reads literally
+		// (cloud/*/token) would protect nothing: refuse it. Older rules
+		// keep loading as they always did.
+		for pattern, r := range pf.Attestation {
+			if r.RequestOnly {
+				if err := checkPattern(pattern); err != nil {
+					return nil, fmt.Errorf("request_only rule %q: %w", pattern, err)
+				}
+			}
+		}
 		return &Engine{rules: pf.Attestation}, nil
 	}
 
@@ -343,8 +353,16 @@ func cloneRules(rules map[string]Rule) map[string]Rule {
 	return out
 }
 
-// matchRule finds the most specific rule matching the secret path. Caller
-// holds the read lock.
+// overlayOnly reports whether a rule says nothing but request_only. Such a
+// rule is an overlay (RequestOnly reads it), never the rule the address and
+// sealing checks use: picked as most specific, it would hide a wider rule's
+// source_ip or require_sealed.
+func (r Rule) overlayOnly() bool {
+	return r.RequestOnly && len(r.AllowedIPs) == 0 && !r.RequireSealed && !r.AllowUnseal
+}
+
+// matchRule finds the most specific rule matching the secret path, leaving
+// out request_only overlays (overlayOnly). Caller holds the read lock.
 // More specific = longer pattern prefix before wildcard.
 // Ties are broken lexicographically by pattern to ensure deterministic
 // evaluation regardless of map iteration order.
@@ -354,7 +372,7 @@ func (e *Engine) matchRule(secretPath string) (*Rule, string) {
 	bestSpecificity := -1
 
 	for pattern, rule := range e.rules {
-		if matchPath(pattern, secretPath) {
+		if !rule.overlayOnly() && matchPath(pattern, secretPath) {
 			spec := specificity(pattern)
 			if spec > bestSpecificity || (spec == bestSpecificity && pattern < bestPattern) {
 				r := rule // copy

@@ -399,7 +399,7 @@ func (h *Handler) alwaysNow(rq grant.Request) (listed, allowed bool) {
 		listed = listed || (p.Always != nil && !p.Always.Staged && p.Always.RequestID == rq.ID)
 	}
 	for _, p := range rq.GrantedPaths {
-		allowed = allowed || h.deps.ACL.Authorize(rq.Agent, p, acl.ActionReadValue) == nil
+		allowed = allowed || (h.deps.ACL.Authorize(rq.Agent, p, acl.ActionReadValue) == nil && !h.requestOnly(p))
 	}
 	return listed, allowed
 }

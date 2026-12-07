@@ -218,12 +218,16 @@ func (s *Server) approvedAccess(info *authInfo, path, ip string) accessDecision 
 		return accessDecision{Reason: "acl"}
 	}
 	// An Always rule is standing permission too: on a request-only path only
-	// a grant counts.
-	if s.acl.HasAlways(info.Agent, path) && !s.requestOnly(path) {
-		return accessDecision{Reason: s.loginEnded(info)} // looked up by name
+	// a grant counts, and without one the answer says why the Always stopped.
+	refused := "acl"
+	if s.acl.HasAlways(info.Agent, path) {
+		if !s.requestOnly(path) {
+			return accessDecision{Reason: s.loginEnded(info)} // looked up by name
+		}
+		refused = reasonRequestOnly
 	}
 	if !s.grantsOn() || !actionGrantable(s.accessSettings(), grant.ActionReadValue) {
-		return accessDecision{Reason: "acl"}
+		return accessDecision{Reason: refused}
 	}
 	m := s.grants.Match(s.grantCaller(info, ip), path, grant.ActionReadValue)
 	switch {
@@ -235,7 +239,7 @@ func (s *Server) approvedAccess(info *authInfo, path, ip string) accessDecision 
 	case m.Reason != "":
 		return accessDecision{Reason: m.Reason}
 	}
-	return accessDecision{Reason: "acl"}
+	return accessDecision{Reason: refused}
 }
 
 // checkGrantSealed enforces sealed_only on grant-backed reads: without a
@@ -656,7 +660,7 @@ func (s *Server) requestView(rq grant.Request, approver *authInfo) map[string]an
 		// Per-path badge an approver needs: the agent's ACL already allows it.
 		var allowed []string
 		for _, p := range rq.Paths {
-			if rq.Action != grant.ActionSSHLogin && s.acl.Authorize(rq.Agent, p, acl.Action(rq.Action)) == nil {
+			if rq.Action != grant.ActionSSHLogin && s.acl.Authorize(rq.Agent, p, acl.Action(rq.Action)) == nil && !s.requestOnly(p) {
 				allowed = append(allowed, p)
 			}
 		}

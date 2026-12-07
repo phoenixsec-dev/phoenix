@@ -64,9 +64,10 @@ The name says what it does: the only way an agent reads it is a request.
 
 - **No standing read.** No identity's own permission reads the value, not
   `*:read_value` and not `*:admin`; nor do role sessions, a machine's local
-  service, or an Always answer. They get `REQUEST_ONLY` with `next_step:
-  request_use`, the same from `GET /v1/secrets`, resolve, `phoenix exec`, MCP and
-  the SDKs.
+  service, or an Always answer. They get `REQUEST_ONLY`, the same from `GET
+  /v1/secrets`, resolve, `phoenix exec`, MCP and the SDKs. `next_step` is
+  `request_use` where the caller can ask from where it is, else `ask_user` (a
+  machine's local service, access requests off, or an address rule blocking it).
 - **A grant reads it,** and still passes the rule's other checks
   (`source_ip`, `require_sealed`). A request is filed even though the ACL
   allows `read_value`. The request card says "Request-only" and offers no
@@ -79,10 +80,19 @@ The name says what it does: the only way an agent reads it is a request.
   specific rule wins, `request_only` holds when *any* rule matching the path sets
   it. A narrower rule without it (say `cloud/root-token` with only `source_ip`
   under a request-only `cloud/**`) does not open the secret again.
-- **Adding it is live; taking it off always needs a person.** `phoenix policy set
-  <path> --request-only` (or the MCP tool `phoenix_policy_rule` with
-  `request_only: true`, or `POST /v1/policy/rules`) applies at once, because it
-  only takes access away. Removing the rule, setting it without the flag,
+- **On its own it hides nothing.** A rule that says only `request_only` is never
+  the "most specific" rule for the address and sealing checks, so putting one on
+  `cloud/root-token` keeps the `source_ip` or `require_sealed` of a wider
+  `cloud/*` rule. A rule that has `request_only` and other limits is an ordinary
+  rule for those limits.
+- **A pattern that would match nothing is refused.** A hand-written
+  `request_only` rule on a pattern such as `cloud/*/token` (a wildcard in the
+  middle, which the rules read literally) fails to load.
+- **Adding it is an ordinary change; taking it off always needs a person.**
+  `phoenix policy set <path> --request-only` (or the MCP tool
+  `phoenix_policy_rule` with `request_only: true`, or `POST /v1/policy/rules`)
+  applies at once for `admin` on `policy`, and waits for a person for `ask` or
+  when the Settings page sends every change to a person. Removing the rule, setting it without the flag,
   undoing the change that added it, or `phoenix reload policy` of a hand-edited
   file that drops it always waits for a person on the Requests page, whatever
   the agent's `policy` right, `self_widen` or the Settings page say. An identity

@@ -345,7 +345,7 @@ func resolveDenial(reason string) (code, msg string) {
 
 // requestOnlyDetail is the plain reason a standing read of a request-only
 // secret is refused.
-const requestOnlyDetail = "this secret is request-only: no standing permission reads it; ask with phoenix request"
+const requestOnlyDetail = "this secret is request-only: no standing permission reads it, only an access request a person approves"
 
 // requestOnlyRemedy says what to do about REQUEST_ONLY for a next step.
 func requestOnlyRemedy(step string) string {

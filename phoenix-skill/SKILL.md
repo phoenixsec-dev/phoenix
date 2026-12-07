@@ -351,8 +351,9 @@ you still need it.
 
 `REQUEST_ONLY`: a rule makes this secret readable only through a request a person
 approves, whatever your own permissions say. That is on purpose, not a mistake to
-fix: request it as above for each job that needs it (there is no Always), and
-never try to take the rule off to get at it.
+fix: if the denial says `next: request temporary use`, request it as above for
+each job that needs it (there is no Always); otherwise tell the user. Never try
+to take the rule off to get at it.
 
 `ADDRESS_NOT_ALLOWED` on a request, or `rule: source address; yours is ...` on
 a read: a rule lets only certain machines

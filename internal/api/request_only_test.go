@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -187,5 +188,45 @@ func TestRequestOnlyDenyPathsConflict(t *testing.T) {
 	}
 	if _, ok := e.srv.policy.RequestOnly("vault/x"); ok {
 		t.Fatal("dead end loaded")
+	}
+}
+
+// Adding a request_only-only rule under an address-limited parent keeps the
+// parent's limit: a request from a blocked address is refused, and a grant
+// read from it too.
+func TestRequestOnlyOverlayKeepsParentAddress(t *testing.T) {
+	e := requestOnlyEnv(t, requestOnlyKey)
+	e.approve(t, e.request(t, courierTok, "infra/b2/app-key"), "")
+	pe, err := policy.Load([]byte(`{"attestation":{"infra/**":{"source_ip":["10.9.9.9"]},"infra/b2/app-key":{"request_only":true}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.SetPolicy(pe)
+	expect(t, e.sealedGet("infra/b2/app-key", courierTok), http.StatusForbidden, CodeAttestationRequired)
+	expect(t, e.do("POST", "/v1/access-requests", courierTok, `{"paths":["infra/b2/app-key"],"reason":"r"}`), http.StatusForbidden, CodeAddressNotAllowed)
+}
+
+// An Always given before the path became request-only no longer reads it,
+// and resolve-approved says why; approvers are not told "already allowed".
+func TestRequestOnlyStopsOldAlways(t *testing.T) {
+	e := newGrantEnv(t)
+	anyAgent := func(acl.Agent) error { return nil }
+	if err := errors.Join(e.srv.acl.StageAlways("courier", acl.AlwaysOrigin{RequestID: "req_x", By: "someone"}, []string{"infra/b2/app-key"}, "", anyAgent),
+		e.srv.acl.FinishAlways("courier", "req_x", true, "", anyAgent)); err != nil {
+		t.Fatal(err)
+	}
+	pe, err := policy.Load([]byte(requestOnlyKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.SetPolicy(pe)
+	rm := expect(t, e.do("POST", "/v1/resolve-approved", courierTok, `{"refs":["phoenix://infra/b2/app-key"]}`, "X-Phoenix-Seal-Key: "+e.sealPub), http.StatusOK, "")
+	if c := rm["error_codes"].(map[string]any)["phoenix://infra/b2/app-key"].(map[string]any)["code"]; c != CodeRequestOnly {
+		t.Fatalf("resolve-approved code = %v", c)
+	}
+	id := e.request(t, courierTok, "infra/b2/app-key")
+	v := expect(t, e.do("GET", "/v1/access-requests/"+id, approverTok, ""), http.StatusOK, "")
+	if a, _ := v["already_allowed_paths"].([]any); len(a) != 0 {
+		t.Fatalf("already_allowed_paths = %v", a)
 	}
 }

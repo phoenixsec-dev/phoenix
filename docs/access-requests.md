@@ -327,8 +327,8 @@ A policy rule with `request_only: true` makes a secret readable by agents only
 through a request: no standing permission reads it, `*:admin` included. The
 denial is `REQUEST_ONLY` with `next_step: request_use`, and a request is filed
 even when the agent's ACL allows `read_value` (it is never `ALREADY_ALLOWED`).
-The card says "Request-only" and has no Always button; an API approval with
-Always is refused with `ALWAYS_NOT_ALLOWED`. Once and timed answers work as
+The card says "Request-only" and has no Always button (only the dashboard ever
+answers Always, and it refuses Always on these paths with `ALWAYS_NOT_ALLOWED`). Once and timed answers work as
 usual, and the grant still passes the path's `source_ip` and `require_sealed`.
 An Always answer given before the path became request-only stops reading it.
 See [policy-and-attestation.md](policy-and-attestation.md#request-only-secrets)
