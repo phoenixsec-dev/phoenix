@@ -328,8 +328,9 @@ func (e *Engine) SourceBlocked(secretPath, sourceIP string) (pattern string, blo
 	return pattern, !matchIP(sourceIP, rule.AllowedIPs)
 }
 
-// RuleFor returns the attestation rule and pattern matching a secret path,
-// or nil if no rule matches.
+// RuleFor returns the attestation rule and pattern matching a secret path
+// (the address and sealing checks), or nil if none matches. Rules that say
+// only request_only are left out: RequestOnly reports those.
 func (e *Engine) RuleFor(secretPath string) (*Rule, string) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()

@@ -2301,7 +2301,7 @@ func cmdPolicyTest(args []string) error {
 		fmt.Printf("Request-only (rule %s): only an approved request reads it, whatever the agent's permissions.\n", roPattern)
 	}
 	if rule == nil {
-		fmt.Printf("No attestation policy matches path %q — no address or sealing check.\n", path)
+		fmt.Printf("No address or sealing check applies to %q.\n", path)
 		return nil
 	}
 
