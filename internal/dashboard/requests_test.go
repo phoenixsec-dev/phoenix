@@ -602,3 +602,30 @@ func TestCardWithANewKey(t *testing.T) {
 		t.Error("history does not say a key came with it")
 	}
 }
+
+// A request-only path: the card says so, offers no Always and never says
+// "already allowed"; the secret page lists no standing readers.
+func TestRequestOnlyCard(t *testing.T) {
+	e := newAccessEnv(t)
+	pe, err := policy.Load([]byte(`{"attestation": {"infra/a": {"request_only": true}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.h.deps.Policy = pe
+	c := e.h.card(grant.Request{ID: "req_y", Agent: "courier", Action: grant.ActionReadValue, Paths: []string{"infra/a"}, RequestedTTL: time.Hour}, "")
+	if !c.RequestOnly || c.AlwaysOK || c.Paths[0].AlreadyAllowed || !c.Paths[0].RequestOnly {
+		t.Fatalf("card = %+v", c)
+	}
+	html := string(e.h.fragment("request-card", c))
+	if !strings.Contains(html, "Request-only") || strings.Contains(html, `value="always"`) || !strings.Contains(html, `value="once"`) {
+		t.Fatalf("card html:\n%s", html)
+	}
+	for _, r := range e.h.secretReaders("infra/a") {
+		if r.Until == "" {
+			t.Errorf("standing reader %s listed for a request-only secret", r.Agent)
+		}
+	}
+	if rules := e.h.secretRules("infra/a"); len(rules) == 0 || !strings.Contains(rules[0], "request-only") {
+		t.Errorf("rules = %v", rules)
+	}
+}

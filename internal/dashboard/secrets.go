@@ -217,7 +217,8 @@ func (h *Handler) secretReaders(path string) []secretReader {
 		names := h.deps.ACL.ListAgents()
 		sort.Strings(names)
 		for _, n := range names {
-			if h.canRead(n, path) {
+			// Request-only: own permissions read nothing, only grants below.
+			if !h.requestOnly(path) && h.canRead(n, path) {
 				out = append(out, secretReader{Agent: n})
 			}
 		}
@@ -251,16 +252,25 @@ func (h *Handler) canRead(agent, path string) bool {
 	return h.deps.ACL.Authorize(agent, path, acl.ActionReadValue) == nil
 }
 
+// requestOnly reports whether a policy rule makes path request-only.
+func (h *Handler) requestOnly(path string) bool {
+	_, ok := h.deps.Policy.RequestOnly(path) // nil engine: no rules
+	return ok
+}
+
 // secretRules describes the path's policy rule in plain words.
 func (h *Handler) secretRules(path string) []string {
 	if h.deps.Policy == nil {
 		return nil
 	}
+	var out []string
+	if h.requestOnly(path) {
+		out = append(out, "only by a request you approve (request-only)")
+	}
 	rule, _ := h.deps.Policy.RuleFor(path)
 	if rule == nil {
-		return nil
+		return out
 	}
-	var out []string
 	if len(rule.AllowedIPs) > 0 {
 		out = append(out, "only from "+strings.Join(rule.AllowedIPs, ", "))
 	}

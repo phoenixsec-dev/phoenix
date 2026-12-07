@@ -34,7 +34,7 @@ var mcpChangeTools = []mcpTool{
 	},
 	{
 		Name:        "phoenix_policy_rule",
-		Description: "List, set or remove a rule for secrets (the policy file: allowed source addresses, sealed-only, allow_unseal) without restarting the server. set replaces the whole rule on that path; add_source_ip adds source_ip addresses to the rule on exactly that path and keeps the rest (what a denial naming your address suggests). Needs admin on \"policy\" (at once) or ask on \"policy\" (a person approves). Logged and undoable with phoenix_changes op=undo.",
+		Description: "List, set or remove a rule for secrets (the policy file: allowed source addresses, sealed-only, request-only, allow_unseal) without restarting the server. request_only makes the secrets readable only through an access request a person approves; adding it applies like any change, taking it off always waits for a person. set replaces the whole rule on that path; add_source_ip adds source_ip addresses to the rule on exactly that path and keeps the rest (what a denial naming your address suggests). Needs admin on \"policy\" (at once) or ask on \"policy\" (a person approves). Logged and undoable with phoenix_changes op=undo.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -43,6 +43,7 @@ var mcpChangeTools = []mcpTool{
 				"source_ip": {"type": "array", "items": {"type": "string"}, "description": "Addresses or CIDR ranges allowed to read (set: the whole list, leave out for any; add_source_ip: the ones to add)"},
 				"require_sealed": {"type": "boolean", "description": "Values only sealed (for phoenix exec)"},
 				"allow_unseal": {"type": "boolean", "description": "Let the MCP unseal tool show values on this path"},
+				"request_only": {"type": "boolean", "description": "Only an approved access request (once or for a time) reads these secrets; no standing permission does. Taking it off always needs a person"},
 				"reason": {"type": "string", "description": "Why, shown to the person who approves"}
 			}
 		}`),
@@ -130,6 +131,7 @@ func mcpToolPolicyRule(args json.RawMessage, logger *log.Logger) (string, bool) 
 		SourceIP      []string `json:"source_ip"`
 		RequireSealed bool     `json:"require_sealed"`
 		AllowUnseal   bool     `json:"allow_unseal"`
+		RequestOnly   bool     `json:"request_only"`
 		Reason        string   `json:"reason"`
 	}
 	// Strictly: a misspelled limit ("source_ips") must not read as no limit.
@@ -161,21 +163,21 @@ func mcpToolPolicyRule(args json.RawMessage, logger *log.Logger) (string, bool) 
 			if len(r.AllowedIPs) > 0 {
 				ips = cleanList(r.AllowedIPs, ",")
 			}
-			lines = append(lines, fmt.Sprintf("rule %s: source_ip=%s require_sealed=%v allow_unseal=%v", listPath(k), ips, r.RequireSealed, r.AllowUnseal))
+			lines = append(lines, fmt.Sprintf("rule %s: source_ip=%s require_sealed=%v allow_unseal=%v request_only=%v", listPath(k), ips, r.RequireSealed, r.AllowUnseal, r.RequestOnly))
 		}
 		if len(keys) == 0 {
 			lines = append(lines, "no rules")
 		}
 		return strings.Join(lines, "\n"), false
 	case "set":
-		rule := policy.Rule{AllowedIPs: p.SourceIP, RequireSealed: p.RequireSealed, AllowUnseal: p.AllowUnseal}
+		rule := policy.Rule{AllowedIPs: p.SourceIP, RequireSealed: p.RequireSealed, AllowUnseal: p.AllowUnseal, RequestOnly: p.RequestOnly}
 		reply, err := sendChange("/v1/policy/rules", map[string]any{"op": "set", "path": p.Path, "rule": rule, "reason": p.Reason})
 		if err != nil {
 			return mcpErr(err)
 		}
 		return changeText(reply), false
 	case "add_source_ip":
-		if p.RequireSealed || p.AllowUnseal {
+		if p.RequireSealed || p.AllowUnseal || p.RequestOnly {
 			return "add_source_ip takes only path, source_ip and reason", true
 		}
 		reply, err := sendChange("/v1/policy/rules", map[string]any{"op": "add_source_ip", "path": p.Path, "rule": policy.Rule{AllowedIPs: p.SourceIP}, "reason": p.Reason})

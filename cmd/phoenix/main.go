@@ -415,7 +415,7 @@ Usage:
   phoenix verify <file> [--dry-run]           Check phoenix:// refs in file are resolvable
   phoenix status                              Show server health, secrets, agents, policy (status:list)
   phoenix policy rules                        The rules for secrets in force on the server
-  phoenix policy set <path> [--source-ip ip,cidr] [--require-sealed] [--allow-unseal]
+  phoenix policy set <path> [--source-ip ip,cidr] [--require-sealed] [--allow-unseal] [--request-only]
   phoenix policy add-source-ip <path> <ip>    Let one more address read; keeps the rest of the rule
   phoenix policy remove <path>                Change a rule live (no restart); at once or waits for a person
   phoenix changes [-n N]                      Permission and rule changes: waiting and applied
@@ -2217,14 +2217,21 @@ func cmdPolicyShow(args []string) error {
 		}
 	}
 	rule, pattern := pe.RuleFor(path)
-	if rule == nil {
+	roPattern, ro := pe.RequestOnly(path)
+	if rule == nil && !ro {
 		fmt.Printf("No rule matches %s: no address or sealing limit applies to it.\n", cleanPath(path))
 		return nil
 	}
-	fmt.Printf("Pattern: %s\n", cleanPath(pattern))
-	printPolicyRule(rule)
-	if rule.AllowUnseal {
-		fmt.Printf("  allow_unseal: true\n")
+	if rule != nil {
+		fmt.Printf("Pattern: %s\n", cleanPath(pattern))
+		printPolicyRule(rule)
+		if rule.AllowUnseal {
+			fmt.Printf("  allow_unseal: true\n")
+		}
+	}
+	// Any matching rule makes it request-only, not only the one above.
+	if ro {
+		fmt.Printf("Request-only (rule %s): agents read it only through a request a person approves (phoenix request).\n", cleanPath(roPattern))
 	}
 	return nil
 }
@@ -2314,6 +2321,9 @@ func cmdPolicyTest(args []string) error {
 	}
 
 	fmt.Printf("  Result: PASS (testable checks passed)\n")
+	if roPattern, ro := pe.RequestOnly(path); ro {
+		fmt.Printf("  Request-only (rule %s): only an approved request reads it, whatever the agent's permissions.\n", roPattern)
+	}
 	return nil
 }
 

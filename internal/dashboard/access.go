@@ -51,6 +51,7 @@ type pathFact struct {
 	Missing        bool // no secret at this path
 	Hidden         bool // the agent's ACL has no "list" on it, so it cannot see the name
 	AlreadyAllowed bool // the agent's ACL already allows the action
+	RequestOnly    bool // a policy rule makes it request-only: an approved request is the only way an agent reads it
 	SSHLogin       bool // not a secret: approving lets the agent log in to this machine
 }
 
@@ -76,6 +77,10 @@ func (h *Handler) pathFacts(rq grant.Request, p string) pathFact {
 	if h.deps.ACL != nil {
 		f.Hidden = h.deps.ACL.Authorize(rq.Agent, p, acl.ActionList) != nil
 		f.AlreadyAllowed = h.deps.ACL.Authorize(rq.Agent, p, acl.Action(rq.Action)) == nil
+	}
+	if _, ok := h.deps.Policy.RequestOnly(p); ok && rq.Action == grant.ActionReadValue {
+		// Standing permission does not read it, so "already allowed" would mislead.
+		f.RequestOnly, f.AlreadyAllowed = true, false
 	}
 	return f
 }

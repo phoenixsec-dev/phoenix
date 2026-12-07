@@ -84,16 +84,18 @@ type requestCard struct {
 	QuickLabel string // "15 minutes"
 	OnceWithin string // how long a single use stays open
 	AlwaysOK   bool
-	TTLs       []string  // choices under "Other limits"; the last is the default
-	Problems   []string  // why a yes would fail right now
-	NewKey     string    // the public key a yes would register, else ""
-	OtherKeyIP string    // the same token also asked with a different key, from here,
-	OtherKeyAt time.Time // at this time; zero when it did not
-	KeyBlocked string    // why the key it brings makes a yes fail, else ""
-	Delivery   string
-	Attest     []attestFact
-	RecentAsks int // this agent's other requests in the last 24h
-	RecentNos  int
+	// RequestOnly: a path is request-only, so this request is the only way in.
+	RequestOnly bool
+	TTLs        []string  // choices under "Other limits"; the last is the default
+	Problems    []string  // why a yes would fail right now
+	NewKey      string    // the public key a yes would register, else ""
+	OtherKeyIP  string    // the same token also asked with a different key, from here,
+	OtherKeyAt  time.Time // at this time; zero when it did not
+	KeyBlocked  string    // why the key it brings makes a yes fail, else ""
+	Delivery    string
+	Attest      []attestFact
+	RecentAsks  int // this agent's other requests in the last 24h
+	RecentNos   int
 }
 
 // activeRow is one open grant.
@@ -208,7 +210,12 @@ func (h *Handler) card(rq grant.Request, csrf string) requestCard {
 		c.Delivery = "Once and timed answers hand the value over sealed, for phoenix exec."
 	}
 	for _, p := range rq.Paths {
-		c.Paths = append(c.Paths, h.pathFacts(rq, p))
+		f := h.pathFacts(rq, p)
+		c.Paths = append(c.Paths, f)
+		if f.RequestOnly {
+			// Always would be standing access, which a request-only secret never has.
+			c.AlwaysOK, c.RequestOnly = false, true
+		}
 		// Attestation rules guard secrets. Signing a login does not check them,
 		// so the card must not say it does.
 		if !sshLogin {
