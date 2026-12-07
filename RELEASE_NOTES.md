@@ -1,6 +1,17 @@
 # Release Notes
 
-## Unreleased
+## v0.28.1 (2026-12-07)
+
+In short: request-only secrets. A policy rule (`request_only`) makes a secret
+readable only through a request a person approves (Once or a time); no standing
+permission reads it, admin included, and taking the rule off always needs a
+person.
+
+**Before upgrading:** nothing is required; nothing is request-only until you set
+it with `phoenix policy set <path> --request-only`. A request-only path may not
+also be in `access_requests.deny_paths`: the server refuses that combination at
+start and on `--check-config`. A policy file that uses `request_only` makes an
+older server refuse to start, so roll the policy file back with the binary.
 
 ### New: request-only secrets
 
