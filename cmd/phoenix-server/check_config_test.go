@@ -149,3 +149,33 @@ func TestListenAddress(t *testing.T) {
 		t.Error("a missing config gave an address")
 	}
 }
+
+// A request-only rule on a path deny_paths keeps anyone from asking for is a
+// dead end, refused when the config and policy load together.
+func TestRunCheckConfigRequestOnlyDeadEnd(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	policyPath := filepath.Join(dir, "policy.json")
+	write := func(p, s string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(dir, "acl.json"), `{"agents": {}}`)
+	write(cfgPath, `{"server": {"listen": "127.0.0.1:9090"},
+		"store": {"path": "`+dir+`/store.json", "master_key": "`+dir+`/missing.key"},
+		"auth": {"bearer": {"enabled": true}},
+		"acl": {"path": "`+dir+`/acl.json"},
+		"audit": {"path": "`+dir+`/audit.log"},
+		"policy": {"path": "`+policyPath+`"},
+		"access_requests": {"enabled": true, "approvers": [], "deny_paths": ["vault/**"]}}`)
+	write(policyPath, `{"attestation": {"vault/root": {"request_only": true}}}`)
+	if err := runCheckConfig(cfgPath); err == nil || !strings.Contains(err.Error(), "deny_paths") {
+		t.Fatalf("dead end: %v", err)
+	}
+	write(policyPath, `{"attestation": {"cloud/root": {"request_only": true}}}`)
+	if err := runCheckConfig(cfgPath); err != nil {
+		t.Fatalf("no overlap: %v", err)
+	}
+}

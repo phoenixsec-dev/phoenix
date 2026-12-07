@@ -77,7 +77,7 @@ func TestSetRuleRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := e.Reload(sum); err != nil || e.Rule("app/*") != nil {
+	if _, _, err := e.Reload(sum, nil); err != nil || e.Rule("app/*") != nil {
 		t.Errorf("reload: %v", err)
 	}
 	if err := NewEngine().SetRule("x/*", nil, &Rule{RequireSealed: true}); !errors.Is(err, ErrNoFile) {

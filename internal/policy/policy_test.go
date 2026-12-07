@@ -406,3 +406,80 @@ func TestLoadRefusesRemovedFields(t *testing.T) {
 		}
 	}
 }
+
+// Any matching rule with request_only counts, the most specific one is named.
+func TestRequestOnly(t *testing.T) {
+	e, err := Load([]byte(`{"attestation":{"cloud/**":{"request_only":true},"cloud/a/key":{"source_ip":["10.0.0.1"]},"cloud/a/*":{"request_only":true}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := e.RequestOnly("cloud/a/key"); !ok || p != "cloud/a/*" {
+		t.Fatalf("cloud/a/key: %q %v", p, ok)
+	}
+	if p, ok := e.RequestOnly("cloud/b/c"); !ok || p != "cloud/**" {
+		t.Fatalf("cloud/b/c: %q %v", p, ok)
+	}
+	if _, ok := e.RequestOnly("app/x"); ok {
+		t.Fatal("app/x is not request-only")
+	}
+	var none *Engine
+	if _, ok := none.RequestOnly("x"); ok {
+		t.Fatal("nil engine")
+	}
+	if err := CheckChange("cloud/x", &Rule{RequestOnly: true}); err != nil {
+		t.Fatalf("a rule with only request_only limits something: %v", err)
+	}
+}
+
+func TestDropsRequestOnly(t *testing.T) {
+	before := map[string]Rule{"a": {RequestOnly: true}, "b": {RequestOnly: true}, "c": {RequireSealed: true}}
+	after := map[string]Rule{"a": {RequestOnly: true}, "b": {RequireSealed: true}}
+	if got := DropsRequestOnly(before, after); len(got) != 1 || got[0] != "b" {
+		t.Fatalf("got %v", got)
+	}
+	if got := DropsRequestOnly(after, before); len(got) != 0 {
+		t.Fatalf("adding is not dropping: %v", got)
+	}
+}
+
+func TestGlobsOverlap(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"*", "x/y", true},
+		{"a/b", "a/b", true},
+		{"a/b", "a/c", false},
+		{"a/b", "a/*", true},
+		{"a/b/c", "a/*", false},
+		{"a/b/c", "a/**", true},
+		{"a", "a/**", true},
+		{"a/*", "a/*", true},
+		{"a/*", "b/*", false},
+		{"a/*", "a/**", true},
+		{"a/b/*", "a/**", true},
+		{"a/*", "a/b/**", true},
+		{"a/*", "a/b/c/**", false},
+		{"a/**", "a/b/**", true},
+		{"a/**", "ab/**", false},
+		{"a/*", "ab/*", false},
+	} {
+		if got := globsOverlap(c.a, c.b); got != c.want {
+			t.Errorf("globsOverlap(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+		if got := globsOverlap(c.b, c.a); got != c.want {
+			t.Errorf("globsOverlap(%q, %q) = %v, want %v", c.b, c.a, got, c.want)
+		}
+	}
+}
+
+func TestDeadEnds(t *testing.T) {
+	rules := map[string]Rule{"vault/*": {RequestOnly: true}, "app/*": {RequireSealed: true}}
+	if err := DeadEnds(rules, []string{"app/**"}); err != nil {
+		t.Fatalf("app/* is not request-only: %v", err)
+	}
+	err := DeadEnds(rules, []string{"vault/root"})
+	if err == nil || !strings.Contains(err.Error(), `"vault/*"`) || !strings.Contains(err.Error(), `"vault/root"`) {
+		t.Fatalf("dead end: %v", err)
+	}
+}

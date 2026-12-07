@@ -118,6 +118,16 @@ func (s *Server) sourceBlocked(path, ip string) (pattern string, blocked bool) {
 	return s.policy.SourceBlocked(path, ip)
 }
 
+// reasonRequestOnly is dataAccess's answer when standing permission would
+// read a request-only secret: only an approved request's grant may.
+const reasonRequestOnly = "request_only"
+
+// requestOnly reports whether a policy rule makes path request-only.
+func (s *Server) requestOnly(path string) bool {
+	_, ok := s.policy.RequestOnly(path) // nil engine: no rules
+	return ok
+}
+
 // isApprover: not a session, listed in access_requests.approvers, and the
 // token it logged in with is still its agent's.
 // Admin ACL alone does not count. Self-approval is checked per request.
@@ -170,9 +180,16 @@ type accessDecision struct {
 //     matching grant ended in the last 24h, else acl.
 //
 // list, write and delete never reach step 3 (only read_value is grantable).
+//
+// On a request-only path (policy request_only) standing permission never
+// reads the value: an ACL yes for read_value becomes reasonRequestOnly, and
+// only a grant (step 3) lets the read through.
 func (s *Server) dataAccess(info *authInfo, path, sessionAction string, aclAction acl.Action, ip string) accessDecision {
 	reason := s.baseAccessReason(info, path, sessionAction, aclAction)
-	if reason != "acl" || info.UsedSession || info.UsedMachine {
+	if reason == "" && aclAction == acl.ActionReadValue && s.requestOnly(path) {
+		reason = reasonRequestOnly
+	}
+	if (reason != "acl" && reason != reasonRequestOnly) || info.UsedSession || info.UsedMachine {
 		return accessDecision{Reason: reason}
 	}
 	if !s.grantsOn() || !actionGrantable(s.accessSettings(), string(aclAction)) {
@@ -200,7 +217,9 @@ func (s *Server) approvedAccess(info *authInfo, path, ip string) accessDecision 
 	if info.UsedSession || info.UsedMachine {
 		return accessDecision{Reason: "acl"}
 	}
-	if s.acl.HasAlways(info.Agent, path) {
+	// An Always rule is standing permission too: on a request-only path only
+	// a grant counts.
+	if s.acl.HasAlways(info.Agent, path) && !s.requestOnly(path) {
 		return accessDecision{Reason: s.loginEnded(info)} // looked up by name
 	}
 	if !s.grantsOn() || !actionGrantable(s.accessSettings(), grant.ActionReadValue) {
@@ -651,7 +670,8 @@ func (s *Server) requestView(rq grant.Request, approver *authInfo) map[string]an
 func (s *Server) alwaysStillAllowed(rq grant.Request) []string {
 	out := []string{}
 	for _, p := range rq.GrantedPaths {
-		if s.acl.Authorize(rq.Agent, p, acl.Action(rq.Action)) == nil {
+		// A path made request-only since is not read by an Always rule.
+		if s.acl.Authorize(rq.Agent, p, acl.Action(rq.Action)) == nil && !s.requestOnly(p) {
 			out = append(out, p)
 		}
 	}
@@ -834,7 +854,9 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 		}
 		allAllowed := true
 		for _, p := range paths {
-			if s.authorize(info, p, acl.Action(body.Action)) != nil {
+			// A request-only secret is never "already allowed": standing
+			// permission does not read it, so asking is the way in.
+			if s.authorize(info, p, acl.Action(body.Action)) != nil || s.requestOnly(p) {
 				allAllowed = false
 				break
 			}
@@ -1188,6 +1210,17 @@ func (s *Server) approveRequest(id, approver, ip string, apiApprover bool, label
 	}
 	if how.Always && s.switches.Off(settings.Always) {
 		return reject(CodeAlwaysNotAllowed, "Always is switched off on this server", http.StatusBadRequest)
+	}
+	if how.Always {
+		alwaysPaths := rq.Paths
+		if how.Paths != nil {
+			alwaysPaths = how.Paths
+		}
+		for _, p := range alwaysPaths {
+			if s.requestOnly(p) {
+				return reject(CodeAlwaysNotAllowed, p+" is request-only: allow it once or for a time; Always would be standing access", http.StatusBadRequest)
+			}
+		}
 	}
 	sshLogin := rq.Action == grant.ActionSSHLogin
 	if !sshLogin && !actionGrantable(cfg, rq.Action) {

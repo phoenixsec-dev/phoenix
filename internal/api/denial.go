@@ -49,6 +49,9 @@ const (
 	CodeGrantExpired        = "GRANT_EXPIRED"
 	CodeGrantRevoked        = "GRANT_REVOKED"
 	CodeSSHGrantRequired    = "SSH_GRANT_REQUIRED"
+	// CodeRequestOnly: a policy rule makes the secret request-only, so the
+	// caller's standing permission does not read it; an approved request does.
+	CodeRequestOnly = "REQUEST_ONLY"
 )
 
 // Codes for machine keys and enrolment (machine_gate.go, machine_admin.go).
@@ -125,6 +128,8 @@ var denialNextStep = map[string]string{
 	CodeGrantRevoked: NextAskUser,
 	// The sign endpoint upgrades this to request_use itself: see denySSHSign.
 	CodeSSHGrantRequired: NextAskUser,
+	// Upgraded to request_use by denialNextStep when the path is requestable.
+	CodeRequestOnly: NextAskUser,
 
 	// Request-use API codes.
 	CodeNotRequestable:       NextAskUser,
@@ -228,7 +233,7 @@ func (s *Server) denialNextStep(info *authInfo, code, path, action, ip string) s
 		return NextAskUser
 	}
 	switch code {
-	case CodeACLDenied, CodeGrantExpired, CodeScopeExceeded, CodeActionDenied:
+	case CodeACLDenied, CodeGrantExpired, CodeScopeExceeded, CodeActionDenied, CodeRequestOnly:
 		if s.requestable(path, action, ip) {
 			return NextRequestUse
 		}
@@ -291,6 +296,10 @@ func (s *Server) writeDataDenial(w http.ResponseWriter, r *http.Request, info *a
 	case reasonIdentityChanged:
 		s.auditDenied(r, info, action, path, ip, reason)
 		writeIdentityChanged(w)
+	case reasonRequestOnly:
+		s.auditDenied(r, info, action, path, ip, reason)
+		step := s.denialNextStep(info, CodeRequestOnly, path, action, ip)
+		jsonDeniedStep(w, "access_denied", CodeRequestOnly, requestOnlyDetail, requestOnlyRemedy(step), step, http.StatusForbidden)
 	default:
 		s.auditDenied(r, info, action, path, ip, "acl")
 		s.writeACLDenied(w, info, action, path, ip)
@@ -328,8 +337,22 @@ func resolveDenial(reason string) (code, msg string) {
 		return CodeGrantRevoked, "access denied: temporary grant was revoked"
 	case reasonIdentityChanged:
 		return CodeIdentityChanged, "access denied: the identity was removed or replaced"
+	case reasonRequestOnly:
+		return CodeRequestOnly, requestOnlyDetail
 	}
 	return CodeACLDenied, "access denied: read_value permission required"
+}
+
+// requestOnlyDetail is the plain reason a standing read of a request-only
+// secret is refused.
+const requestOnlyDetail = "this secret is request-only: no standing permission reads it; ask with phoenix request"
+
+// requestOnlyRemedy says what to do about REQUEST_ONLY for a next step.
+func requestOnlyRemedy(step string) string {
+	if step == NextRequestUse {
+		return "request it: phoenix request <path> --reason \"why\" (or POST /v1/access-requests); a person approves it once or for a time"
+	}
+	return "a person has to make it requestable from here (access requests on, the path not in deny_paths, this address allowed), or open it on the dashboard"
 }
 
 // writeIdentityChanged answers a machine caller whose identity was removed or
