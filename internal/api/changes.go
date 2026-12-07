@@ -497,7 +497,7 @@ func (s *Server) handleChangePolicyRule(w http.ResponseWriter, r *http.Request) 
 	case body.Op == "set" && body.Rule == nil:
 		jsonError(w, "set needs a rule", http.StatusBadRequest)
 		return
-	case body.Op == "add_source_ip" && (body.Rule == nil || len(body.Rule.AllowedIPs) == 0 || body.Rule.RequireSealed || body.Rule.AllowUnseal):
+	case body.Op == "add_source_ip" && (body.Rule == nil || len(body.Rule.AllowedIPs) == 0 || body.Rule.RequireSealed || body.Rule.AllowUnseal || body.Rule.RequestOnly):
 		jsonError(w, "add_source_ip takes only rule.source_ip, with at least one address", http.StatusBadRequest)
 		return
 	case body.Op != "set" && body.Op != "remove" && body.Op != "add_source_ip":
@@ -538,6 +538,13 @@ func (s *Server) handleChangePolicyRule(w http.ResponseWriter, r *http.Request) 
 		jsonError(w, fmt.Sprintf("there is no rule on exactly %q to remove", body.Path), http.StatusBadRequest)
 		return
 	}
+	if body.Rule != nil && body.Rule.RequestOnly {
+		// Request-only where nobody may ask: nobody could read it.
+		if err := policy.DeadEnds(map[string]policy.Rule{body.Path: *body.Rule}, s.accessSettings().DenyPaths); err != nil {
+			jsonError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
 	if policy.SameRule(before, body.Rule) {
 		jsonOK(w, changeReply{Status: "unchanged", Message: "nothing to change: the rule on " + body.Path + " is exactly that already"})
 		return
@@ -566,6 +573,9 @@ func (s *Server) propose(w http.ResponseWriter, r *http.Request, info *authInfo,
 	if !ok {
 		s.refuseNoRight(w, r, info, p.Kind, p.Target)
 		return
+	}
+	if drops := s.dropsRequestOnly(p); live && len(drops) > 0 {
+		live, why = false, "it takes request_only off "+strings.Join(drops, ", ")+", and that always needs a person"
 	}
 	if s.writeLoginEnded(w, r, info) {
 		return
@@ -664,6 +674,8 @@ func changeReason(err error) string {
 		return "too_many_requests"
 	case errors.Is(err, errAuditDown):
 		return "audit_down"
+	case errors.Is(err, errRequestOnlyNeedsPerson):
+		return "request_only"
 	case errors.Is(err, acl.ErrReplacedNotSaved), errors.Is(err, acl.ErrOwnNotSaved):
 		return "not_saved"
 	}
@@ -694,6 +706,34 @@ func changeStatus(err error) int {
 	return http.StatusBadRequest
 }
 
+// errRequestOnlyNeedsPerson refuses a live change that takes request_only off
+// a rule: only a person may do that (propose routes it to one).
+var errRequestOnlyNeedsPerson = errors.New("taking request_only off a rule always needs a person to approve it on the dashboard's Requests page")
+
+// dropsRequestOnly lists the request-only rules p would take request_only
+// off. Such a change is never live, whatever rights or self_widen say: apply
+// refuses it live as well, so this only decides where it goes.
+func (s *Server) dropsRequestOnly(p change.Proposal) []string {
+	switch p.Kind {
+	case change.Policy:
+		var before, after *policy.Rule
+		_ = json.Unmarshal(p.Before, &before)
+		_ = json.Unmarshal(p.After, &after)
+		if before != nil && before.RequestOnly && (after == nil || !after.RequestOnly) {
+			return []string{p.Target}
+		}
+	case change.ReloadPolicy:
+		if s.policy == nil {
+			return nil
+		}
+		// Unreadable or bad: the reload fails anyway, and apply checks again.
+		if rules, _, err := s.policy.ReadFileForReload(); err == nil {
+			return policy.DropsRequestOnly(s.policy.Rules(), rules)
+		}
+	}
+	return nil
+}
+
 var errAuditDown = errors.New("the audit log can't be written, so nothing was changed")
 
 // apply makes p in force, records it, logs it and pings the owner. by is who
@@ -722,10 +762,18 @@ func (s *Server) apply(r *http.Request, p change.Proposal, by, ip, how, requestI
 		var before, after *policy.Rule
 		_ = json.Unmarshal(p.Before, &before)
 		_ = json.Unmarshal(p.After, &after)
-		if s.policy == nil {
+		switch {
+		case s.policy == nil:
 			err = policy.ErrNoFile
-		} else {
-			err = s.policy.SetRule(p.Target, before, after)
+		case how == change.HowLive && before != nil && before.RequestOnly && (after == nil || !after.RequestOnly):
+			err = errRequestOnlyNeedsPerson // propose sends these to a person; never live
+		default:
+			if after != nil && after.RequestOnly {
+				err = policy.DeadEnds(map[string]policy.Rule{p.Target: *after}, s.accessSettings().DenyPaths)
+			}
+			if err == nil {
+				err = s.policy.SetRule(p.Target, before, after)
+			}
 		}
 	case change.ReloadACL:
 		var sum string
@@ -743,7 +791,12 @@ func (s *Server) apply(r *http.Request, p change.Proposal, by, ip, how, requestI
 		var old, loaded map[string]policy.Rule
 		if s.policy == nil {
 			err = policy.ErrNoFile
-		} else if old, loaded, err = s.policy.Reload(sum); err == nil {
+		} else if old, loaded, err = s.policy.Reload(sum, func(old, loaded map[string]policy.Rule) error {
+			if how == change.HowLive && len(policy.DropsRequestOnly(old, loaded)) > 0 {
+				return errRequestOnlyNeedsPerson
+			}
+			return policy.DeadEnds(loaded, s.accessSettings().DenyPaths)
+		}); err == nil {
 			p.Summary = "loaded the hand-edited policy file: " + policy.DescribeReload(old, loaded)
 		}
 	}
@@ -1168,6 +1221,9 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rules, sum, err := s.policy.ReadFileForReload()
+		if err == nil {
+			err = policy.DeadEnds(rules, s.accessSettings().DenyPaths)
+		}
 		if err != nil {
 			s.auditDenied(r, info, auditAction(p.Kind), body.File, clientIP(r), reloadReason(err))
 			jsonError(w, err.Error(), reloadStatus(err))

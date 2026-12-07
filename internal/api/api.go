@@ -2180,6 +2180,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			if rule.AllowUnseal {
 				checks = append(checks, "unseal-allowed")
 			}
+			if rule.RequestOnly {
+				checks = append(checks, "request-only")
+			}
 			policySummary[pattern] = strings.Join(checks, " + ")
 		}
 		status["policy_rules"] = len(rules)
@@ -2238,7 +2241,8 @@ func (s *Server) handlePolicyCheck(w http.ResponseWriter, r *http.Request) {
 	}
 
 	allowed := false
-	authorized := s.baseAccessReason(info, path, "read_value", acl.ActionReadValue) == ""
+	// Standing access only, as for any read: a request-only path has none.
+	authorized := s.baseAccessReason(info, path, "read_value", acl.ActionReadValue) == "" && !s.requestOnly(path)
 	if authorized && s.policy != nil {
 		rule, _ := s.policy.RuleFor(path)
 		if rule != nil {

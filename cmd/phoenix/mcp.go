@@ -187,7 +187,7 @@ var mcpSessionTools = []mcpTool{
 var mcpAccessTools = []mcpTool{
 	{
 		Name:        "phoenix_request_use",
-		Description: "Ask a human for temporary use of exact secret paths you were denied (next step request_use). A human answers in the Phoenix dashboard: no, once (one use), a time like 15 minutes, or always. Check the answer with phoenix_request_status. After a no, do not ask again: ask the user in chat. Approved secrets are used through phoenix exec, not returned here. No setup is needed first: if this agent has no seal key, the request makes one on this machine and a yes registers it. Runs on the agent's own identity, also when this server uses a role.",
+		Description: "Ask a human for temporary use of exact secret paths you were denied (next step request_use, also code REQUEST_ONLY: a secret only an approved request reads, whatever your permissions). A human answers in the Phoenix dashboard: no, once (one use), a time like 15 minutes, or always (never for a request-only secret). Check the answer with phoenix_request_status. After a no, do not ask again: ask the user in chat. Approved secrets are used through phoenix exec, not returned here. No setup is needed first: if this agent has no seal key, the request makes one on this machine and a yes registers it. Runs on the agent's own identity, also when this server uses a role.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {

@@ -75,7 +75,7 @@ func SameRule(x, y *Rule) bool {
 	a, b := slices.Clone(x.AllowedIPs), slices.Clone(y.AllowedIPs)
 	slices.Sort(a)
 	slices.Sort(b)
-	return slices.Equal(slices.Compact(a), slices.Compact(b)) && x.RequireSealed == y.RequireSealed && x.AllowUnseal == y.AllowUnseal
+	return slices.Equal(slices.Compact(a), slices.Compact(b)) && x.RequireSealed == y.RequireSealed && x.AllowUnseal == y.AllowUnseal && x.RequestOnly == y.RequestOnly
 }
 
 // CheckChange checks a rule someone wants to set on pattern. nil (remove) is
@@ -93,8 +93,8 @@ func CheckChange(pattern string, r *Rule) error {
 	if err := checkPattern(pattern); err != nil {
 		return err
 	}
-	if len(r.AllowedIPs) == 0 && !r.RequireSealed && !r.AllowUnseal {
-		return errors.New("this rule limits nothing: give source_ip, require_sealed or allow_unseal, or remove the rule instead")
+	if len(r.AllowedIPs) == 0 && !r.RequireSealed && !r.AllowUnseal && !r.RequestOnly {
+		return errors.New("this rule limits nothing: give source_ip, require_sealed, request_only or allow_unseal, or remove the rule instead")
 	}
 	for _, ip := range r.AllowedIPs {
 		if strings.Contains(ip, "/") {
@@ -167,6 +167,9 @@ func Describe(pattern string, before, after *Rule) string {
 	if before.AllowUnseal != after.AllowUnseal {
 		parts = append(parts, "allow_unseal "+onOff(before.AllowUnseal)+" -> "+onOff(after.AllowUnseal))
 	}
+	if before.RequestOnly != after.RequestOnly {
+		parts = append(parts, "request_only "+onOff(before.RequestOnly)+" -> "+onOff(after.RequestOnly))
+	}
 	if len(parts) == 0 {
 		return "rule " + pattern + ": nothing changes"
 	}
@@ -180,6 +183,9 @@ func ruleText(r *Rule) string {
 	}
 	if r.AllowUnseal {
 		parts = append(parts, "allow_unseal")
+	}
+	if r.RequestOnly {
+		parts = append(parts, "request_only")
 	}
 	return strings.Join(parts, ", ")
 }
@@ -361,8 +367,9 @@ func (e *Engine) readForReloadLocked() (map[string]Rule, string, error) {
 }
 
 // Reload puts the file on disk in force, if it is still the one with sum, and
-// returns the rules before and after.
-func (e *Engine) Reload(sum string) (old, loaded map[string]Rule, err error) {
+// returns the rules before and after. check, when not nil, sees the rules
+// before and after first, under the lock, and an error from it loads nothing.
+func (e *Engine) Reload(sum string, check func(old, loaded map[string]Rule) error) (old, loaded map[string]Rule, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	rules, got, err := e.readForReloadLocked()
@@ -373,6 +380,11 @@ func (e *Engine) Reload(sum string) (old, loaded map[string]Rule, err error) {
 		return nil, nil, ErrFileMoved
 	}
 	old = cloneRules(e.rules)
+	if check != nil {
+		if err := check(old, cloneRules(rules)); err != nil {
+			return nil, nil, err
+		}
+	}
 	e.rules, e.diskSum = rules, got
 	return old, cloneRules(rules), nil
 }

@@ -16,6 +16,9 @@
 //	    "openclaw/*": {
 //	      "source_ip": ["192.0.2.11", "10.0.0.0/24"],
 //	      "require_sealed": true
+//	    },
+//	    "cloud/root-token": {
+//	      "request_only": true
 //	    }
 //	  }
 //	}
@@ -43,6 +46,14 @@ type Rule struct {
 	// Sealed response requirements
 	RequireSealed bool `json:"require_sealed,omitempty"` // deny if no valid seal key presented
 	AllowUnseal   bool `json:"allow_unseal,omitempty"`   // gate for MCP unseal tool
+
+	// RequestOnly makes the matching secrets readable by an agent only
+	// through an approved access request (a Once or timed grant): no standing
+	// permission reads them, *:admin included. Unlike the other fields it
+	// holds whenever ANY rule matching the path sets it, not only the most
+	// specific one, so a narrower rule can never undo it. Taking it away
+	// always needs a person (api/changes.go).
+	RequestOnly bool `json:"request_only,omitempty"`
 }
 
 // RequestContext contains attestation evidence extracted from an HTTP request.
@@ -123,6 +134,16 @@ func Load(data []byte) (*Engine, error) {
 		if pf.Attestation == nil {
 			pf.Attestation = make(map[string]Rule)
 		}
+		// A request_only rule on a pattern the matcher reads literally
+		// (cloud/*/token) would protect nothing: refuse it. Older rules
+		// keep loading as they always did.
+		for pattern, r := range pf.Attestation {
+			if r.RequestOnly {
+				if err := checkPattern(pattern); err != nil {
+					return nil, fmt.Errorf("request_only rule %q: %w", pattern, err)
+				}
+			}
+		}
 		return &Engine{rules: pf.Attestation}, nil
 	}
 
@@ -178,6 +199,123 @@ func (e *Engine) Evaluate(secretPath string, ctx *RequestContext) error {
 	return nil
 }
 
+// RequestOnly reports whether any rule matching secretPath makes it
+// request-only, and the most specific such pattern. Every matching rule
+// counts, not only the one RuleFor picks, so a narrower rule without the flag
+// can't open a request-only secret again.
+func (e *Engine) RequestOnly(secretPath string) (pattern string, ok bool) {
+	if e == nil {
+		return "", false
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return requestOnlyIn(e.rules, secretPath)
+}
+
+// requestOnlyIn is RequestOnly over a rule map.
+func requestOnlyIn(rules map[string]Rule, secretPath string) (string, bool) {
+	best, bestSpec := "", -1
+	for pattern, rule := range rules {
+		if !rule.RequestOnly || !matchPath(pattern, secretPath) {
+			continue
+		}
+		if spec := specificity(pattern); spec > bestSpec || (spec == bestSpec && pattern < best) {
+			best, bestSpec = pattern, spec
+		}
+	}
+	return best, bestSpec >= 0
+}
+
+// DropsRequestOnly lists the patterns that are request-only in before and
+// not in after: the change would let standing permissions read them again.
+func DropsRequestOnly(before, after map[string]Rule) []string {
+	var out []string
+	for pattern, r := range before {
+		if r.RequestOnly && !after[pattern].RequestOnly {
+			out = append(out, pattern)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// DeadEnds refuses rules that make a path request-only where
+// access_requests.deny_paths says it may never be requested: nobody but a
+// person on the dashboard could ever read such a secret, which is never what
+// was meant. The error names both patterns and what to change.
+func DeadEnds(rules map[string]Rule, denyPaths []string) error {
+	var patterns []string
+	for pattern, r := range rules {
+		if r.RequestOnly {
+			patterns = append(patterns, pattern)
+		}
+	}
+	slices.Sort(patterns)
+	for _, p := range patterns {
+		for _, d := range denyPaths {
+			if globsOverlap(p, d) {
+				return fmt.Errorf("the rule on %q is request_only, but access_requests.deny_paths has %q, so no agent could ever ask for those secrets and nobody could read them: "+
+					"take %q out of deny_paths in the config file (restart after), or take request_only off the rule", p, d, d)
+			}
+		}
+	}
+	return nil
+}
+
+// DeadEnds is the package DeadEnds over the rules in force.
+func (e *Engine) DeadEnds(denyPaths []string) error {
+	return DeadEnds(e.Rules(), denyPaths)
+}
+
+// globsOverlap reports whether some secret path matches both patterns (the
+// glob forms ValidatePathGlob allows: exact, prefix/*, prefix/**, *).
+func globsOverlap(a, b string) bool {
+	if a == "*" || a == "**" || b == "*" || b == "**" {
+		return true
+	}
+	ab, ak := globForm(a)
+	bb, bk := globForm(b)
+	if ak > bk { // order so ak <= bk: exact < one level < any depth
+		ab, ak, b, bb, bk = bb, bk, a, ab, ak
+	}
+	switch {
+	case ak == globExact:
+		return matchPath(b, ab)
+	case ak == globOne && bk == globOne:
+		return ab == bb
+	case ak == globOne: // a = ab/*, b = bb/**: bb itself, or anything under it
+		return isUnder(ab, bb) || isChild(bb, ab)
+	}
+	// both any depth: one contains the other
+	return isUnder(ab, bb) || isUnder(bb, ab)
+}
+
+const (
+	globExact = iota
+	globOne
+	globDeep
+)
+
+// globForm splits a pattern into its literal base and kind.
+func globForm(p string) (string, int) {
+	if b, ok := strings.CutSuffix(p, "/**"); ok {
+		return b, globDeep
+	}
+	if b, ok := strings.CutSuffix(p, "/*"); ok {
+		return b, globOne
+	}
+	return p, globExact
+}
+
+// isUnder reports whether path is base or below it.
+func isUnder(path, base string) bool { return path == base || strings.HasPrefix(path, base+"/") }
+
+// isChild reports whether path is a direct child of base.
+func isChild(path, base string) bool {
+	rest, ok := strings.CutPrefix(path, base+"/")
+	return ok && rest != "" && !strings.Contains(rest, "/")
+}
+
 // SourceBlocked reports whether the rule for secretPath limits it to source
 // addresses that sourceIP is not one of, and that rule's pattern. It looks at
 // where a read comes from only, never at how the value is delivered: access
@@ -190,8 +328,9 @@ func (e *Engine) SourceBlocked(secretPath, sourceIP string) (pattern string, blo
 	return pattern, !matchIP(sourceIP, rule.AllowedIPs)
 }
 
-// RuleFor returns the attestation rule and pattern matching a secret path,
-// or nil if no rule matches.
+// RuleFor returns the attestation rule and pattern matching a secret path
+// (the address and sealing checks), or nil if none matches. Rules that say
+// only request_only are left out: RequestOnly reports those.
 func (e *Engine) RuleFor(secretPath string) (*Rule, string) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -215,8 +354,16 @@ func cloneRules(rules map[string]Rule) map[string]Rule {
 	return out
 }
 
-// matchRule finds the most specific rule matching the secret path. Caller
-// holds the read lock.
+// overlayOnly reports whether a rule says nothing but request_only. Such a
+// rule is an overlay (RequestOnly reads it), never the rule the address and
+// sealing checks use: picked as most specific, it would hide a wider rule's
+// source_ip or require_sealed.
+func (r Rule) overlayOnly() bool {
+	return r.RequestOnly && len(r.AllowedIPs) == 0 && !r.RequireSealed && !r.AllowUnseal
+}
+
+// matchRule finds the most specific rule matching the secret path, leaving
+// out request_only overlays (overlayOnly). Caller holds the read lock.
 // More specific = longer pattern prefix before wildcard.
 // Ties are broken lexicographically by pattern to ensure deterministic
 // evaluation regardless of map iteration order.
@@ -226,7 +373,7 @@ func (e *Engine) matchRule(secretPath string) (*Rule, string) {
 	bestSpecificity := -1
 
 	for pattern, rule := range e.rules {
-		if matchPath(pattern, secretPath) {
+		if !rule.overlayOnly() && matchPath(pattern, secretPath) {
 			spec := specificity(pattern)
 			if spec > bestSpecificity || (spec == bestSpecificity && pattern < bestPattern) {
 				r := rule // copy

@@ -95,7 +95,7 @@ that rule in the file.
 (`access_requests.enabled`), the action is grantable (only `read_value` today)
 and the path does not match `access_requests.deny_paths`. Otherwise the same
 denial says `ask_user` (or its usual step for session codes). This applies to
-`ACL_DENIED`, `GRANT_EXPIRED`, and to `SCOPE_EXCEEDED` / `ACTION_DENIED` on
+`ACL_DENIED`, `REQUEST_ONLY`, `GRANT_EXPIRED`, and to `SCOPE_EXCEEDED` / `ACTION_DENIED` on
 reads: a session denial on a requestable path says `request_use`, and the
 request and the use then go through the agent's own identity. A single-secret
 `GET` and `/v1/resolve` give the same next step for the same path. It also
@@ -112,6 +112,7 @@ or grant, sealed requirement, attestation. A grant never waives attestation.
 | Code | HTTP | `next_step` | When |
 |---|---|---|---|
 | `ACL_DENIED` | 403 | `request_use` if requestable, else `ask_user` | The identity's ACL does not allow the action on this path and no grant covers it |
+| `REQUEST_ONLY` | 403 | `request_use` if requestable, else `ask_user` | A policy rule makes the secret request-only (`request_only`), so the identity's own permission does not read it and no grant covers it. Ask with `phoenix request`. See [request-only secrets](policy-and-attestation.md#request-only-secrets) |
 | `GRANT_EXPIRED` | 403 | `request_use` if requestable, else `ask_user` | A grant for this path ran out of time, or of uses, in the last 24h |
 | `GRANT_REVOKED` | 403 | `ask_user` | A human revoked the grant for this path in the last 24h |
 | `SSH_GRANT_REQUIRED` | 403 | `request_use` | `POST /v1/ssh/sign` with no approval for this machine. See [SSH certificates](ssh-certificates.md) |

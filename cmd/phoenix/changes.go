@@ -220,12 +220,16 @@ func cmdPolicyRules(args []string) error {
 		if r.AllowUnseal {
 			fmt.Printf("  allow_unseal: true\n")
 		}
+		if r.RequestOnly {
+			fmt.Printf("  request_only: true\n")
+		}
 	}
 	return nil
 }
 
 // cmdPolicySet: phoenix policy set <path> [--source-ip a,b] [--require-sealed]
-// [--allow-unseal] [--reason R]. It sets the whole rule on that path.
+// [--allow-unseal] [--request-only] [--reason R]. It sets the whole rule on
+// that path.
 func cmdPolicySet(args []string) error {
 	usage := errors.New("usage: " + cmdSpecs["policy set"].usage)
 	var path, reason string
@@ -246,6 +250,8 @@ func cmdPolicySet(args []string) error {
 			rule.RequireSealed = true
 		case "--allow-unseal":
 			rule.AllowUnseal = true
+		case "--request-only":
+			rule.RequestOnly = true
 		case "--reason", "-r":
 			if i+1 >= len(args) {
 				return usage

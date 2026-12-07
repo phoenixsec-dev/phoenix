@@ -131,7 +131,7 @@ func ruleLines(raw json.RawMessage) []string {
 	if len(r.AllowedIPs) > 0 {
 		ips = strings.Join(r.AllowedIPs, ", ")
 	}
-	return []string{"source_ip: " + ips, "require_sealed: " + yesNo(r.RequireSealed), "allow_unseal: " + yesNo(r.AllowUnseal)}
+	return []string{"source_ip: " + ips, "require_sealed: " + yesNo(r.RequireSealed), "allow_unseal: " + yesNo(r.AllowUnseal), "request_only: " + yesNo(r.RequestOnly)}
 }
 
 func yesNo(b bool) string {

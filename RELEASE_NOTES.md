@@ -1,5 +1,37 @@
 # Release Notes
 
+## Unreleased
+
+### New: request-only secrets
+
+Some secrets are too powerful for any agent to hold standing access. A policy
+rule with `"request_only": true` makes them readable by agents only through an
+access request a person approves, Once or for a time. See
+docs/policy-and-attestation.md#request-only-secrets.
+
+- **No standing read:** no identity's own permission reads the value, `*:admin`
+  and `*:read_value` included, nor do role sessions, a machine's local service or
+  an Always answer. They get the new denial code `REQUEST_ONLY` (`next_step:
+  request_use` where the caller can ask), from get, resolve, `phoenix exec`, MCP
+  and the SDKs alike. A grant reads it and still passes the path's `source_ip` and
+  `require_sealed`.
+- **Find and ask:** the name and description still list; a request is filed
+  even when the ACL allows the read; the request card says "Request-only" and has
+  no Always. Write and delete follow the ACL, and the dashboard opens it as before.
+- **Any matching rule counts:** a narrower rule without the flag does not undo it.
+  A rule with only `request_only` never hides a wider rule's address or sealing
+  limit, and a hand-written one on a pattern that matches nothing fails to load.
+- **Taking it off always needs a person:** removing the rule, setting it without
+  the flag, undoing the change that added it, or `phoenix reload policy` of a file
+  that drops it waits on the Requests page, even for `admin` on `policy` with
+  `self_widen: "live"`. Adding it is an ordinary change.
+- **No dead ends:** request-only on a path in `access_requests.deny_paths` is
+  refused when the rule is set, at reload, at start and by `--check-config`.
+- **Shipped on, nothing set:** no secret is request-only until you say so. On a
+  running server: `phoenix policy set <path> --request-only --reason "why"`
+  (`policy set` replaces the whole rule on that pattern, so repeat its other
+  limits). MCP: `phoenix_policy_rule` with `request_only: true`.
+
 ## v0.28.0 (2026-12-06)
 
 In short: passkeys on the dashboard. Sign in, show secrets and approve requests
