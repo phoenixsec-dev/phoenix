@@ -204,7 +204,7 @@ func TestNoAuth(t *testing.T) {
 	env := []string{"PHOENIX_SOCKET=/nonexistent/s"}
 	policy := filepath.Join(t.TempDir(), "p.json")
 	os.WriteFile(policy, []byte(`{"attestation":{}}`), 0600)
-	for _, args := range [][]string{{"version"}, {"help"}, {"policy", "show", "app/x"}, {"policy", "test", "-a", "app", "-i", "192.0.2.1", "app/x"}} {
+	for _, args := range [][]string{{"version"}, {"help"}, {"policy", "show", "app/x", "--file", policy}, {"policy", "test", "-a", "app", "-i", "192.0.2.1", "app/x"}} {
 		for _, auth := range []string{"", "socket", "junk"} { // none of them asks
 			if r := runCLI(t, append(env, "PHOENIX_POLICY="+policy, "PHOENIX_AUTH="+auth), args...); r.exit != 0 {
 				t.Errorf("%v %q: exit %d %q", args, auth, r.exit, r.errOut)
@@ -294,7 +294,7 @@ func TestSocketRefusesCommands(t *testing.T) {
 		"machine add": "nas", "machine confirm": "nas e-f", "machine remove": "nas", "machine addresses": "nas any", "machine allow": "nas --socket a --as b", "machine disallow": "nas --socket a",
 		"sessions info": "x", "sessions revoke": "x", "keypair generate": "x", "keypair show": "x", "request": "app/x --reason y", "request status": rq,
 		"approve": rq + " --yes", "deny": rq, "grants revoke": "gnt_" + rq[4:], "ssh": "nas",
-		"agent permissions": "x add app/*:list", "policy set": "app/* --require-sealed", "policy remove": "app/*",
+		"agent permissions": "x add app/*:list", "policy set": "app/* --require-sealed", "policy remove": "app/*", "policy add-source-ip": "app/* 192.0.2.1",
 		"changes status": "chr_x", "changes undo": "chg_x", "reload": "acl",
 	}
 	n := 0
@@ -310,6 +310,11 @@ func TestSocketRefusesCommands(t *testing.T) {
 				t.Errorf("%s: exit %d %q %q", name, r.exit, r.errOut, r.out)
 			}
 		}
+	}
+	// policy show works through a socket only with --file; live it needs a token.
+	if r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "policy", "show", "app/x"); r.exit != 2 ||
+		r.errOut != "error: `phoenix policy show` is not available through the local Phoenix service yet. Use `phoenix exec`, or a token (PHOENIX_TOKEN).\n" {
+		t.Errorf("live policy show through a socket: exit %d %q", r.exit, r.errOut)
 	}
 	for _, args := range [][]string{{"ssh"}, {"ssh", "--list"}} {
 		for _, tok := range []string{"", "fake-token", "phxs_fake"} {

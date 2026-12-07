@@ -11,7 +11,7 @@ This index is a concise map of currently implemented endpoints in `internal/api/
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/v1/health` | Basic server health + secret count |
-| GET | `/v1/status` | Admin status summary (uptime, policy summary, audit snapshot). `settings` lists every feature: on or off, why, where that comes from, and whether the dashboard can switch it |
+| GET | `/v1/status` | Status summary for `list` on exactly `status`, or admin there (uptime, policy summary, audit snapshot). `settings` lists every feature: on or off, why, where that comes from, and whether the dashboard can switch it |
 
 ## Secrets
 
@@ -58,7 +58,7 @@ resolve were removed) gets `400` saying so.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/v1/audit` | Query audit entries (admin-only). Filters: `since`, `agent` (also finds the identity's former names), `who`, `host`, `authority`, `limit`. Each entry has `who`, `host`, `authority` (empty when not known) and `attested`. `identity_filters: true` says the server knows those filters |
+| GET | `/v1/audit` | Query audit entries (`list` on exactly `audit`, or admin there). Filters: `since`, `agent` (also finds the identity's former names), `who`, `host`, `authority`, `limit`. Each entry has `who`, `host`, `authority` (empty when not known) and `attested`. `identity_filters: true` says the server knows those filters |
 
 Query params:
 - `since` (RFC3339)
@@ -108,7 +108,7 @@ at once; `ask` there files the change for a person (202). Details:
 | GET | `/v1/agents/{name}/permissions` | `permissions` (rules a change works on) and `always` (from Always answers). Own always; others with admin or ask on `agents` |
 | POST | `/v1/agents/{name}/permissions` | `{"op": "add"\|"remove"\|"set", "permissions": [{path, actions}], "reason": "..."}`. For remove, no actions removes the rule on that path. 200 `applied` (with `change`) or `unchanged`; 202 `asked` (with `request`) |
 | GET | `/v1/policy/rules` | `rules` and the `file` they are saved to (admin or ask on `policy`) |
-| POST | `/v1/policy/rules` | `{"op": "set", "path": "app/*", "rule": {"source_ip": [...], "require_sealed": true, "allow_unseal": false}}` or `{"op": "remove", "path": ...}`. Same answers |
+| POST | `/v1/policy/rules` | `{"op": "set", "path": "app/*", "rule": {"source_ip": [...], "require_sealed": true, "allow_unseal": false}}` `{"op": "add_source_ip", "path": "app/*", "rule": {"source_ip": ["192.0.2.44"]}}` (adds to the rule on exactly that path, keeps the rest; refused where the rule has no address limit), or `{"op": "remove", "path": ...}`. Same answers |
 | GET | `/v1/changes?n=50` | `changes` (applied, newest first) and `requests`, at most n of each. Each shows only with admin or ask on its own area (agents or policy); your own requests always |
 | GET | `/v1/changes/requests/{id}` | One request (`chr_...`): `pending`, `approved` (with `change_id`), `denied`, `expired` or `failed` |
 | POST | `/v1/changes/{id}/undo` | Undo `chg_...`. 409 names what changed the same thing since |

@@ -12,81 +12,9 @@ window.PhoenixSecrets = (function() {
 
     function el(id) { return document.getElementById(id); }
 
-    // --- Talking to the server ---
-
-    // NeedsPassword is thrown by send when the sign-in is not recent enough.
-    function NeedsPassword() {}
-
-    // send POSTs a form and returns the JSON answer. Throws NeedsPassword, or
-    // an Error with a message to show.
-    async function send(url, data) {
-        var r;
-        try {
-            r = await fetch(url, {
-                method: 'POST', body: new URLSearchParams(data), redirect: 'manual',
-                credentials: 'same-origin', cache: 'no-store'
-            });
-        } catch (e) {
-            throw new Error('Phoenix could not be reached.');
-        }
-        if (r.type === 'opaqueredirect') { // signed out
-            location.assign('/dashboard/login');
-            throw new Error('You are signed out.');
-        }
-        var answer;
-        try { answer = await r.json(); } catch (e) { throw new Error('The request was refused. Reload the page and try again.'); }
-        if (answer.reauth) throw new NeedsPassword();
-        if (!r.ok) throw new Error(answer.error || 'Something went wrong.');
-        return answer;
-    }
-
-    // askPassword opens the password box and resolves once it was accepted.
-    // Rejects with no message when cancelled.
-    function askPassword(csrf) {
-        var dialog = el('reauth'), form = el('reauth-form'), input = el('reauth-password'), error = el('reauth-error');
-        return new Promise(function(resolve, reject) {
-            var ok = false, checking = false;
-            error.hidden = true;
-            input.value = '';
-            form.onsubmit = async function(e) {
-                e.preventDefault();
-                if (checking) return;
-                checking = true;
-                try {
-                    await send('/dashboard/reauth', { _csrf: csrf, password: input.value });
-                    ok = true;
-                    dialog.close();
-                } catch (err) {
-                    checking = false;
-                    error.textContent = err.message;
-                    error.hidden = false;
-                    input.value = '';
-                    input.focus();
-                }
-            };
-            // Not while the server is checking: it would unlock all the same.
-            el('reauth-cancel').onclick = function() { if (!checking) dialog.close(); };
-            dialog.oncancel = function(e) { if (checking) e.preventDefault(); };
-            window.addEventListener('pagehide', function() { input.value = ''; if (dialog.open) dialog.close(); }, { once: true });
-            dialog.onclose = function() {
-                input.value = '';
-                if (ok) resolve(); else reject(new Error(''));
-            };
-            dialog.showModal();
-            input.focus();
-        });
-    }
-
-    // post is send, asking for the password once if the server wants it.
-    async function post(url, data) {
-        try {
-            return await send(url, data);
-        } catch (e) {
-            if (!(e instanceof NeedsPassword)) throw e;
-        }
-        await askPassword(data._csrf);
-        return send(url, data);
-    }
+    // Posting goes through PhoenixTap (tap.js), which asks for a passkey tap
+    // or the password when the server wants one.
+    function post(url, data) { return window.PhoenixTap.post(url, data); }
 
     // --- Search as you type ---
 
@@ -188,27 +116,21 @@ window.PhoenixSecrets = (function() {
         // extra.link is the link copy-and-open will open; the server refuses
         // if the secret's link is no longer that one.
         var fetchValue = function(use, extra) {
-            return send('/dashboard/secrets/value', Object.assign({ _csrf: csrf, path: path, use: use }, extra))
+            return post('/dashboard/secrets/value', Object.assign({ _csrf: csrf, path: path, use: use }, extra))
                 .then(function(a) { return a.value; });
         };
-        // run does one button's work: it blocks double taps, asks for the
-        // password if needed and then tries once more.
+        // run does one button's work and blocks double taps. post asks for a
+        // passkey or the password when needed.
         var busy = false;
         var run = async function(work) {
             if (busy) return;
             busy = true;
             say('');
             try {
-                try {
-                    await work();
-                } catch (e) {
-                    if (!(e instanceof NeedsPassword)) throw e;
-                    await askPassword(csrf);
-                    await work();
-                }
+                await work();
             } catch (e) {
                 // A browser that wants a fresh tap to allow the clipboard.
-                if (e && e.name === 'NotAllowedError') say('Unlocked. Tap the button once more to copy.', true);
+                if (e && e.name === 'NotAllowedError') say('The browser held back the clipboard. Tap the button once more to copy.', true);
                 else if (e && e.message) say(e.message, true);
             }
             busy = false;

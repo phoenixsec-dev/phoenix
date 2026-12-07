@@ -2,10 +2,11 @@
 // same for everyone and hold no data. Pages, JSON answers and secrets are
 // never stored: they are not on the list, so they go straight to the server.
 
-var CACHE = 'phoenix-static-3';
+var CACHE = 'phoenix-static-4';
 var FILES = [
     '/dashboard/static/style.css',
     '/dashboard/static/dashboard.js',
+    '/dashboard/static/tap.js',
     '/dashboard/static/secrets.js',
     '/dashboard/static/settings.js',
     '/dashboard/static/phoenix-icon.svg',

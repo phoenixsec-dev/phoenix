@@ -52,6 +52,7 @@ Never:
 - add yourself to the `docker` group or to sudoers, or ask for passwordless sudo;
 - store, copy or remember the admin token or the dashboard password;
 - run `phoenix-server --init` or the installer yourself;
+- make, ask for or pass on a passkey one-time code (`phoenix-server --passkey-code`);
 - edit `phoenix.service` or `/etc/phoenix/config.json` to loosen them.
 
 ## Commands
@@ -181,13 +182,14 @@ purpose: ask them, do not work around it. The same goes for `SESSIONS_OFF` (your
 session works again once a person switches sessions on; do not mint around it)
 and a local service that answers `NOT_SET_UP` while its owner has it switched off.
 
-### Show attestation policy for a path
+### Show the rule for a path
 
 ```bash
-phoenix policy show <secret-path>
+phoenix policy show <secret-path>                    # live, on the server
+phoenix policy show <secret-path> --file policy.json # a policy file, offline
 ```
 
-Requires `PHOENIX_POLICY` to point to the policy JSON file.
+The live form needs `admin` or `ask` on `policy`.
 
 ### Test attestation
 
@@ -208,7 +210,9 @@ the command line: it lands in shell history and the process list.
 
 Creates a new agent with the specified ACL permissions (admin only).
 Actions: `list` (see names), `read_value` (read values), `write`, `delete`,
-`admin`, `ask` (only on `agents` and `policy`, see below). The old `read`
+`admin`, `ask` (only on `agents` and `policy`, see below). `audit:list` and
+`status:list` let an identity read `phoenix audit` and `phoenix status` without
+full admin; they must be written on exactly `audit` and `status`. The old `read`
 shorthand was removed; write `list,read_value`. To change an existing agent,
 use `phoenix agent permissions`, not `--force`.
 
@@ -253,6 +257,7 @@ phoenix audit [-n 20] [-a agent-name] [-s 2025-01-01T00:00:00Z] [--who w] [--hos
 ```
 
 Query the audit log. Filter by count, agent, time range, or who, host and authority.
+Needs `audit:list` (or admin); `phoenix status` needs `status:list`.
 
 ### Sealed mode
 
@@ -283,6 +288,7 @@ phoenix agent permissions <name> remove "app/**"                  # or "app/**:w
 phoenix agent permissions <name> set "app/*:list;logs/**:list"
 phoenix policy rules
 phoenix policy set "app/*" --source-ip 192.0.2.10,10.0.0.0/24 --require-sealed --reason "why"
+phoenix policy add-source-ip "app/*" 192.0.2.44 --reason "why"    # keeps the rest
 phoenix policy remove "app/*"
 ```
 
@@ -341,6 +347,16 @@ says how far it goes, and `phoenix request status <req_id>` shows it again:
 When the time or uses run out, reads say `GRANT_EXPIRED`; request again only if
 you still need it.
 
+`ADDRESS_NOT_ALLOWED` on a request, or `rule: source address; yours is ...` on
+a read: a rule lets only certain machines
+read it, and yours is not one. No person can approve past it, so don't file a
+request. If the denial gives you a `phoenix policy add-source-ip` command, you
+may change rules: run it only when the user wants this machine let in (with
+`ask` it goes to a person). Otherwise tell the user what it said.
+
+`NOT_REQUESTABLE` for a secret: the path is on the server's never-ask list (its config).
+Only a person changes that list; tell the user, don't ask again.
+
 If `phoenix` says the local service doesn't recognize the caller or isn't set up,
 tell your human; don't look for another way in.
 
@@ -382,6 +398,12 @@ machine as the one that asked. An approval belongs to one agent, token and IP.
 - Use `phoenix verify --dry-run` to validate references without exposing values
 - Use `phoenix status` to review the security posture after setup
 - All secret access is logged — use `phoenix audit` to review
+- **Passkeys are for people, not agents.** On the dashboard a person may use a
+  passkey (fingerprint, face or phone PIN) to sign in, open secrets and approve
+  your requests. You can't use one and never need to. Never run
+  `phoenix-server --passkey-code`, and never ask the person for its code: only
+  root or the server's own account can make it, and it lets someone add a
+  passkey. If they want passkeys, point them to `docs/passkeys.md`.
 
 ## Runbook: Add a Secret and Grant Agent Access
 

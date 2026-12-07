@@ -402,7 +402,7 @@ phoenix status
 ```
 
 Shows server health, secret count, agent count, policy summary, and recent
-audit activity. Admin only. `Settings:` lists every feature, on or off, where that
+audit activity. Needs `status:list` (or admin). `Settings:` lists every feature, on or off, where that
 comes from (config file, default, or the dashboard's Settings page) and what else
 is missing.
 
@@ -442,14 +442,20 @@ See [Key Management](key-management.md) for details.
 ## Policy testing
 
 ```bash
-# Show attestation requirements for a path
+# The rule in force on the server for a path (admin or ask on "policy")
 phoenix policy show production/db-password
+# ... or from a policy file, offline
+phoenix policy show production/db-password --file /data/phoenix/policy.json
 
-# Dry-run an attestation check
-phoenix policy test --agent deployer --ip 192.0.2.10 production/db-password
+# Let one more address read a path (keeps the rest of the rule)
+phoenix policy add-source-ip 'production/*' 192.0.2.44 --reason "why"
+
+# Dry-run an attestation check against a policy file
+PHOENIX_POLICY=/data/phoenix/policy.json phoenix policy test --agent deployer --ip 192.0.2.10 production/db-password
 ```
 
-Requires `PHOENIX_POLICY` to point to the policy JSON file.
+`phoenix policy test` reads the file in `PHOENIX_POLICY`. `phoenix policy show`
+no longer does: it says so when the variable is set, and `--file` reads a file.
 
 ## Removed commands
 

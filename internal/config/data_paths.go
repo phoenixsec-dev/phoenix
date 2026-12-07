@@ -20,13 +20,16 @@ type dataFile struct {
 	besides  []string // suffixes of files the server writes next to it
 	locks    []string // suffixes of the empty lock files it holds next to it
 	archives bool     // the server also makes dated archives of it (audit log)
-	resolved []string // where it really is, and its name as written
-	lockBase string   // what lock file names start with: next to the real file
+	// quarantines: a damaged copy is kept aside as <path>.corrupt-<n>
+	// (grants, passkeys).
+	quarantines bool
+	resolved    []string // where it really is, and its name as written
+	lockBase    string   // what lock file names start with: next to the real file
 }
 
 const grantsField = "access_requests grants file"
 
-// quarantined is what the grants store adds to a damaged file's name.
+// quarantined is what the grants and passkey stores add to a damaged file's name.
 var quarantined = regexp.MustCompile(`^\.corrupt-\d+$`)
 
 // resolved returns p with every symlink and ".." above its last element
@@ -56,9 +59,13 @@ func (c *Config) dataFiles() []dataFile {
 	files := []dataFile{
 		{field: "acl.path", path: c.ACL.Path, written: true, locks: lock},
 		{field: "audit.path", path: c.Audit.Path, written: true, locks: auditLock, archives: c.AuditRotateBytes() > 0},
-		{field: grantsField, path: c.GrantStorePath(), written: true, locks: lock},
+		{field: grantsField, path: c.GrantStorePath(), written: true, locks: lock, quarantines: true},
 		{field: "machines file", path: c.MachineStorePath(), written: true, locks: lock},
 		{field: "dashboard settings file", path: c.SettingsStorePath(), written: true, locks: lock},
+		{field: "dashboard passkeys file", path: c.PasskeyStorePath(), written: true, locks: lock, quarantines: true},
+		// Written by phoenix-server --passkey-code while the server runs, so
+		// it has no lock; the server only reads and removes it.
+		{field: "dashboard passkey code file", path: c.PasskeyCodePath(), written: true},
 		{field: "config file", path: c.file},
 		// Rules change live (permission_changes.go), so the policy file is written.
 		{field: "policy.path", path: c.Policy.Path, written: true, locks: lock},
@@ -146,8 +153,8 @@ func (a dataFile) hits(b dataFile) bool {
 			if a.archives && audit.UsesName(p, q) {
 				return true
 			}
-			// A damaged grants file is moved aside under this name.
-			if tail, ok := strings.CutPrefix(q, p); ok && a.field == grantsField && quarantined.MatchString(tail) {
+			// A damaged grants or passkey file is kept aside under this name.
+			if tail, ok := strings.CutPrefix(q, p); ok && a.quarantines && quarantined.MatchString(tail) {
 				return true
 			}
 			for _, s := range a.besides {

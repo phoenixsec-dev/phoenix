@@ -321,18 +321,113 @@ func TestGrantExpiryIsImmediate(t *testing.T) {
 	}
 }
 
+// A grant made before an address rule (or before requests were checked
+// against it) is not widened by it: every read is still refused by the rule,
+// and the grant simply runs out.
 func TestAttestationStillAppliesToGrants(t *testing.T) {
 	e := newGrantEnv(t)
-	pe, err := policy.Load([]byte(`{"attestation":{"infra/*":{"source_ip":["10.9.9.9"]}}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.srv.SetPolicy(pe)
 	e.approve(t, e.request(t, courierTok, "infra/other"), "")
+	e.srv.SetPolicy(blockOtherAddresses(t))
 	d := expect(t, e.sealedGet("infra/other", courierTok), http.StatusForbidden, CodeAttestationRequired)
 	if d["next_step"] != NextAskUser {
 		t.Fatalf("next_step = %v", d["next_step"])
 	}
+}
+
+// blockOtherAddresses is a policy that lets only 10.9.9.9 read infra/*; test
+// requests come from 192.0.2.1.
+func blockOtherAddresses(t *testing.T) *policy.Engine {
+	t.Helper()
+	pe, err := policy.Load([]byte(`{"attestation":{"infra/*":{"source_ip":["10.9.9.9"]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pe
+}
+
+// The machine rule wins: a request from an address the path's rule blocks is
+// refused before anyone is asked, and never suggested by a denial.
+func TestRequestFromBlockedAddressRefused(t *testing.T) {
+	e := newGrantEnv(t)
+	e.srv.SetPolicy(blockOtherAddresses(t))
+	body := `{"paths":["infra/other"],"reason":"r"}`
+	d := expect(t, e.do("POST", "/v1/access-requests", courierTok, body), http.StatusForbidden, CodeAddressNotAllowed)
+	if detail, _ := d["detail"].(string); !strings.Contains(detail, "192.0.2.1") || strings.Contains(detail, "10.9.9.9") {
+		t.Fatalf("detail must name the caller's address and not the allowed ones: %q", detail)
+	}
+	if d["next_step"] != NextAskUser || d["rule"] != "source_address" || d["your_address"] != "192.0.2.1" {
+		t.Fatalf("denial = %v", d)
+	}
+	// courier may not change rules, so it is not told which rule it was.
+	if d["rule_pattern"] != nil || d["rule_change"] != nil {
+		t.Fatalf("rule shown to a caller without policy rights: %v", d)
+	}
+	l := expect(t, e.do("GET", "/v1/access-requests", approverTok, ""), http.StatusOK, "")
+	if rs := l["requests"].([]any); len(rs) != 0 {
+		t.Fatalf("a refused request was filed: %v", rs)
+	}
+	// From an allowed address it is filed as before.
+	expect(t, e.do("POST", "/v1/access-requests", courierTok, body, "RemoteAddr: 10.9.9.9"), http.StatusCreated, "")
+	// A denial on a blocked path does not suggest a request.
+	d = expect(t, e.sealedGet("infra/other", courierTok), http.StatusForbidden, CodeACLDenied)
+	if d["next_step"] != NextAskUser {
+		t.Fatalf("ACL denial from a blocked address: next_step = %v", d["next_step"])
+	}
+}
+
+// A request from an address nobody knows is not let past an address rule.
+func TestRequestFromUnknownAddressRefused(t *testing.T) {
+	e := newGrantEnv(t)
+	e.srv.SetPolicy(blockOtherAddresses(t))
+	req := httptest.NewRequest("POST", "/v1/access-requests", strings.NewReader(`{"paths":["infra/other"],"reason":"r"}`))
+	req.Header.Set("Authorization", "Bearer "+courierTok)
+	req.RemoteAddr = ""
+	w := httptest.NewRecorder()
+	e.srv.ServeHTTP(w, req)
+	expect(t, w, http.StatusForbidden, CodeAddressNotAllowed)
+	l := expect(t, e.do("GET", "/v1/access-requests", approverTok, ""), http.StatusOK, "")
+	if rs := l["requests"].([]any); len(rs) != 0 {
+		t.Fatalf("a request was filed: %v", rs)
+	}
+}
+
+// A request filed before the rule blocked its address cannot be approved. The
+// check is on the address that asked, not the approver's, and the answer
+// says so. An approval already given is not reported as failed.
+func TestApproveRefusedWhenAddressNowBlocked(t *testing.T) {
+	e := newGrantEnv(t)
+	id := e.request(t, courierTok, "infra/other")
+	done := e.request(t, courierTok, "infra/b2/app-key")
+	gid := e.approve(t, done, "")
+	e.srv.SetPolicy(blockOtherAddresses(t))
+	// From the allowed address the approver itself would pass; the agent's would not.
+	d := expect(t, e.do("POST", "/v1/access-requests/"+id+"/approve", approverTok, "", "RemoteAddr: 10.9.9.9"), http.StatusForbidden, CodeAddressNotAllowed)
+	if detail, _ := d["detail"].(string); !strings.Contains(detail, "courier asked from 192.0.2.1") || strings.Contains(detail, "your address") {
+		t.Fatalf("detail = %q", detail)
+	}
+	// infra/b2/app-key is under infra/**, not infra/*; block it too, then replay.
+	pe, err := policy.Load([]byte(`{"attestation":{"infra/**":{"source_ip":["10.9.9.9"]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.SetPolicy(pe)
+	m := expect(t, e.do("POST", "/v1/access-requests/"+done+"/approve", approverTok, ""), http.StatusOK, "")
+	if m["grant_id"] != gid {
+		t.Fatalf("replayed approval = %v, want grant %s", m, gid)
+	}
+}
+
+// Sealed-only rules are about delivery, not place: requests for such a path
+// are still filed, and the approved value is read sealed.
+func TestRequestForSealedOnlyPathAllowed(t *testing.T) {
+	e := newGrantEnv(t)
+	pe, err := policy.Load([]byte(`{"attestation":{"infra/**":{"require_sealed":true}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.SetPolicy(pe)
+	e.approve(t, e.request(t, courierTok, "infra/b2/app-key"), "")
+	expect(t, e.sealedGet("infra/b2/app-key", courierTok), http.StatusOK, "")
 }
 
 // --- create errors and limits ------------------------------------------------
@@ -362,7 +457,10 @@ func TestAccessRequestCreateErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			expect(t, e.do("POST", "/v1/access-requests", c.tok, c.body), c.status, c.code)
+			d := expect(t, e.do("POST", "/v1/access-requests", c.tok, c.body), c.status, c.code)
+			if detail, _ := d["detail"].(string); c.code == CodeNotRequestable && !strings.Contains(detail, "never-ask list (access_requests.deny_paths") {
+				t.Fatalf("deny_paths refusal does not say why: %q", detail)
+			}
 		})
 	}
 

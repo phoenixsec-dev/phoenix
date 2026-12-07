@@ -1,5 +1,106 @@
 # Release Notes
 
+## v0.28.0 (2026-12-06)
+
+In short: passkeys on the dashboard. Sign in, show secrets and approve requests
+with your fingerprint, face or phone PIN; the password stays a fallback that is
+logged and pinged, and Settings can switch it off. A machine rule now wins over a
+request, so nobody approves a request that could never work, and denials say
+plainly which rule blocked a read and how an admin changes it. New `audit:list`
+and `status:list` rights let an agent read the audit log without full admin.
+
+**Before upgrading:** nothing is required. To offer passkeys, set
+`dashboard.passkey_origin` to the https host name you open the dashboard at (never
+an IP address), restart, and add the first passkey with the one-time code from
+`phoenix-server --passkey-code`. A request from an address a `source_ip` rule
+blocks is now refused at once (`ADDRESS_NOT_ALLOWED`); to allow a new machine,
+change the rule (`phoenix policy add-source-ip`). `phoenix policy show <path>`
+now shows the live rule; the old offline mode is `--file`.
+
+### New: passkeys on the dashboard
+
+Sign in, and open, change or approve, with your fingerprint, face or phone PIN
+instead of the password. A passkey is a key your phone or computer keeps;
+Phoenix stores only its public half. See docs/passkeys.md.
+
+- **Shipped on:** with `dashboard.passkey_origin` set to the https address you
+  open the dashboard at (a host name, never an IP address, with a certificate
+  your phone trusts), the Passkeys page and the sign-in page offer passkeys.
+  Without it, the Passkeys page says what's needed. `phoenix-server --init`
+  asks for the address; the single-machine installer's next steps say how.
+- **The first passkey needs a one-time code:** `phoenix-server --passkey-code`,
+  as root or the account Phoenix runs as (any other login, an agent's included,
+  is refused). It works once, for 15 minutes, and is logged and pinged. The same
+  code gets you back in after losing every passkey. Adding more takes a tap of
+  one you have; the password alone never adds a passkey.
+- **One tap per action:** once you have a passkey, showing, copying and changing
+  a secret, approving a request or a permission change, and each Settings switch
+  take a tap tied to that one action. Saying No never does.
+- **The password stays a fallback:** it can still do what a tap does. Each time,
+  the audit line says `password_fallback` and you get a ping.
+  `dashboard.passkey_password_fallback` (default `true`) allows it; the
+  Settings page can switch it off and back within that.
+- **Sign in with a passkey** beside the password. In the installed app it comes
+  first.
+- New audit actions: `dashboard.passkey`, `dashboard.passkey_fallback`,
+  `dashboard.passkey_add`, `dashboard.passkey_remove`, `dashboard.passkey_code`.
+  `dashboard.login` and the secret and Settings lines carry `dashboard.auth`.
+- Before the first passkey nothing changes.
+
+**Downgrading:** a Phoenix before this release ignores the passkey files, so
+the dashboard goes back to the password alone.
+
+### Changed: a request can't get around a machine rule
+
+A policy rule with `source_ip` says where a secret may be read from. Before,
+an agent on a machine the rule blocked could still ask for the secret, a person
+could say yes, and the read failed anyway. Now the rule wins:
+
+- Such a request is refused at once with `ADDRESS_NOT_ALLOWED`, naming the
+  agent's own address (never the allowed ones). No card, no ping.
+- A denial no longer suggests `phoenix request` for a path the caller's
+  address can't read.
+- A waiting request the rule now blocks is refused when someone answers it.
+- To let a new machine in, change the rule (`phoenix policy add-source-ip`);
+  an agent with `policy: ask` sends that to the Requests page.
+- `require_sealed` rules don't block requests: they are about how a value is
+  delivered, not where, and still apply to every read with a grant.
+- A grant made before this that the rule blocks stays until it runs out, but
+  every read with it is refused, as before.
+
+### Changed: denials say plainly what blocked a read
+
+- A read refused by a policy rule now says which kind of rule
+  (`rule: source_address`, `sealed_only` or `attestation`) and, for an address
+  rule, your own address (every policy denial carries `your_address`): "a rule on this path lets only certain machine
+  addresses read it, and yours (192.0.2.1) is not one of them". It never lists
+  the allowed addresses. The code is still `ATTESTATION_REQUIRED`.
+- An identity with `admin` or `ask` on `policy` is also given the exact command:
+  `phoenix policy add-source-ip '<pattern>' <your address>`.
+- **New:** `phoenix policy add-source-ip <path> <ip,...>` (MCP:
+  `phoenix_policy_rule` `op=add_source_ip`) adds addresses to a rule and keeps
+  the rest of it, so nobody has to know or retype the list.
+- A request refused by `deny_paths` says the path is on the server's never-ask
+  list in its config, and that only a person changes that list.
+- `phoenix policy show <path>` shows the live rule from the server (needs
+  `admin` or `ask` on `policy`), like `phoenix policy rules`. The old file mode
+  is `--file <policy.json>`; `PHOENIX_POLICY` is no longer read by `show`, and
+  it says so when the variable is set. `phoenix policy test` is unchanged.
+
+### New: a read-only right for the audit log and status
+
+`audit:list` lets an identity read the audit log (`phoenix audit`), and
+`status:list` the server status (`phoenix status`), without `*:admin`. Give them
+live: `phoenix agent permissions <name> add "audit:list;status:list"`.
+
+- They only read: neither answer holds a secret value, a token or a hash. An
+  agent's seal public key in a request line shows as its fingerprint to them.
+- Only a rule on exactly `audit` or `status` counts; `*:list` does not open the
+  log. `audit:admin`, `status:admin` and `*:admin` work as before.
+- Listing or ending other agents' sessions and machine admin still need `admin`
+  on `sessions` and `machines`.
+- A refusal now says which right is missing instead of "admin required".
+
 ## v0.27.1 (2026-11-30)
 
 In short: the dashboard shows every time in your own time zone and says when

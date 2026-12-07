@@ -93,9 +93,10 @@ func cmdVerify(args []string) error {
 	}
 
 	var result struct {
-		Values       map[string]*string `json:"values"`
-		SealedValues map[string]any     `json:"sealed_values"`
-		Errors       map[string]string  `json:"errors"`
+		Values       map[string]*string   `json:"values"`
+		SealedValues map[string]any       `json:"sealed_values"`
+		Errors       map[string]string    `json:"errors"`
+		ErrorCodes   map[string]refDenial `json:"error_codes"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return fmt.Errorf("decoding response: %w", err)
@@ -107,6 +108,7 @@ func cmdVerify(args []string) error {
 		sealed := result.SealedValues[ref]
 		switch {
 		case problem != "":
+			problem = formatRefError(ref, problem, result.ErrorCodes)
 		case sealKey != nil && !dryRun && sealed != nil: // a dry run is never sealed
 			// Opening proves the reference the envelope says it is for.
 			if env, _ := sealed.(map[string]any); env["ref"] != ref {
@@ -118,7 +120,13 @@ func cmdVerify(args []string) error {
 			problem = "no value returned by server"
 		}
 		if problem != "" {
-			fmt.Printf("%-50s FAIL (%s)\n", ref, problem)
+			// A rule hint adds lines; they follow the bracket, so a command
+			// on one of them copies whole.
+			first, rest, _ := strings.Cut(problem, "\n")
+			fmt.Printf("%-50s FAIL (%s)\n", displayRef(ref), first)
+			if rest != "" {
+				fmt.Println(rest)
+			}
 			failCount++
 		} else {
 			fmt.Printf("%-50s OK\n", ref)

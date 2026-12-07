@@ -34,13 +34,13 @@ var mcpChangeTools = []mcpTool{
 	},
 	{
 		Name:        "phoenix_policy_rule",
-		Description: "List, set or remove a rule for secrets (the policy file: allowed source addresses, sealed-only, allow_unseal) without restarting the server. set replaces the whole rule on that path. Needs admin on \"policy\" (at once) or ask on \"policy\" (a person approves). Logged and undoable with phoenix_changes op=undo.",
+		Description: "List, set or remove a rule for secrets (the policy file: allowed source addresses, sealed-only, allow_unseal) without restarting the server. set replaces the whole rule on that path; add_source_ip adds source_ip addresses to the rule on exactly that path and keeps the rest (what a denial naming your address suggests). Needs admin on \"policy\" (at once) or ask on \"policy\" (a person approves). Logged and undoable with phoenix_changes op=undo.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"op": {"type": "string", "enum": ["list", "set", "remove"], "description": "list (default), set or remove"},
+				"op": {"type": "string", "enum": ["list", "set", "add_source_ip", "remove"], "description": "list (default), set, add_source_ip or remove"},
 				"path": {"type": "string", "description": "Path pattern such as app/* or infra/**"},
-				"source_ip": {"type": "array", "items": {"type": "string"}, "description": "Addresses or CIDR ranges allowed to read; leave out for any"},
+				"source_ip": {"type": "array", "items": {"type": "string"}, "description": "Addresses or CIDR ranges allowed to read (set: the whole list, leave out for any; add_source_ip: the ones to add)"},
 				"require_sealed": {"type": "boolean", "description": "Values only sealed (for phoenix exec)"},
 				"allow_unseal": {"type": "boolean", "description": "Let the MCP unseal tool show values on this path"},
 				"reason": {"type": "string", "description": "Why, shown to the person who approves"}
@@ -174,6 +174,15 @@ func mcpToolPolicyRule(args json.RawMessage, logger *log.Logger) (string, bool) 
 			return mcpErr(err)
 		}
 		return changeText(reply), false
+	case "add_source_ip":
+		if p.RequireSealed || p.AllowUnseal {
+			return "add_source_ip takes only path, source_ip and reason", true
+		}
+		reply, err := sendChange("/v1/policy/rules", map[string]any{"op": "add_source_ip", "path": p.Path, "rule": policy.Rule{AllowedIPs: p.SourceIP}, "reason": p.Reason})
+		if err != nil {
+			return mcpErr(err)
+		}
+		return changeText(reply), false
 	case "remove":
 		reply, err := sendChange("/v1/policy/rules", map[string]any{"op": "remove", "path": p.Path, "reason": p.Reason})
 		if err != nil {
@@ -181,7 +190,7 @@ func mcpToolPolicyRule(args json.RawMessage, logger *log.Logger) (string, bool) 
 		}
 		return changeText(reply), false
 	}
-	return "op must be list, set or remove", true
+	return "op must be list, set, add_source_ip or remove", true
 }
 
 // mcpToolChanges handles phoenix_changes.

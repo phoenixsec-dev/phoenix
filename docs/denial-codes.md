@@ -50,8 +50,33 @@ gets a single `400` saying nonce challenges and signed resolve were removed.
   text: strip control and Unicode format (bidi, zero-width) characters and cap
   the length. Drop a `code` that does not match `^[A-Z0-9_]{1,64}$`.
 - `detail` never contains policy rules, other agents, or whether a secret
-  exists. Attestation failures on data access are recorded in the audit log (metadata key
-  `denial.detail`, capped at 512 bytes) but not returned to the caller.
+  exists. A policy denial names only the *kind* of rule and, for an address
+  rule, the caller's own address, never the allowed ones. The full policy
+  error is recorded in the audit log (metadata key `denial.detail`, capped at
+  512 bytes) but not returned to the caller.
+
+### Which rule refused it
+
+A policy denial (`ATTESTATION_REQUIRED`, `SEALED_REQUIRED`, and
+`ADDRESS_NOT_ALLOWED` on a request) and its `/v1/resolve` `error_codes` entry
+carry these fields (the resolve `errors` string stays `attestation required`). Build your own words from them; check each part before you
+show it.
+
+| Field | When | Meaning |
+|---|---|---|
+| `rule` | always | `source_address` (only certain machine addresses may read the path), `sealed_only` (only sealed delivery), or `attestation` (any other) |
+| `your_address` | always | The address the server saw the caller come from |
+| `rule_pattern` | `source_address`, caller with `admin` or `ask` on `policy` | The rule's path pattern. Such a caller can read every rule anyway (`phoenix policy rules`) |
+| `rule_change` | as `rule_pattern` | `at_once` or `ask`: whether a rule change by this caller applies now or waits for a person |
+
+With `rule_pattern`, the phoenix CLI and MCP server suggest
+`phoenix policy add-source-ip '<pattern>' <your_address> --reason "why"`
+(MCP: `phoenix_policy_rule` `op=add_source_ip`), which adds that one address and
+keeps the rest of the rule. The pattern is quoted as one shell argument, on a line
+of its own. No command is given when the pattern starts with a dash or is one
+the live change route would refuse (a space, a control or invisible character,
+too long: a rule written into the policy file by hand); an operator changes
+that rule in the file.
 
 ## Next steps
 
@@ -90,7 +115,7 @@ or grant, sealed requirement, attestation. A grant never waives attestation.
 | `GRANT_EXPIRED` | 403 | `request_use` if requestable, else `ask_user` | A grant for this path ran out of time, or of uses, in the last 24h |
 | `GRANT_REVOKED` | 403 | `ask_user` | A human revoked the grant for this path in the last 24h |
 | `SSH_GRANT_REQUIRED` | 403 | `request_use` | `POST /v1/ssh/sign` with no approval for this machine. See [SSH certificates](ssh-certificates.md) |
-| `ATTESTATION_REQUIRED` | 403 | `ask_user` | The path's attestation policy (`source_ip`, `require_sealed`) was not met |
+| `ATTESTATION_REQUIRED` | 403 | `ask_user` | The path's policy was not met; `rule` says which kind ([below](#which-rule-refused-it)). For an address rule the detail names the caller's address |
 | `SEALED_REQUIRED` | 403 | `use_exec` | The path (policy `require_sealed`) or the grant (`sealed_only`) is only served sealed and no valid seal key was presented |
 | `SCOPE_EXCEEDED` | 403 | `remint_session` (`request_use` on a requestable read) | Path outside the session role's namespaces |
 | `ACTION_DENIED` | 403 | `remint_session` (`request_use` on a requestable read) | Action not permitted by the session role |
@@ -161,7 +186,8 @@ Returned by `/v1/access-requests*` and `/v1/grants*` (see
 | `SESSION_CANNOT_REQUEST` | 403 | `request_use` if the request could succeed under the current settings, else `ask_user` | Sent with a `phxs_` session token; resend with the agent's own bearer token |
 | `REQUESTS_DISABLED` | 501 | `ask_user` | The feature is off in the config or on the Settings page (or this server has no grant store) |
 | `REQUESTS_DEGRADED` | 503 | `ask_user` | The grants file could not be saved or was quarantined |
-| `NOT_REQUESTABLE` | 403 | `ask_user` | A path matches `deny_paths` (also re-checked at approval) |
+| `NOT_REQUESTABLE` | 403 | `ask_user` | For a secret, a path matches `deny_paths` (the never-ask list). For an SSH login, logins are off, or the request does not name exactly one configured machine and nothing else. Also re-checked at approval |
+| `ADDRESS_NOT_ALLOWED` | 403 | `ask_user` | A path's policy rule (`source_ip`) does not allow the address the request comes from, so no approval could make it work; nobody is asked. Also re-checked at approval, against the address that asked |
 | `ALREADY_ALLOWED` | 409 | `none` | The ACL already allows every requested path |
 | `SEAL_KEY_NOT_REGISTERED` | 400 | `ask_user` | `require_sealed` is on, the agent has no registered seal key and the request brought none |
 | `SEAL_KEY_EXISTS` | 409 | `ask_user` | The request brings a key but the agent has a different one. A request never replaces a key; an admin can (`phoenix keypair generate <agent> --force`). Re-checked at approval |

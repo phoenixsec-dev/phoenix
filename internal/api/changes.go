@@ -470,14 +470,17 @@ func (s *Server) handleChangePermissions(w http.ResponseWriter, r *http.Request)
 
 // policyBody is POST /v1/policy/rules.
 type policyBody struct {
-	Op     string       `json:"op"` // set or remove
+	Op     string       `json:"op"` // set, add_source_ip or remove
 	Path   string       `json:"path"`
 	Rule   *policy.Rule `json:"rule"`
 	Reason string       `json:"reason"`
 }
 
 // handleChangePolicyRule: POST /v1/policy/rules with {"op": "set", "path":
-// "app/*", "rule": {...}} or {"op": "remove", "path": "app/*"}.
+// "app/*", "rule": {...}}, {"op": "remove", "path": "app/*"}, or {"op":
+// "add_source_ip", "path": "app/*", "rule": {"source_ip": [...]}}, which adds
+// addresses to the rule on exactly that path and leaves the rest of it alone,
+// so whoever asks needs not know (or list) the addresses already allowed.
 func (s *Server) handleChangePolicyRule(w http.ResponseWriter, r *http.Request) {
 	info, ok := s.changeAuth(w, r)
 	if !ok {
@@ -494,8 +497,11 @@ func (s *Server) handleChangePolicyRule(w http.ResponseWriter, r *http.Request) 
 	case body.Op == "set" && body.Rule == nil:
 		jsonError(w, "set needs a rule", http.StatusBadRequest)
 		return
-	case body.Op != "set" && body.Op != "remove":
-		jsonError(w, `op must be "set" or "remove"`, http.StatusBadRequest)
+	case body.Op == "add_source_ip" && (body.Rule == nil || len(body.Rule.AllowedIPs) == 0 || body.Rule.RequireSealed || body.Rule.AllowUnseal):
+		jsonError(w, "add_source_ip takes only rule.source_ip, with at least one address", http.StatusBadRequest)
+		return
+	case body.Op != "set" && body.Op != "remove" && body.Op != "add_source_ip":
+		jsonError(w, `op must be "set", "add_source_ip" or "remove"`, http.StatusBadRequest)
 		return
 	}
 	if err := policy.CheckChange(body.Path, body.Rule); err != nil {
@@ -522,6 +528,12 @@ func (s *Server) handleChangePolicyRule(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	before := s.policy.Rule(body.Path)
+	if body.Op == "add_source_ip" {
+		if body.Rule, err = policy.WithSourceIPs(body.Path, before, body.Rule.AllowedIPs); err != nil {
+			jsonError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
 	if body.Op == "remove" && before == nil {
 		jsonError(w, fmt.Sprintf("there is no rule on exactly %q to remove", body.Path), http.StatusBadRequest)
 		return

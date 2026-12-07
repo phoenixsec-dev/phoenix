@@ -73,16 +73,26 @@ func TestDataPathCollisionsAreRefused(t *testing.T) {
 		"machines over an audit archive": func(c *Config) {
 			c.Machines.Path = in("audit-20261108T120000.000Z.log")
 		},
-		"store as quarantined grants": func(c *Config) { c.Store.Path = in("grants.json.corrupt-1790000000") },
-		"ACL over a lock file":        func(c *Config) { c.ACL.Path = c.Store.Path + ".lock" },
-		"through a linked directory":  func(c *Config) { c.Store.Path = filepath.Join(link, "acl.json") },
-		"grants over the config":      func(c *Config) { c.AccessRequests.StorePath = in("config.json") },
-		"grants over the TLS key":     func(c *Config) { c.AccessRequests.StorePath = c.HTTPSListener.Key },
-		"grants over the SSH key":     func(c *Config) { c.AccessRequests.StorePath = in("ssh_ca.key") },
-		"settings over the config":    func(c *Config) { c.Dashboard.SettingsPath = in("config.json") },
-		"settings over the TLS key":   func(c *Config) { c.Dashboard.SettingsPath = c.HTTPSListener.Key },
-		"settings over the sessions":  func(c *Config) { c.Dashboard.SettingsPath = in("role-sessions.json") },
-		"settings over the grants":    func(c *Config) { c.Dashboard.SettingsPath = c.GrantStorePath() },
+		"store as quarantined grants":                func(c *Config) { c.Store.Path = in("grants.json.corrupt-1790000000") },
+		"ACL over a lock file":                       func(c *Config) { c.ACL.Path = c.Store.Path + ".lock" },
+		"through a linked directory":                 func(c *Config) { c.Store.Path = filepath.Join(link, "acl.json") },
+		"grants over the config":                     func(c *Config) { c.AccessRequests.StorePath = in("config.json") },
+		"grants over the TLS key":                    func(c *Config) { c.AccessRequests.StorePath = c.HTTPSListener.Key },
+		"grants over the SSH key":                    func(c *Config) { c.AccessRequests.StorePath = in("ssh_ca.key") },
+		"settings over the config":                   func(c *Config) { c.Dashboard.SettingsPath = in("config.json") },
+		"settings over the TLS key":                  func(c *Config) { c.Dashboard.SettingsPath = c.HTTPSListener.Key },
+		"settings over the sessions":                 func(c *Config) { c.Dashboard.SettingsPath = in("role-sessions.json") },
+		"settings over the grants":                   func(c *Config) { c.Dashboard.SettingsPath = c.GrantStorePath() },
+		"audit over the passkeys while they are off": func(c *Config) { c.Audit.Path = c.PasskeyStorePath() },
+		"machines as quarantined passkeys":           func(c *Config) { c.Machines.Path = c.PasskeyStorePath() + ".corrupt-1790000000" },
+		"settings over the passkeys": func(c *Config) {
+			c.Dashboard.Enabled, c.Dashboard.PasskeyOrigin, c.Dashboard.PasswordHash = true, "https://phoenix.example.com", "$2a$10$standinstandinstandinstandinstandinstandinstandinstandi"
+			c.Dashboard.SettingsPath = c.PasskeyStorePath()
+		},
+		"settings over the passkeys through a link": func(c *Config) {
+			c.Dashboard.Enabled, c.Dashboard.PasskeyOrigin, c.Dashboard.PasswordHash = true, "https://phoenix.example.com", "$2a$10$standinstandinstandinstandinstandinstandinstandinstandi"
+			c.Dashboard.SettingsPath = filepath.Join(link, "dashboard-passkeys.json")
+		},
 		"settings over an SSH key not in use": func(c *Config) {
 			c.SSHCA.Enabled, c.SSHCA.KeyPath, c.Dashboard.SettingsPath = false, in("own_ca.key"), in("own_ca.key")
 		},

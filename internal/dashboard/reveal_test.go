@@ -17,8 +17,11 @@ type fakeNotifier struct {
 	unset   bool
 	pings   []string
 	changes []settings.Change
-	fail    error  // what an alert about a change returns
-	before  func() // runs while that alert is being sent
+	// passkeyPings are the passkey pings (tap.go): added, removed, the
+	// password used instead of a passkey.
+	passkeyPings []string
+	fail         error  // what an alert about a change returns
+	before       func() // runs while that alert is being sent
 }
 
 func (f *fakeNotifier) NotifyConfigured() bool { return !f.unset }
@@ -163,4 +166,8 @@ func TestPingAddressIsNotForged(t *testing.T) {
 			t.Errorf("trusted %v: the ping does not show %s", tc.trusted, tc.want)
 		}
 	}
+}
+
+func (f *fakeNotifier) NotifyPasskey(text string, c settings.Change) {
+	f.passkeyPings = append(f.passkeyPings, text)
 }

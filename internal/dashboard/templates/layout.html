@@ -44,7 +44,10 @@
         <a href="/dashboard/settings" class="nav-link nav-wide{{if eq .Active "settings"}} active{{end}}"{{if eq .Active "settings"}} aria-current="page"{{end}}>
             <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="3"/><circle cx="9" cy="17" r="3"/></svg> Settings
         </a>
-        <a href="/dashboard/more" class="nav-link nav-narrow{{if or (eq .Active "more") (eq .Active "settings") (eq .Active "sessions") (eq .Active "audit") (eq .Active "roles")}} active{{end}}">
+        <a href="/dashboard/passkeys" class="nav-link nav-wide{{if eq .Active "passkeys"}} active{{end}}"{{if eq .Active "passkeys"}} aria-current="page"{{end}}>
+            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 11c0 4-1 7-3 9M8 7a5 5 0 0 1 9 3c0 3 0 6-2 9M5 10a8 8 0 0 1 2-4M19 14c0 2-.5 4-1 5M12 11v0"/></svg> Passkeys
+        </a>
+        <a href="/dashboard/more" class="nav-link nav-narrow{{if or (eq .Active "more") (eq .Active "settings") (eq .Active "passkeys") (eq .Active "sessions") (eq .Active "audit") (eq .Active "roles")}} active{{end}}">
             <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg> More
         </a>
         <div class="sidebar-footer">
@@ -57,19 +60,22 @@
     <main class="content">
         {{template "content" .}}
     </main>
+    {{template "reauth" .}}
     <script src="/dashboard/static/localtime.js"></script>
     <script src="/dashboard/static/dashboard.js"></script>
+    <script src="/dashboard/static/tap.js"></script>
     <script src="/dashboard/static/requests.js"></script>
     {{block "scripts" .}}{{end}}
 </body>
 </html>{{end}}
 
-{{/* The password box secrets.js opens when the server asks for a recent
-     sign-in. Include it on any page that uses PhoenixSecrets.post. */}}
+{{/* The password box tap.js opens when the server asks for a recent
+     sign-in. Every page has it. */}}
 {{define "reauth"}}
 <dialog id="reauth" class="dialog">
     <form id="reauth-form" method="dialog">
         <h2>Type your password</h2>
+        <p class="hint" id="reauth-note" hidden></p>
         <p class="hint">It stays unlocked for 5 minutes.</p>
         <div class="flash flash-error flash-sticky" id="reauth-error" role="alert" hidden></div>
         <input type="password" id="reauth-password" class="input" autocomplete="current-password" aria-label="Dashboard password" required>
@@ -79,7 +85,9 @@
         </div>
     </form>
 </dialog>
-<noscript><div class="flash flash-error flash-sticky">This page needs JavaScript.</div></noscript>
 {{end}}
+
+{{/* On pages that do nothing without their script. */}}
+{{define "needs-js"}}<noscript><div class="flash flash-error flash-sticky">This page needs JavaScript.</div></noscript>{{end}}
 
 {{define "plain-warning"}}{{if .Plain}}<div class="flash flash-error flash-sticky">This connection is not encrypted (http). Anyone on the network can read passwords you show, copy or type here. Use https.</div>{{end}}{{end}}

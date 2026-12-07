@@ -14,6 +14,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/term"
 
+	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/crypto"
 )
 
@@ -46,6 +47,38 @@ func interactive() bool {
 // a terminal, or with any answer but yes, it may not.
 func initReveal() bool {
 	return interactive() && askReveal(os.Stdin)
+}
+
+// initPasskeyOrigin asks, for --init, for the https address the dashboard
+// will be opened at, which passkeys need. Without a terminal, or with no
+// answer, there is none and passkeys stay off until passkey_origin is set.
+func initPasskeyOrigin() string {
+	if !interactive() {
+		return ""
+	}
+	return askPasskeyOrigin(os.Stdin)
+}
+
+// askPasskeyOrigin asks until the answer is empty or an address passkeys
+// can work at, at most three times.
+func askPasskeyOrigin(in io.Reader) string {
+	fmt.Fprintln(os.Stderr, "\nPasskeys let you sign in and unlock with a fingerprint, face or phone PIN. They need the dashboard")
+	fmt.Fprintln(os.Stderr, "at an https address with a host name and a certificate your phone trusts (an IP address never works).")
+	r := bufio.NewReader(in)
+	for i := 0; i < 3; i++ {
+		fmt.Fprint(os.Stderr, "That address, such as https://phoenix.example.com (Enter to skip): ")
+		line, _ := r.ReadString('\n') // no answer is a skip
+		origin := strings.TrimSpace(line)
+		if origin == "" {
+			return ""
+		}
+		if _, _, err := (config.DashboardConfig{PasskeyOrigin: origin}).PasskeyOriginParts(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			continue
+		}
+		return origin
+	}
+	return ""
 }
 
 // askReveal asks once and reads one line; anything but y or yes is no.

@@ -75,15 +75,32 @@ plaintext MCP/tool output except where explicitly allowed.
 
 See [Sealed Responses](sealed-responses.md) for rollout details.
 
-## Test policies from the CLI
+## When a rule refuses a read
+
+The denial names the kind of rule (`source_address`, `sealed_only`) and, for an
+address rule, the caller's own address, never the allowed ones. A caller that
+may change rules (`admin` or `ask` on `policy`) is also told the command that
+lets its address in:
 
 ```bash
-export PHOENIX_POLICY="/data/phoenix/policy.json"
+phoenix policy add-source-ip 'production/*' 192.0.2.44 --reason "new build box"
+```
 
-# Show requirements for a path
+It adds that address to the rule and keeps the rest; with `ask` a person
+approves it on the Requests page. An access request can't get around an address
+rule: see [access-requests.md](access-requests.md#machine-rules-win-over-requests).
+
+## See and test policies from the CLI
+
+```bash
+# The rule in force on the server for a path (needs admin or ask on "policy")
 phoenix policy show production/db-password
 
-# Dry-run an attestation check
+# The same from a policy file, offline
+phoenix policy show production/db-password --file /data/phoenix/policy.json
+
+# Dry-run an attestation check against a policy file
+export PHOENIX_POLICY="/data/phoenix/policy.json"
 phoenix policy test --agent deployer --ip 192.0.2.10 production/db-password
 ```
 

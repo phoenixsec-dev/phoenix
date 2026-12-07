@@ -3,9 +3,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/phoenixsec/phoenix/internal/policy"
 )
 
 // Client side of the server's denial contract (internal/api/denial.go,
@@ -16,6 +19,63 @@ import (
 type refDenial struct {
 	Code     string `json:"code"`
 	NextStep string `json:"next_step"`
+	ruleInfo
+}
+
+// ruleInfo is what a policy denial says about the rule that was not met
+// (internal/api ruleDetail). Only its parts are read; the words shown are
+// ours, built from parts that are checked first.
+type ruleInfo struct {
+	Rule        string `json:"rule"`
+	YourAddress string `json:"your_address"`
+	RulePattern string `json:"rule_pattern"`
+	RuleChange  string `json:"rule_change"`
+}
+
+// ruleHint says in plain words which kind of rule refused the caller and,
+// for a caller that may change rules, the command that lets its address in,
+// with the MCP way on a line of its own. Each part is checked before it is
+// pasted: the address must parse, and the pattern is quoted as one shell
+// argument and left out when it could not be one or the live change route
+// would refuse it (policy.CheckPattern). nil when the denial names no rule
+// this client knows.
+func ruleHint(ri ruleInfo) []string {
+	addr := net.ParseIP(ri.YourAddress)
+	from := ""
+	if addr != nil {
+		from = fmt.Sprintf(" (your address: %s)", addr)
+	}
+	switch ri.Rule {
+	case "sealed_only":
+		return []string{"rule: this path is only handed out sealed" + from}
+	case "attestation":
+		return []string{"rule: an attestation rule on this path was not met" + from}
+	case "source_address":
+	default:
+		return nil
+	}
+	if addr == nil {
+		return []string{"rule: source address (only certain machines may read this path)"}
+	}
+	hint := fmt.Sprintf("rule: source address; yours is %s.", addr)
+	p := ri.RulePattern
+	cmd := fmt.Sprintf(`phoenix policy add-source-ip %s %s --reason "why"`, shellQuote(p), addr)
+	mcp := "or with MCP: phoenix_policy_rule op=add_source_ip"
+	if strings.HasPrefix(p, "-") || cleanPath(p) != p || policy.CheckPattern(p) != nil {
+		ri.RuleChange = ""
+	}
+	switch ri.RuleChange {
+	case "at_once":
+		return []string{hint + " You may change rules, with:", cmd, mcp}
+	case "ask":
+		return []string{hint + " You may ask for a rule change (a person approves it on the Requests page), with:", cmd, mcp}
+	}
+	return []string{hint + " The rule has to change; ask the user or Phoenix operator."}
+}
+
+// shellQuote quotes s as one POSIX shell argument, whatever it holds.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // nextStepHints holds the text shown for each next_step. The text is ours,
@@ -74,7 +134,7 @@ var knownDenialCodes = map[string]bool{
 	"ROLE_NOT_FOUND": true, "BOOTSTRAP_FAILED": true,
 	"ATTESTATION_FAILED": true, "ADMIN_AUTH_REQUIRED": true,
 	// Request-use grants.
-	"GRANT_EXPIRED": true, "GRANT_REVOKED": true, "NOT_REQUESTABLE": true, "SSH_GRANT_REQUIRED": true,
+	"GRANT_EXPIRED": true, "GRANT_REVOKED": true, "NOT_REQUESTABLE": true, "ADDRESS_NOT_ALLOWED": true, "SSH_GRANT_REQUIRED": true,
 	"SESSION_CANNOT_REQUEST": true, "REQUESTS_DISABLED": true, "REQUESTS_DEGRADED": true,
 	"ALREADY_ALLOWED": true, "SEAL_KEY_NOT_REGISTERED": true, "APPROVER_REQUIRED": true,
 	"INVALID_REQUEST": true, "ACTION_NOT_GRANTABLE": true, "SELF_APPROVAL": true,
@@ -104,12 +164,14 @@ func denialHint(code, step string) string {
 
 // serverDenial is a structured denial body. Other fields the server sends
 // (remediation, approve_command, ...) are deliberately not read: clients
-// show only their own text for what to do next.
+// show only their own text for what to do next (ruleHint builds it from the
+// rule fields).
 type serverDenial struct {
 	Error    string `json:"error"`
 	Code     string `json:"code"`
 	Detail   string `json:"detail"`
 	NextStep string `json:"next_step"`
+	ruleInfo
 }
 
 // parseServerDenial decodes body and reports whether it is a structured
@@ -139,6 +201,9 @@ func formatDenialForPath(d serverDenial, indent, path string) string {
 	msg := cleanServerText(text)
 	if code := cleanCode(d.Code); code != "" {
 		msg = fmt.Sprintf("[%s] %s", code, msg)
+	}
+	for _, line := range ruleHint(d.ruleInfo) {
+		msg += "\n" + indent + line
 	}
 	return fmt.Sprintf("%s\n%snext: %s", msg, indent, denialHintForPath(d.Code, d.NextStep, path))
 }
@@ -214,5 +279,10 @@ func formatRefError(ref, msg string, codes map[string]refDenial) string {
 	if code := cleanCode(d.Code); code != "" {
 		msg = fmt.Sprintf("[%s] %s", code, msg)
 	}
-	return fmt.Sprintf("%s (next: %s)", msg, denialHintForPath(d.Code, d.NextStep, ref))
+	msg = fmt.Sprintf("%s (next: %s)", msg, denialHintForPath(d.Code, d.NextStep, ref))
+	// Each rule line on its own, so a command in it can be copied whole.
+	for _, line := range ruleHint(d.ruleInfo) {
+		msg += "\n  " + line
+	}
+	return msg
 }

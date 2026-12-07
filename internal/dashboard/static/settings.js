@@ -36,7 +36,7 @@
         var name = button.getAttribute('data-switch');
         say('');
         try {
-            var answer = await window.PhoenixSecrets.post('/dashboard/settings/switch', {
+            var answer = await window.PhoenixTap.post('/dashboard/settings/switch', {
                 _csrf: list.getAttribute('data-csrf'), 'switch': name,
                 to: button.getAttribute('aria-checked') === 'true' ? 'off' : 'on'
             });
