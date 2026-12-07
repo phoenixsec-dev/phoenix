@@ -426,7 +426,10 @@ func TestPasskeyOriginOfARequest(t *testing.T) {
 		"phoenix.example.com:8443": false, "phoenix.example.com:80": false, "other.example.com": false,
 		"[phoenix.example.com]:443": false,
 	} {
-		r := httptest.NewRequest("GET", "https://"+host+"/dashboard/passkeys", nil)
+		// Set Host directly: newer Go refuses to parse a URL with a bracketed
+		// host name, and a malformed Host header is exactly what this checks.
+		r := httptest.NewRequest("GET", "https://x/dashboard/passkeys", nil)
+		r.Host = host
 		if got := h.atPasskeyOrigin(r); got != want {
 			t.Errorf("%s: %v", host, got)
 		}
@@ -434,7 +437,8 @@ func TestPasskeyOriginOfARequest(t *testing.T) {
 	// With a port of its own: only that port, and never a malformed host.
 	h.pk.rp.Origin = "https://phoenix.example.com:8443"
 	for host, want := range map[string]bool{"phoenix.example.com:8443": true, "phoenix.example.com:8443:443": false, "phoenix.example.com": false} {
-		r := httptest.NewRequest("GET", "https://"+host+"/dashboard/passkeys", nil)
+		r := httptest.NewRequest("GET", "https://x/dashboard/passkeys", nil)
+		r.Host = host
 		if got := h.atPasskeyOrigin(r); got != want {
 			t.Errorf("port 8443, %s: %v", host, got)
 		}
