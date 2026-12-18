@@ -50,6 +50,8 @@
 .rq-popups .rq-card { box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6); }
 .rq-later { background: none; border: none; color: var(--text-secondary, #888); cursor: pointer; min-width: 44px; min-height: 44px; padding: 8px 14px; font-size: 0.85em; position: absolute; top: 2px; right: 2px; }
 .rq-popups .rq-question { padding-right: 52px; }
+/* The installed app checks the session before showing a resumed page. */
+.checking-session > :not(.rq-offline) { visibility: hidden; }
 .rq-offline { position: fixed; left: 50%; transform: translateX(-50%); top: 12px; z-index: 60; background: var(--bg-input, #2a2a2e); border: 1px solid var(--orange, #d29922); border-radius: 6px; padding: 8px 14px; font-size: 0.85em; }
 .rq-offline a { color: var(--orange, #d29922); }
 

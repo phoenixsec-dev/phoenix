@@ -11,7 +11,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 scenario_start 33 request-only
 init_scenario 33
 password="$(password_from_init "$RUN_DIR/init.out")"
-config_patch "d['access_requests']['approvers']=['e2e-approver']; d['access_requests']['deny_paths']=['blocked/**']; d.setdefault('permission_changes', {})['self_widen']='live'"
+config_patch "d['access_requests']['deny_paths']=['blocked/**']; d.setdefault('permission_changes', {})['self_widen']='live'"
 start_server
 
 printf %s synthetic-root-token | phoenix_admin set cloud/root-token --value-stdin -d "Synthetic cloud root token" >/dev/null
@@ -19,6 +19,9 @@ printf %s synthetic-plain | phoenix_admin set cloud/plain --value-stdin -d "Synt
 AGENT="$(new_token)"; APPROVER="$(new_token)"; OPS="$(new_token)"
 printf %s "$AGENT" | phoenix_admin agent create e2e-agent --token-stdin --acl '*:list,read_value' >/dev/null
 printf %s "$APPROVER" | phoenix_admin agent create e2e-approver --token-stdin --acl 'approver-none/*:list' >/dev/null
+stop_server
+config_patch "d['access_requests']['approvers']=['e2e-approver']"
+start_server
 printf %s "$OPS" | phoenix_admin agent create ops --token-stdin --acl 'policy:admin' >/dev/null
 keyfile="$RUN_DIR/agent-seal.key"
 public="$(phoenix_admin keypair generate e2e-agent -o "$keyfile" | awk '/public key:/ {print $3}')"

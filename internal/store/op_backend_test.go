@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,35 +23,125 @@ func writeFakeOP(t *testing.T, script string) string {
 	return path
 }
 
+// fakeFieldBackend serves successive item snapshots without invoking op read.
+func fakeFieldBackend(t *testing.T, ttl time.Duration) *OPBackend {
+	t.Helper()
+	fakeOP := writeFakeOP(t, `
+case "$1 $2" in
+  "item list") echo '[{"id":"i1","title":"My App"}]' ;;
+  "item get") [ "$3" = i1 ] || exit 1
+    printf '{"id":"i1","title":"My App","fields":[{"type":"CONCEALED","id":"%s","label":"API Key","value":"%s"}]}' "$TEST_FIELD_ID" "$TEST_GENERATION" ;;
+  *) exit 1 ;;
+esac`)
+	t.Setenv("TEST_FIELD_ID", "a")
+	t.Setenv("TEST_GENERATION", "1")
+	return NewOPBackend(op.New("TEST_OP_ENV", op.WithOPPath(fakeOP)), "Engineering", ttl)
+}
+
+// Only the path produced by the two slugs can open the listed field.
 func TestOPBackendGet(t *testing.T) {
-	fakeOP := writeFakeOP(t, `echo "secret-value-123"`)
-	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "test-token")
-
-	client := op.New("", op.WithOPPath(fakeOP))
-	backend := NewOPBackend(client, "Engineering", 0)
-
-	secret, err := backend.Get("myapp/api-key")
-	if err != nil {
-		t.Fatalf("Get() failed: %v", err)
+	b := fakeFieldBackend(t, 0)
+	secret, err := b.Get("my-app/api-key")
+	if err != nil || secret.Path != "my-app/api-key" || secret.Value != "1" {
+		t.Fatalf("listed field read failed: %v", err)
 	}
-	if secret.Value != "secret-value-123" {
-		t.Fatal("wrong value")
-	}
-	if secret.Path != "myapp/api-key" {
-		t.Fatalf("expected path 'myapp/api-key', got %q", secret.Path)
+	for _, path := range []string{"My App/API Key", "MY-APP/api-key", "my-app/a", "i1/a", "my-app/section/api-key", "my-app/missing"} {
+		if _, err := b.Get(path); !errors.Is(err, ErrSecretNotFound) {
+			t.Errorf("unlisted path %q: %v", path, err)
+		}
 	}
 }
 
-func TestOPBackendGetNotFound(t *testing.T) {
-	fakeOP := writeFakeOP(t, `echo "\"myapp\" isn't an item in vault" >&2; exit 1`)
-	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "test-token")
+// A listing must never silently pick a winner, even after a third collision.
+func TestOPBackendCollisions(t *testing.T) {
+	fake := writeFakeOP(t, `
+case "$1 $2 $3" in
+  "item list "*) echo '[{"id":"i1","title":"A!"},{"id":"i2","title":"a"}]' ;;
+  "item get i1") echo '{"id":"i1","title":"A!","fields":[
+    {"id":"one","type":"STRING","label":"User"},
+    {"id":"two","type":"STRING","label":"user!"},
+    {"id":"three","type":"STRING","label":"USER"},
+    {"id":"four","type":"STRING","label":"Key"},
+    {"id":"five","type":"STRING","label":"!"},
+    {"id":"six","type":"STRING","label":"other"}]}' ;;
+  "item get i2") echo '{"id":"i2","title":"a","fields":[{"id":"four","type":"STRING","label":"key"}]}' ;;
+  *) exit 1 ;;
+esac`)
+	b := NewOPBackend(op.New("TEST_OP_ENV", op.WithOPPath(fake)), "Vault", time.Minute)
+	paths, err := b.List("")
+	if err != nil || len(paths) != 1 || paths[0] != "a/other" {
+		t.Fatalf("listed %v, err %v", paths, err)
+	}
+	for _, p := range []string{"a/key", "a/user"} {
+		if _, err := b.Get(p); !errors.Is(err, ErrSecretNotFound) {
+			t.Errorf("collision at %s: %v", p, err)
+		}
+	}
+}
 
-	client := op.New("", op.WithOPPath(fakeOP))
-	backend := NewOPBackend(client, "Engineering", 0)
+// A cold read fetches only possible matches and reuses the matching value.
+func TestOPBackendColdReadCost(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("TEST_CALLS", log)
+	fake := writeFakeOP(t, `
+echo "$2" >> "$TEST_CALLS"
+case "$1 $2 $3" in
+  "item list "*) echo '[{"id":"i1","title":"App"},{"id":"i2","title":"App2"},{"id":"i3","title":"Elsewhere"}]' ;;
+  "item get i1") echo '{"id":"i1","title":"App","fields":[{"id":"a","type":"STRING","label":"key","value":"1"}]}' ;;
+  *) exit 1 ;;
+esac`)
+	b := NewOPBackend(op.New("TEST_OP_ENV", op.WithOPPath(fake)), "Vault", 0)
+	if s, err := b.Get("app/key"); err != nil || s.Value != "1" {
+		t.Fatalf("cold read: %v", err)
+	}
+	if calls, err := os.ReadFile(log); err != nil || string(calls) != "list\nget\n" {
+		t.Fatal("expected one item list and one item get")
+	}
+	if paths, err := b.List("app/"); err != nil || len(paths) != 1 {
+		t.Fatalf("prefix lookup: %v", err)
+	}
+}
 
-	_, err := backend.Get("myapp/api-key")
-	if !errors.Is(err, ErrSecretNotFound) {
-		t.Fatalf("expected ErrSecretNotFound, got: %v", err)
+// Concurrent list and read calls must see the same complete group.
+func TestOPBackendConcurrentLookup(t *testing.T) {
+	b := fakeFieldBackend(t, time.Minute)
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Go(func() {
+			if paths, err := b.List("my-app/"); err != nil || len(paths) != 1 {
+				t.Error("incomplete listing")
+			}
+		})
+		wg.Go(func() {
+			if s, err := b.Get("my-app/api-key"); err != nil || s.Value != "1" {
+				t.Error("wrong field")
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// Losing even one item makes uniqueness unknown and must not seed the cache.
+func TestOPBackendPartialListing(t *testing.T) {
+	fake := writeFakeOP(t, `
+case "$1 $2 $3" in
+  "item list "*) echo '[{"id":"i1","title":"app"},{"id":"i2","title":"App!"}]' ;;
+  "item get i1") echo '{"id":"i1","title":"app","fields":[{"id":"a","type":"STRING","label":"key"}]}' ;;
+  "item get i2") [ "$TEST_DOWN" = yes ] && exit 1
+    echo '{"id":"i2","title":"App!","fields":[]}' ;;
+  *) exit 1 ;;
+esac`)
+	b := NewOPBackend(op.New("TEST_OP_ENV", op.WithOPPath(fake)), "Vault", time.Minute)
+	t.Setenv("TEST_DOWN", "yes")
+	if paths, err := b.List(""); err == nil || len(paths) != 0 {
+		t.Fatal("incomplete list succeeded")
+	}
+	if _, err := b.Get("app/key"); err == nil || errors.Is(err, ErrSecretNotFound) {
+		t.Fatal("incomplete listing must fail as unavailable")
+	}
+	t.Setenv("TEST_DOWN", "no")
+	if _, err := b.Get("app/key"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -64,92 +155,32 @@ func TestOPBackendGetInvalidPath(t *testing.T) {
 	}
 }
 
-func TestOPBackendCacheHit(t *testing.T) {
-	// First call returns value, second call would fail — but cache should serve.
-	callCount := 0
-	dir := t.TempDir()
-	counterFile := filepath.Join(dir, "count")
-	os.WriteFile(counterFile, []byte("0"), 0644)
-
-	// Script that returns a value only on first call.
-	fakeOP := writeFakeOP(t, `
-COUNT=$(cat `+counterFile+`)
-COUNT=$((COUNT + 1))
-echo $COUNT > `+counterFile+`
-if [ "$COUNT" -eq 1 ]; then
-  echo "cached-value"
-else
-  echo "should not be called" >&2
-  exit 1
-fi
-`)
-	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "test-token")
-
-	client := op.New("", op.WithOPPath(fakeOP))
-	backend := NewOPBackend(client, "Vault", 5*time.Minute)
-
-	// First call — populates cache
-	s1, err := backend.Get("ns/key")
-	if err != nil {
-		t.Fatalf("first Get() failed: %v", err)
+// An uncached value may only come from the field ID seen in the listing.
+func TestOPBackendChangedField(t *testing.T) {
+	b := fakeFieldBackend(t, time.Minute)
+	if _, err := b.List(""); err != nil {
+		t.Fatal(err)
 	}
-	if s1.Value != "cached-value" {
-		t.Fatal("wrong value")
-	}
-
-	// Second call — should come from cache
-	s2, err := backend.Get("ns/key")
-	if err != nil {
-		t.Fatalf("second Get() failed (should hit cache): %v", err)
-	}
-	if s2.Value != "cached-value" {
-		t.Fatal("wrong value")
-	}
-
-	// Verify op was only called once
-	countData, _ := os.ReadFile(counterFile)
-	_ = callCount
-	if string(countData) != "1\n" {
-		t.Fatalf("expected op to be called once, counter file: %q", string(countData))
+	t.Setenv("TEST_FIELD_ID", "b")
+	if _, err := b.Get("my-app/api-key"); !errors.Is(err, ErrSecretNotFound) {
+		t.Fatalf("substituted field: %v", err)
 	}
 }
 
+// The cached value and the listing expire together.
 func TestOPBackendCacheExpiry(t *testing.T) {
-	dir := t.TempDir()
-	counterFile := filepath.Join(dir, "count")
-	os.WriteFile(counterFile, []byte("0"), 0644)
-
-	fakeOP := writeFakeOP(t, `
-COUNT=$(cat `+counterFile+`)
-COUNT=$((COUNT + 1))
-echo $COUNT > `+counterFile+`
-echo "value-$COUNT"
-`)
-	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "test-token")
-
-	client := op.New("", op.WithOPPath(fakeOP))
-	backend := NewOPBackend(client, "Vault", 50*time.Millisecond)
-
-	// First call
-	s1, err := backend.Get("ns/key")
-	if err != nil {
-		t.Fatalf("first Get() failed: %v", err)
+	b := fakeFieldBackend(t, time.Minute)
+	check := func(want string) {
+		t.Helper()
+		if s, err := b.Get("my-app/api-key"); err != nil || s.Value != want {
+			t.Fatalf("wrong generation: %v", err)
+		}
 	}
-	if s1.Value != "value-1" {
-		t.Fatal("wrong value")
-	}
-
-	// Wait for cache to expire
-	time.Sleep(100 * time.Millisecond)
-
-	// Second call — cache expired, should call op again
-	s2, err := backend.Get("ns/key")
-	if err != nil {
-		t.Fatalf("second Get() failed: %v", err)
-	}
-	if s2.Value != "value-2" {
-		t.Fatal("wrong value")
-	}
+	check("1")
+	t.Setenv("TEST_GENERATION", "2")
+	check("1")
+	b.cache.expires = time.Now().Add(-time.Second)
+	check("2")
 }
 
 func TestOPBackendSetDeleteReadOnly(t *testing.T) {
@@ -347,7 +378,7 @@ func TestOPBackendMetadataRunsNoOP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Metadata() ran op or failed: %v", err)
 	}
-	if m.Description != "1Password: op://Vault/ns/key" {
+	if m.Description != "1Password field" {
 		t.Fatalf("description = %q", m.Description)
 	}
 	if _, err := backend.Metadata("no-slash"); !errors.Is(err, ErrInvalidPath) {

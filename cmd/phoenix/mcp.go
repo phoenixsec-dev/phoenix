@@ -138,7 +138,7 @@ var mcpBaseTools = []mcpTool{
 	},
 	{
 		Name:        "phoenix_list",
-		Description: "List the secrets you can see, each with its description, tags, and the username and link (web page) that go with it, to find the one you need. Never returns values.",
+		Description: "List the secrets you can see, each with its description, tags, and the username and link (web page) that go with it, to find the one you need. With 1Password, use the listed path exactly for reads and requests. Never returns values.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -694,7 +694,7 @@ func mcpToolUnseal(args json.RawMessage, logger *log.Logger) (string, bool) {
 // mcpCheckAllowUnseal queries the server's authoritative policy for
 // allow_unseal. An answer about any other path is an error, never a yes.
 func mcpCheckAllowUnseal(path string) (bool, error) {
-	resp, err := apiRequest("GET", "/v1/policy/check?path="+url.QueryEscape(path)+"&check=allow_unseal", nil)
+	resp, err := apiRequestWithHeaders("GET", "/v1/policy/check?path="+url.QueryEscape(path)+"&check=allow_unseal", nil, sealHeaders(mcpSealPrivKey))
 	if err != nil {
 		return false, fmt.Errorf("request failed: %w", err)
 	}

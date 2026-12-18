@@ -471,6 +471,8 @@ func TestForcedChangeIsRecorded(t *testing.T) {
 // the old file back does not revive them.
 func TestReloadEndsChangedTokenSessions(t *testing.T) {
 	e := newCredEnv(t)
+	// An operator can still rotate a protected approver through the ACL file.
+	e.srv.SetAccessRequests(config.AccessRequestsSettings{Approvers: []string{"worker"}})
 	cs, err := change.Open(filepath.Join(e.dir, "changes.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -481,7 +483,7 @@ func TestReloadEndsChangedTokenSessions(t *testing.T) {
 	orig, _ := os.ReadFile(path)
 	var cfg map[string]map[string]map[string]any
 	json.Unmarshal(orig, &cfg)
-	cfg["agents"]["worker"]["token_hash"] = "sha256:" + strings.Repeat("A", 43) + "="
+	cfg["agents"]["worker"]["token_hash"] = crypto.HashToken("new-token")
 	edited, _ := json.Marshal(cfg)
 	reload := func() {
 		t.Helper()
@@ -491,6 +493,11 @@ func TestReloadEndsChangedTokenSessions(t *testing.T) {
 	}
 	os.WriteFile(path, edited, 0600)
 	reload()
+	for tok, want := range map[string]int{"new-token": 200, "old-token": 401} {
+		if code, _ := e.do("GET", "/v1/grants?agent=admin", tok, ""); code != want {
+			t.Errorf("approver access after reload: %d, want %d", code, want)
+		}
+	}
 	os.WriteFile(path, orig, 0600)
 	reload()
 	e.wantDead("after the old file came back", sess)

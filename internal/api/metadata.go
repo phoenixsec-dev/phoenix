@@ -98,7 +98,7 @@ func (s *Server) handleSecretMetadata(w http.ResponseWriter, r *http.Request) {
 		allPaths, err := s.backend.List(path)
 		if err != nil {
 			log.Printf("error listing secrets with prefix %q: %v", path, err)
-			jsonError(w, "internal error", http.StatusInternalServerError)
+			s.writeBackendError(w)
 			return
 		}
 		tag := r.URL.Query().Get("tag")
@@ -151,7 +151,7 @@ func (s *Server) handleSecretMetadata(w http.ResponseWriter, r *http.Request) {
 	paths, err := s.backend.List(path)
 	if err != nil {
 		log.Printf("error listing secrets with prefix %q: %v", path, err)
-		jsonError(w, "internal error", http.StatusInternalServerError)
+		s.writeBackendError(w)
 		return
 	}
 	if s.writeLoginEnded(w, r, info) { // before saying whether it is there

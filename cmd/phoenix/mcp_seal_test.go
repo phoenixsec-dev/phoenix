@@ -182,7 +182,13 @@ func TestMCPToolUnsealWithAllowPolicy(t *testing.T) {
 	envJSON, _ := json.Marshal(env)
 	sealedToken := "PHOENIX_SEALED:" + base64.StdEncoding.EncodeToString(envJSON)
 
-	handler := policyCheckHandler(map[string]bool{"myapp/secret": true})
+	check := policyCheckHandler(map[string]bool{"myapp/secret": true})
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Phoenix-Seal-Key") != crypto.EncodeSealKey(&kp.PublicKey) {
+			t.Error("unseal policy check missing the seal public key")
+		}
+		check(w, r)
+	}
 
 	responses := mcpExchange(t, handler,
 		jsonMsg(1, "tools/call", map[string]interface{}{

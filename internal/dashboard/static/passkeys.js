@@ -44,12 +44,14 @@
             o.challenge = T.fromB64(o.challenge);
             o.user.id = T.fromB64(o.user.id);
             o.excludeCredentials = T.ids(o.excludeCredentials);
-            var cred = await navigator.credentials.create({ publicKey: o });
+            if (document.hidden) throw new DOMException('', 'AbortError');
+            var cred = await navigator.credentials.create({ publicKey: o, signal: window.PhoenixSession.signal });
             var done = await T.send('/dashboard/passkeys/add', Object.assign(base, {
                 name: el('passkey-name').value, tapped: o.tapped || '',
                 clientDataJSON: T.toB64(cred.response.clientDataJSON),
                 attestationObject: T.toB64(cred.response.attestationObject)
             }));
+            window.PhoenixSession.usedPasskey();
             codeInput.value = '';
             if (done.warning) alert(done.warning);
             location.reload();

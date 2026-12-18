@@ -52,8 +52,9 @@ namespaces ([Session Identity](session-identity.md)).
 `phoenix agent create <name> --no-token` makes an identity that no token logs in
 as. It is used through a socket of a machine that runs Phoenix's
 [local service](local-service.md)
-(`phoenix machine allow`). `phoenix agent set-token` and `remove-token` give any
-identity a token or take it away. Its access list, labels and sockets stay;
+(`phoenix machine allow`). `phoenix agent set-token` and `remove-token` give an
+identity a token or take it away, except for
+[protected API approvers](access-requests.md#protecting-api-approvers). Its access list, labels and sockets stay;
 sessions made with an older token end, and taking the token away also ends the
 approvals given to it.
 
@@ -81,7 +82,9 @@ identity that has it:
 
    Put the printed `sha256:...` line in that manager's `"token_hash"`.
 3. Start the server, or run `phoenix reload acl`.
-4. Give the others new tokens: `phoenix agent set-token <name>`.
+4. Give the others new tokens with `phoenix agent set-token <name>`. For a
+   name in `access_requests.approvers`, use the file procedure in steps 2 and 3
+   instead.
 
 ## Who, authority and kind
 

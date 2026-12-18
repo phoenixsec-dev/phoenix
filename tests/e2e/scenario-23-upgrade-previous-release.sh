@@ -57,7 +57,6 @@ p = state + '/config.json'; d = json.load(open(p))
 d['server']['listen'] = '127.0.0.1:' + port
 d['policy'] = {'path': state + '/policy.json'}
 d['session'] = {'enabled': True, 'ttl': '1h', 'roles': {'reader': {'namespaces': ['app/*'], 'actions': ['list', 'read_value'], 'bootstrap_trust': ['bearer']}}}
-d['access_requests']['approvers'] = ['approver']
 # bcrypt hash of e2e-dash-password
 d['dashboard'] = {'enabled': True, 'password_hash': '$2a$10$HLVxwM4wKNkthQOq6HXfuOj6tC68h.gfwNjx2MSHkqPXkgvrMpK3a'}
 json.dump(d, open(p, 'w'), indent=2)
@@ -93,8 +92,10 @@ put app/one synthetic-one -d "first synthetic secret" --tags "blue,green"
 put app/two synthetic-two-v1 -d "changed later"
 put app/two synthetic-two-v2 -d "changed later"
 put app/elsewhere synthetic-elsewhere -d "policy blocks it here"
+phoenix_admin agent create approver -t "$APPROVER" --acl 'approver-none/*:list' >/dev/null
 # Only now: the rule also stops the admin from writing the secret.
 stop_server
+config_patch "d['access_requests']['approvers']=['approver']"
 echo '{"attestation":{"app/elsewhere":{"source_ip":["192.0.2.1"]}}}' >"$RUN_DIR/state/policy.json"
 start_server
 put app/deleted synthetic-deleted -d "deleted again"
@@ -103,7 +104,6 @@ multiline=$'line one\nline two \xe2\x9c\x93'
 put app/multi "$multiline" -d "more than one line"
 for n in granted revoked pending; do put "vault/$n" "synthetic-$n" -d "synthetic $n"; done
 phoenix_admin agent create reader -t "$READER" --acl 'app/*:list,read_value' >/dev/null
-phoenix_admin agent create approver -t "$APPROVER" --acl 'approver-none/*:list' >/dev/null
 phoenix_admin agent create asker -t "$ASKER" --acl 'asker-none/*:list' >/dev/null
 phoenix_admin agent create gone -t "$GONE" --acl 'app/*:read_value' >/dev/null
 phoenix_admin agent delete gone >/dev/null

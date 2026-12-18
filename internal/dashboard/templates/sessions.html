@@ -26,7 +26,7 @@
             <td data-label="Last used">{{agoTime .LastUsed}}</td>
             <td data-label="Expires in" class="ttl-active">{{ttlRemain .Expires}}</td>
             <td>
-                <form method="POST" action="/dashboard/logins/{{.ID}}/revoke">
+                <form method="POST" action="/dashboard/logins/{{.ID}}/revoke"{{if eq .ID $.CurrentLogin}} data-sign-out{{end}}>
                     <input type="hidden" name="_csrf" value="{{$.CSRF}}">
                     <button type="submit" class="btn btn-revoke btn-sm" data-confirm="Sign out {{.Device}} ({{.IP}})?">Sign out</button>
                 </form>

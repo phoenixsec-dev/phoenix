@@ -842,7 +842,7 @@ func TestRunningBearerRequestCannotUseReplacementPermissions(t *testing.T) {
 
 // Every permission decision made from a login, admin and approver ones
 // included, stops counting once that login's token was replaced. The same
-// token written again (--force) is still the same credential.
+// token written again through the ACL is still the same credential.
 func TestReplacedTokenLoginLosesEveryPermission(t *testing.T) {
 	e := newCredEnv(t)
 	e.srv.SetAccessRequests(config.AccessRequestsSettings{Enabled: true, Approvers: []string{"worker"}})
@@ -866,7 +866,14 @@ func TestReplacedTokenLoginLosesEveryPermission(t *testing.T) {
 	if got := allowed(old); !slices.Equal(got, []bool{true, false, true}) {
 		t.Fatalf("before: %v", got)
 	}
-	e.create("old-token", true)
+	// Rewrite through the trusted ACL. The API cannot replace an approver.
+	worker, err := e.srv.acl.GetAgent("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.srv.acl.UpdateAgent("worker", "old-token", worker.Permissions); err != nil {
+		t.Fatal(err)
+	}
 	if got := allowed(old); !slices.Equal(got, []bool{true, false, true}) {
 		t.Errorf("same token written again: %v", got)
 	}

@@ -1,5 +1,19 @@
 # Release Notes
 
+## v0.28.2 (2026-12-18)
+
+- Agent administrators can no longer create, replace, delete or change tokens
+  for [configured API approvers](docs/access-requests.md#protecting-api-approvers).
+  Check who holds existing tokens and rotate any in doubt through the ACL file.
+
+- The 1Password backend now requires the exact, unique path from `phoenix list --names`
+  for reads and approvals. Before upgrading, check rules and references,
+  including `access_requests.notify_token_ref`, for alternate spellings.
+  Upgrade the MCP client with the server for sealed policy checks.
+
+- The installed dashboard can ask for your passkey when your session ends
+  and return you to the request you opened. Approvals still need a separate tap.
+
 ## v0.28.1 (2026-12-07)
 
 In short: request-only secrets. A policy rule (`request_only`) makes a secret

@@ -14,10 +14,11 @@
     var ARM_MS = 700;         // a popup ignores taps this long, so one that
                               // appears under a finger is not answered by accident
 
+    var session = window.PhoenixSession;
     var page = document.querySelector('[data-requests-page]');
     var list = document.querySelector('[data-requests-waiting]');
     var sections = document.querySelector('[data-requests-sections]');
-    var rev = '', fails = 0, stopped = false, timer = 0, inFlight = false, first = true;
+    var rev = '', fails = 0, stopped = false, timer = 0, inFlight = null, first = true;
     var clock = page ? Number(page.dataset.now) - Date.now() : 0; // server minus browser
     var popups = null, offline = null;
     var baseTitle = document.title;
@@ -283,8 +284,9 @@
         try {
             var n = new Notification(title, options);
             n.onclick = function () {
+                if (session.app) session.openRequest(item.id);
+                else window.location.href = url;
                 window.focus();
-                window.location.href = url;
             };
             remember('localStorage', 'seen-' + item.id);
         } catch (e) {
@@ -337,15 +339,16 @@
         tick();
     }
     function poll() {
-        if (stopped || inFlight) return;
+        if (stopped || inFlight || session.locked) return;
         clearTimeout(timer);
-        inFlight = true;
-        var ctl = new AbortController();
+        var ctl = inFlight = new AbortController();
         var cut = setTimeout(function () { ctl.abort(); }, TIMEOUT_MS);
         fetch('/dashboard/requests/feed?rev=' + rev + (page ? '&page=1' : ''), {
             credentials: 'same-origin', cache: 'no-store', signal: ctl.signal
         }).then(function (r) {
+            if (ctl !== inFlight) return null;
             if (r.status === 401) {
+                if (session.app) return session.expire();
                 stopped = true;
                 banner('Signed out. ', page ? '/dashboard/login?next=/dashboard/requests' : '/dashboard/login');
                 return null;
@@ -353,22 +356,27 @@
             if (r.status !== 200 && r.status !== 204) throw new Error('HTTP ' + r.status);
             return r.status === 204 ? null : r.json();
         }).then(function (feed) {
-            if (stopped) return;
+            if (ctl !== inFlight || stopped || session.locked) return;
             fails = 0;
             banner('');
             if (feed) apply(feed);
+            if (!document.hidden) document.body.classList.remove('checking-session');
         }).catch(function () {
+            if (ctl !== inFlight || session.locked) return;
             fails++;
             // One miss is nothing; say so when it lasts.
-            if (fails > 1) banner('Connection lost. Trying again...');
+            if (fails > 1 || document.body.classList.contains('checking-session')) {
+                banner('Connection lost. Trying again...');
+            }
         }).then(function () {
             clearTimeout(cut);
-            inFlight = false;
+            if (ctl !== inFlight) return;
+            inFlight = null;
             next();
         });
     }
     function next() {
-        if (stopped) return;
+        if (stopped || session.locked) return;
         // A tab nobody looks at and that may not notify has nothing to do.
         if (document.hidden && !(canNotify() && Notification.permission === 'granted')) return;
         timer = setTimeout(poll, Math.min(POLL_MS * Math.max(1, fails), RETRY_MAX_MS));
@@ -410,13 +418,31 @@
     document.querySelectorAll('.rq-card').forEach(wire);
     if (sections) wireSections();
     offerNotify();
-    document.addEventListener('visibilitychange', function () {
+    // Keep the old page covered until a check begun in the foreground
+    // succeeds. A delayed background answer cannot uncover it.
+    function checkSession() {
+        if (session.locked) return session.resume();
+        if (session.app) {
+            document.body.classList.add('checking-session');
+            if (!document.hidden && inFlight) {
+                inFlight.abort();
+                inFlight = null;
+            }
+        }
         if (document.hidden) return;
         stopped = false; // maybe logged in again in another tab
         poll();
+    }
+    document.addEventListener('visibilitychange', checkSession);
+    window.addEventListener('pagehide', function () {
+        if (session.app) document.body.classList.add('checking-session');
     });
     window.addEventListener('online', poll);
-    window.addEventListener('pageshow', function (e) { if (e.persisted) poll(); });
+    window.addEventListener('pageshow', function (e) {
+        if (!e.persisted) return;
+        if (session.app) location.replace(location.href); // discard restored forms
+        else poll();
+    });
     tick();
     setInterval(tick, 1000);
     poll();

@@ -14,7 +14,7 @@
     <title>Phoenix</title>
     <link rel="stylesheet" href="/dashboard/static/requests.css">
 </head>
-<body>
+<body data-section="{{.Active}}">
     {{/* One navigation. On a phone it is the bottom bar; the nav-wide links
          do not fit there and are on the More page instead. */}}
     <nav class="sidebar" id="sidebar" aria-label="Main">
@@ -63,6 +63,7 @@
     {{template "reauth" .}}
     <script src="/dashboard/static/localtime.js"></script>
     <script src="/dashboard/static/dashboard.js"></script>
+    <script src="/dashboard/static/session.js"></script>
     <script src="/dashboard/static/tap.js"></script>
     <script src="/dashboard/static/requests.js"></script>
     {{block "scripts" .}}{{end}}

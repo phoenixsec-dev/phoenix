@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -986,6 +987,24 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// onePassword limits vault-specific checks to the runtime broker.
+// Policy-only servers can run without a secret backend.
+func (s *Server) onePassword() bool {
+	return s.backend != nil && s.backend.Name() == "1password"
+}
+
+// backendUnavailable is safe to show even when the lookup failed mid-listing.
+const backendUnavailable = "1Password lookup unavailable"
+
+// writeBackendError distinguishes unavailable broker lookups from missing paths.
+func (s *Server) writeBackendError(w http.ResponseWriter) {
+	if s.onePassword() {
+		jsonError(w, backendUnavailable, http.StatusServiceUnavailable)
+		return
+	}
+	jsonError(w, "internal error", http.StatusInternalServerError)
+}
+
 func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 	info, err := s.authenticateInfo(r)
 	if err != nil {
@@ -1043,7 +1062,7 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 		allPaths, err := s.backend.List(path)
 		if err != nil {
 			log.Printf("error listing secrets with prefix %q: %v", path, err)
-			jsonError(w, "internal error", http.StatusInternalServerError)
+			s.writeBackendError(w)
 			return
 		}
 		visible := []string{}
@@ -1108,7 +1127,7 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		log.Printf("error reading secret %q: %v", path, err)
-		jsonError(w, "internal error", http.StatusInternalServerError)
+		s.writeBackendError(w)
 		return
 	}
 
@@ -1384,9 +1403,6 @@ type createAgentRequest struct {
 	acl.LabelChange
 }
 
-// errAdminGone: the caller lost admin on "agents" while its request ran.
-var errAdminGone = errors.New("admin required")
-
 func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	info, err := s.authenticate(r)
 	if err != nil {
@@ -1436,23 +1452,21 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if s.writeLoginEnded(w, r, info) {
+	s.changes.mu.Lock()
+	defer s.changes.mu.Unlock()
+	action := "create-agent"
+	if force {
+		action = "update-agent"
+	}
+	if !s.allowAgentCredentialChange(w, r, info, action, req.Name) {
 		return
 	}
 
 	if force {
 		// Permissions change only through the guarded route (changes.go): it
-		// logs before and after, can be undone, and keeps the guardrails. So
-		// --force may replace the token, not the rules. Under the change lock,
-		// so no change slips in between the check and the replacement.
-		s.changes.mu.Lock()
-		defer s.changes.mu.Unlock()
+		// logs before and after, can be undone, and keeps the guardrails.
 		release := s.switches.Hold()
 		defer release()
-		if err := s.authorize(info, "agents", acl.ActionAdmin); err != nil {
-			jsonError(w, "access denied: admin required", http.StatusForbidden)
-			return
-		}
 		forced, cond, existed, msg := s.forcedChange(info, req.Name, req.Permissions)
 		if msg != "" {
 			s.auditDenied(r, info, "update-agent", req.Name, clientIP(r), "permissions_refused")
@@ -1545,25 +1559,7 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	if req.NoToken {
 		add = func() error { return s.acl.AddTokenlessAgent(req.Name, req.Permissions, labels) }
 	}
-	if !force { // the force branch holds the change lock already
-		// Checked again under the change lock, as in that branch: the caller's
-		// admin right may have been taken away while the body was read. The
-		// lock is held for the check and the add only, not the replies.
-		added := add
-		add = func() error {
-			s.changes.mu.Lock()
-			defer s.changes.mu.Unlock()
-			if err := s.authorize(info, "agents", acl.ActionAdmin); err != nil {
-				return errAdminGone
-			}
-			return added()
-		}
-	}
 	if err := add(); err != nil {
-		if errors.Is(err, errAdminGone) {
-			jsonError(w, "access denied: admin required", http.StatusForbidden)
-			return
-		}
 		if errors.Is(err, acl.ErrAgentExists) {
 			jsonError(w, "agent already exists (use ?force=true to overwrite)", http.StatusConflict)
 			return
@@ -1632,6 +1628,12 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 
 	if target == info.Agent {
 		jsonError(w, "cannot delete your own agent identity", http.StatusBadRequest)
+		return
+	}
+
+	s.changes.mu.Lock()
+	defer s.changes.mu.Unlock()
+	if !s.allowAgentCredentialChange(w, r, info, "delete-agent", target) {
 		return
 	}
 
@@ -1932,6 +1934,12 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 	// is checked per reference: what it was already allowed stays.
 	tokenEnded := func() bool { return !info.UsedSession && s.writeLoginEnded(w, r, info) }
 
+	// The 1Password reader checks exact listed names and shares one lazy
+	// item listing across authorized refs, including dry runs and grants.
+	get := s.backend.Get
+	if b, ok := s.backend.(*store.OPBackend); ok {
+		get = b.NewReader()
+	}
 	var deliveries []delivery
 	seen := map[string]bool{}
 	for _, refStr := range req.Refs {
@@ -1985,59 +1993,42 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
+		action := "resolve"
 		if dryRun {
-			// Dry-run: verify path exists without returning the secret value.
-			_, err := s.backend.Get(path)
-			if tokenEnded() {
-				return
-			}
-			if dec.Grant != nil && !s.grantsOn() { // switched off during the read
-				s.auditDenied(r, info, "dry-resolve", path, ip, reasonRequestsOff)
-				code, msg := resolveDenial(reasonRequestsOff)
-				denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value", ip))
-				continue
-			}
-			if err != nil {
-				if err == store.ErrSecretNotFound {
-					s.auditDenied(r, info, "dry-resolve", path, ip, "not_found")
-					deny(refStr, CodeNotFound, "secret not found")
-				} else if err == store.ErrInvalidPath {
-					s.auditDenied(r, info, "dry-resolve", path, ip, "invalid_path")
-					deny(refStr, CodeInvalidRef, "invalid path")
-				} else {
-					s.auditDenied(r, info, "dry-resolve", path, ip, "internal_error")
-					log.Printf("error dry-resolving %q for %s: %v", path, agentName, err)
-					deny(refStr, CodeInternalError, "internal error")
-				}
-				continue
-			}
-			s.auditAllowedAccess(r, info, "dry-resolve", path, ip, false, dec.Grant)
-			values[refStr] = "ok"
-			continue
+			action = "dry-resolve"
 		}
-
-		secret, err := s.backend.Get(path)
+		secret, err := get(path)
 		if tokenEnded() {
 			return
 		}
-		if dec.Grant != nil && !s.grantsOn() { // as in the dry run above
-			s.auditDenied(r, info, "resolve", path, ip, reasonRequestsOff)
+		if dec.Grant != nil && !s.grantsOn() { // switched off during the read
+			s.auditDenied(r, info, action, path, ip, reasonRequestsOff)
 			code, msg := resolveDenial(reasonRequestsOff)
 			denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value", ip))
 			continue
 		}
 		if err != nil {
-			if err == store.ErrSecretNotFound {
-				s.auditDenied(r, info, "resolve", path, ip, "not_found")
+			switch err {
+			case store.ErrSecretNotFound:
+				s.auditDenied(r, info, action, path, ip, "not_found")
 				deny(refStr, CodeNotFound, "secret not found")
-			} else if err == store.ErrInvalidPath {
-				s.auditDenied(r, info, "resolve", path, ip, "invalid_path")
+			case store.ErrInvalidPath:
+				s.auditDenied(r, info, action, path, ip, "invalid_path")
 				deny(refStr, CodeInvalidRef, "invalid path")
-			} else {
-				s.auditDenied(r, info, "resolve", path, ip, "internal_error")
-				log.Printf("error resolving %q for %s: %v", path, agentName, err)
-				deny(refStr, CodeInternalError, "internal error")
+			default:
+				s.auditDenied(r, info, action, path, ip, "internal_error")
+				log.Printf("error in %s for %q by %s: %v", action, path, agentName, err)
+				msg := "internal error"
+				if s.onePassword() {
+					msg = backendUnavailable
+				}
+				deny(refStr, CodeInternalError, msg)
 			}
+			continue
+		}
+		if dryRun {
+			s.auditAllowedAccess(r, info, action, path, ip, false, dec.Grant)
+			values[refStr] = "ok"
 			continue
 		}
 
@@ -2245,8 +2236,26 @@ func (s *Server) handlePolicyCheck(w http.ResponseWriter, r *http.Request) {
 	authorized := s.baseAccessReason(info, path, "read_value", acl.ActionReadValue) == "" && !s.requestOnly(path)
 	if authorized && s.policy != nil {
 		rule, _ := s.policy.RuleFor(path)
-		if rule != nil {
-			allowed = rule.AllowUnseal
+		allowed = rule != nil && rule.AllowUnseal
+	}
+	if allowed && s.onePassword() {
+		// A blocked caller must not learn which paths exist.
+		if !s.checkSessionSealKey(w, r, info) {
+			return
+		}
+		key, err := s.validateSealHeader(r, info)
+		if err != nil || s.attestFull(r, path, info, key != nil) != nil {
+			allowed = false
+		} else {
+			paths, err := s.backend.List(path)
+			if s.writeLoginEnded(w, r, info) {
+				return
+			}
+			if err != nil {
+				s.writeBackendError(w)
+				return
+			}
+			allowed = slices.Contains(paths, path)
 		}
 	}
 
