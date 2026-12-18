@@ -62,6 +62,7 @@ func (c *Config) dataFiles() []dataFile {
 		{field: grantsField, path: c.GrantStorePath(), written: true, locks: lock, quarantines: true},
 		{field: "machines file", path: c.MachineStorePath(), written: true, locks: lock},
 		{field: "dashboard settings file", path: c.SettingsStorePath(), written: true, locks: lock},
+		{field: "dashboard push file", path: c.PushStorePath(), written: true, locks: lock},
 		{field: "dashboard passkeys file", path: c.PasskeyStorePath(), written: true, locks: lock, quarantines: true},
 		// Written by phoenix-server --passkey-code while the server runs, so
 		// it has no lock; the server only reads and removes it.

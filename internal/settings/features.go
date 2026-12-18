@@ -91,13 +91,19 @@ func (l List) Find(sw Switch) (Feature, bool) {
 
 // lister builds a List.
 type lister struct {
-	cfg *config.Config
-	st  *Store
+	requestPush, securityPush bool
+	cfg                       *config.Config
+	st                        *Store
 }
 
 // Features builds the list. configPath is how pages name the config file.
 func Features(cfg *config.Config, st *Store, configPath string) List {
-	b := lister{cfg, st}
+	return FeaturesWithPush(cfg, st, configPath, false, false)
+}
+
+// FeaturesWithPush separates active device preferences from webhook options.
+func FeaturesWithPush(cfg *config.Config, st *Store, configPath string, requests, security bool) List {
+	b := lister{cfg: cfg, st: st, requestPush: requests, securityPush: security}
 	l := List{
 		Config:  configPath,
 		File:    st.Path(),
@@ -366,8 +372,9 @@ func (b lister) requests() []Feature {
 
 func (b lister) alerts() []Feature {
 	s := b.cfg.AccessRequestsSettings()
-	send := s.NotifyURL != ""
-	const noURL = "No notify_url is set, so there is nowhere to send it."
+	webhook := s.NotifyURL != ""
+	send := webhook || b.requestPush
+	noURL := "No notify_url is set. You can also enable the corresponding notifications on a device."
 	// The address line for whatever needs one.
 	urlLine := func(f Feature) Feature {
 		f = b.config(f, "access_requests.notify_url", "https://ntfy.example.net/your-topic")
@@ -382,10 +389,15 @@ func (b lister) alerts() []Feature {
 	}
 
 	rq := b.page(needs(b.config(Feature{Name: "Request alerts", What: "A message to your phone for each new request.", On: send}, "access_requests.notify_url", "")), RequestAlerts, send)
+	if !webhook && b.requestPush {
+		rq.Key = ""
+		rq.From = "device notifications"
+	}
 	if rq.On && (!s.Enabled || b.st.Off(Requests)) {
-		rq.Why = "Nothing to report while access requests are off."
+		rq.Why = "Access requests are off. Permission change requests can still arrive."
 	}
 
+	send = webhook || b.securityPush
 	pings := b.cfg.Dashboard.NotifyOnRevealEnabled()
 	look := b.config(Feature{Name: "Look alerts", What: "A message to your phone when a secret is shown or copied in the dashboard.", On: pings && send}, "dashboard.notify_on_reveal", !pings)
 	if pings {
@@ -400,10 +412,13 @@ func (b lister) alerts() []Feature {
 
 	changes := b.page(needs(Feature{Name: "Settings alerts", What: "A message to your phone for each change on this page. Turning it off sends one last one.", On: send, From: FromDefault}), ChangeAlerts, send)
 
-	names := b.config(Feature{Name: "Secret names in request alerts", What: "Adds the names the agent asked for. Look alerts always name the secret.", On: s.NotifyIncludePaths}, "access_requests.notify_include_paths", !s.NotifyIncludePaths)
+	// These three options apply only to the webhook.
+	send = webhook
+	noURL = "This setting applies only to a webhook. No notify_url is set."
+	names := b.config(Feature{Name: "Secret names in request alerts", What: "Webhook only. Adds the names the agent asked for. Webhook look alerts always name the secret.", On: s.NotifyIncludePaths}, "access_requests.notify_include_paths", !s.NotifyIncludePaths)
 	names = needs(b.page(names, AlertNames, send && s.NotifyIncludePaths))
 
-	link := b.config(Feature{Name: "Link in alerts", What: "Tapping an alert opens the dashboard.", On: s.NotifyDashboardURL != ""}, "access_requests.notify_dashboard_url", "https://phoenix.example.net")
+	link := b.config(Feature{Name: "Link in alerts", What: "Tapping a webhook alert opens the dashboard.", On: s.NotifyDashboardURL != ""}, "access_requests.notify_dashboard_url", "https://phoenix.example.net")
 	if link.On {
 		link.Line = strings.Replace(link.Line, `"https://phoenix.example.net"`, `""`, 1)
 	} else {

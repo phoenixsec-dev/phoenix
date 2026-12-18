@@ -220,6 +220,8 @@ type DashboardConfig struct {
 	// Reveal lets the dashboard show and copy secret values. Off until the
 	// owner turns it on here: with it on, the password opens the store.
 	Reveal bool `json:"reveal"`
+	// WebPush allows explicit device enrollment. False stops all dispatch.
+	WebPush *bool `json:"web_push,omitempty"`
 	// NotifyOnReveal pings the owner when a value is shown or copied.
 	// Default true.
 	NotifyOnReveal *bool `json:"notify_on_reveal,omitempty"`
@@ -479,6 +481,16 @@ const passkeysFileName = "dashboard-passkeys.json"
 
 // passkeyCodeFileName holds the one-time code for adding a passkey.
 const passkeyCodeFileName = "dashboard-passkey-code.json"
+
+// PushStorePath reserves private notification state on either backend.
+func (c *Config) PushStorePath() string {
+	return parentResolved(rawDir(c.ACL.Path) + "/dashboard-push.json")
+}
+
+// WebPushAllowed is the operator ceiling for all device operations.
+func (c *Config) WebPushAllowed() bool {
+	return c.Dashboard.Enabled && (c.Dashboard.WebPush == nil || *c.Dashboard.WebPush)
+}
 
 // PasskeyStorePath is the passkey file, next to the ACL file. Named even
 // while passkeys are off, so no other file may take its place: it may still

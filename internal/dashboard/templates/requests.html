@@ -3,14 +3,17 @@
 {{define "content"}}
 <div class="rq-page" data-requests-page data-focus="{{.Focus}}" data-now="{{.NowMillis}}">
 <h1 class="page-title">Requests</h1>
+<p class="hint"><a href="/dashboard/settings#notifications">Manage device notifications</a></p>
 
 <div data-requests-notice>
 {{if .Error}}<div class="flash flash-error flash-sticky">{{.Error}}</div>{{end}}
 {{if .Done}}<div class="flash flash-info flash-sticky">{{.Done}}</div>{{end}}
 </div>
-{{with .FocusEnded}}
+{{with .ChangeEnded}}
+<div class="rq-ended-focus">Permission change requested by <strong>{{.Agent}}</strong>.<br><span class="status-badge status-{{.Badge}}">{{.Outcome}}</span></div>
+{{else with .FocusEnded}}
 <div class="rq-ended-focus"><strong>{{.Agent}}</strong> asked for <span class="mono path-full">{{.What}}</span>.<br><span class="status-badge status-{{.Badge}}">{{.Outcome}}</span><br>asked {{localTime .Asked}}, {{.Ended}} {{laterTime .When .Asked}}{{if .Note}} <span class="rq-note">"{{.Note}}"</span>{{end}}</div>
-{{else}}{{if .FocusMissing}}<div class="flash flash-info flash-sticky">That request no longer exists.</div>{{end}}{{end}}
+{{else}}{{if .FocusMissing}}<div class="flash flash-info flash-sticky" data-focus-missing>That request is no longer available.</div>{{end}}{{end}}
 
 {{if not .AccessOn}}
 <div class="empty-state"><p>Access requests are not set up on this server.</p></div>
@@ -20,7 +23,7 @@
 {{range .Cards}}{{template "request-card" .}}{{end}}
 </div>
 <p class="rq-empty" data-requests-empty{{if .Cards}} hidden{{end}}>Nothing is waiting.</p>
-<p class="rq-notify" data-requests-notify hidden><button type="button" class="btn btn-sm">Notify me in this browser</button></p>
+<p class="rq-notify" data-requests-notify hidden><button type="button" class="btn btn-sm">Notify while this dashboard is open</button></p>
 {{end}}
 
 <div data-requests-sections>{{template "request-sections" .View}}</div>
@@ -85,7 +88,7 @@
 <h2 class="section-title" id="changes">Permission changes waiting for you</h2>
 <div class="rq-waiting">
 {{range .Changes}}
-<article class="ch-card" id="{{.ID}}">
+<article class="ch-card" data-request="{{.ID}}" id="{{.ID}}">
 <h3 class="rq-question">{{.What}}?</h3>
 <div class="rq-who"><span>{{.Agent}} asks{{if .IP}} from <span class="mono">{{.IP}}</span>{{end}}</span><span class="rq-left">asked {{localTime .AskedAt}}<span class="rq-until" data-until="{{.ExpiresAt.Unix}}">until {{localTime .ExpiresAt}}</span></span></div>
 {{if .Summary}}<div class="ch-summary mono path-full">{{.Summary}}</div>{{end}}

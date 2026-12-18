@@ -30,14 +30,14 @@ window.PhoenixSession = (function() {
     // carry a search, secret name, form field or arbitrary URL into login.
     function destination() {
         var section = document.body.dataset.section;
-        var card = document.activeElement && document.activeElement.closest('.rq-card');
-        if (card && /^req_[0-9a-f]{32}$/.test(card.dataset.request)) {
+        var card = document.activeElement && document.activeElement.closest('.rq-card, .ch-card');
+        if (card && /^(?:req|chr)_[0-9a-f]{32}$/.test(card.dataset.request)) {
             return '/dashboard/requests/' + card.dataset.request;
         }
         if (section === 'requests') {
             var page = document.querySelector('[data-requests-page]');
             var id = page.dataset.focus || location.hash.slice(1);
-            if (/^req_[0-9a-f]{32}$/.test(id)) return '/dashboard/requests/' + id;
+            if (/^(?:req|chr)_[0-9a-f]{32}$/.test(id)) return '/dashboard/requests/' + id;
         }
         return '/dashboard/' + (section === 'overview' ? '' : section);
     }
@@ -59,7 +59,7 @@ window.PhoenixSession = (function() {
 
     // A click wins over a pending unlock and any late poll or action response.
     function openRequest(id) {
-        if (!/^req_[0-9a-f]{32}$/.test(id)) return;
+        if (!/^(?:req|chr)_[0-9a-f]{32}$/.test(id)) return;
         returnTo = '';
         lock();
         location.replace('/dashboard/requests/' + id);

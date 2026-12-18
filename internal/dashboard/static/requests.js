@@ -239,6 +239,13 @@
             shownSections = html;
             sections.innerHTML = html;
             localize(sections);
+            if (page && /^chr_[0-9a-f]{32}$/.test(page.dataset.focus)) {
+                var target = document.getElementById(page.dataset.focus);
+                if (target) target.classList.add('rq-focus');
+                else if (!document.querySelector('.rq-ended-focus, [data-focus-missing]')) {
+                    notice('That permission change is no longer waiting. Check the history below.', false);
+                }
+            }
         }
         tick();
     }
@@ -273,13 +280,23 @@
 
     // --- browser notification ---------------------------------------------------
     function canNotify() { return 'Notification' in window && window.isSecureContext; }
-    function notifyFor(item) {
+    async function notifyFor(item) {
         if (known('localStorage', 'seen-' + item.id)) return;
         if (!document.hidden) { remember('localStorage', 'seen-' + item.id); return; }
         if (!canNotify() || Notification.permission !== 'granted') return;
-        var card = toElement(item.html), url = '/dashboard/requests/' + item.id;
+        // Permission alone also covers Web Push. Never mirror a push
+        // subscription, even if storage was cleared or another tab enrolled.
+        if (known('localStorage', 'push-quiet')) return;
+        if (navigator.serviceWorker) {
+            try {
+                var active = await navigator.serviceWorker.getRegistration('/dashboard/');
+                if (active && active.pushManager && await active.pushManager.getSubscription()) return;
+            } catch (_) { return; }
+            if (known('localStorage', 'push-quiet') || !document.hidden || session.locked) return;
+        }
+        var url = '/dashboard/requests/' + item.id;
         // No secret names: a notification can show on a locked screen.
-        var title = 'Phoenix: ' + (card ? card.dataset.agent : 'an agent') + ' is asking';
+        var title = 'Phoenix: A request needs your approval.';
         var options = { body: 'Open Phoenix to answer.', tag: item.id, icon: '/dashboard/static/phoenix-icon.svg', data: { url: url } };
         try {
             var n = new Notification(title, options);
@@ -300,7 +317,7 @@
     }
     function offerNotify() {
         var box = document.querySelector('[data-requests-notify]');
-        if (!box || !canNotify() || Notification.permission !== 'default') return;
+        if (known('localStorage', 'push-quiet') || !box || !canNotify() || Notification.permission !== 'default') return;
         box.hidden = false;
         box.querySelector('button').addEventListener('click', function () {
             Notification.requestPermission().then(function () { box.hidden = true; });
@@ -405,8 +422,8 @@
     function focusCard() {
         if (!page) return;
         var id = page.dataset.focus || location.hash.slice(1);
-        if (!/^req_[0-9a-f]{32}$/.test(id)) return;
-        var card = shown(id);
+        if (!/^(?:req|chr)_[0-9a-f]{32}$/.test(id)) return;
+        var card = id.startsWith('chr_') ? document.getElementById(id) : shown(id);
         if (card) {
             card.classList.add('rq-focus');
             card.scrollIntoView({ block: 'center' });

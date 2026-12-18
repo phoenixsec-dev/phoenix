@@ -29,6 +29,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/session"
 	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/store"
+	"github.com/phoenixsec/phoenix/internal/webpush"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -152,7 +153,9 @@ type Deps struct {
 	// socket; nil = none.
 	Machines *machine.Store
 	// Notify pings the owner when a value is shown or copied; nil = nobody is.
-	Notify RevealNotifier
+	Notify       RevealNotifier
+	Push         *webpush.Service
+	PushDisabled bool
 	// Settings are the switches of the Settings page; nil = nothing switched off
 	// and nothing to switch. Features is the list it shows.
 	Settings *settings.Store
@@ -289,6 +292,7 @@ func New(cfg config.DashboardConfig, deps Deps) (*Handler, error) {
 	h.appRoutes()
 	h.secretRoutes()
 	h.settingsRoutes()
+	h.pushRoutes()
 	if err := h.passkeyRoutes(cfg); err != nil {
 		return nil, err
 	}

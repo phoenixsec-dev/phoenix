@@ -462,7 +462,16 @@ func (h *Handler) handleRequests(w http.ResponseWriter, r *http.Request) {
 		"View":      h.requestsView(csrf),
 		"NowMillis": time.Now().UnixMilli(),
 	}
-	if cards := data["Cards"].([]requestCard); focus != "" && !slices.ContainsFunc(cards, func(c requestCard) bool { return c.ID == focus }) {
+	if changeIDPattern.MatchString(focus) {
+		view := data["View"].(requestsView)
+		data["FocusMissing"] = !slices.ContainsFunc(view.Changes, func(c changeCard) bool { return c.ID == focus })
+		for _, row := range view.PastChanges {
+			if row.ID == focus {
+				data["ChangeEnded"] = row
+				break
+			}
+		}
+	} else if cards := data["Cards"].([]requestCard); focus != "" && !slices.ContainsFunc(cards, func(c requestCard) bool { return c.ID == focus }) {
 		data["FocusMissing"] = true
 		if h.accessEnabled() {
 			if rq, ok := h.deps.Grants.GetRequest(focus); ok {
@@ -812,7 +821,7 @@ func safeNext(next string) string {
 		"/dashboard/audit", "/dashboard/roles":
 		return next
 	}
-	if id, ok := strings.CutPrefix(next, requestsPage+"/"); ok && requestIDPattern.MatchString(id) {
+	if id, ok := strings.CutPrefix(next, requestsPage+"/"); ok && (requestIDPattern.MatchString(id) || changeIDPattern.MatchString(id)) {
 		return next
 	}
 	return ""

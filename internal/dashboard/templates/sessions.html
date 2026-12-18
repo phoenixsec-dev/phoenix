@@ -5,6 +5,7 @@
 {{if .Flash}}<div class="flash flash-info">{{.Flash}}</div>{{end}}
 
 <h2 class="section-title">Dashboard logins ({{len .Logins}} of {{.MaxLogins}})</h2>
+<p class="hint">Signing out does not stop <a href="/dashboard/settings#notifications">device notifications</a>. Remove a lost device there too.</p>
 <div class="table-wrap">
 <table class="data-table stack">
     <thead>

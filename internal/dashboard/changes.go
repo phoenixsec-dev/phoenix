@@ -50,6 +50,7 @@ type changeCard struct {
 
 // changeRow is one answered change request.
 type changeRow struct {
+	ID      string
 	Agent   string
 	Summary string
 	Outcome string
@@ -148,7 +149,7 @@ func (h *Handler) changeHistory() []changeRow {
 	}
 	var out []changeRow
 	for _, rq := range h.deps.Changes.RecentChangeRequests(maxChangeRows) {
-		row := changeRow{Agent: rq.Agent, Summary: cleanDisplayText(rq.Summary, 600), Asked: rq.CreatedAt, When: rq.DecidedAt, Note: cleanDisplayText(rq.Note, maxReasonDisplay)}
+		row := changeRow{ID: rq.ID, Agent: rq.Agent, Summary: cleanDisplayText(rq.Summary, 600), Asked: rq.CreatedAt, When: rq.DecidedAt, Note: cleanDisplayText(rq.Note, maxReasonDisplay)}
 		// Failed with nobody named: another change made it stale before anybody answered.
 		row.Ended = endWord(rq.Status == change.Expired || (rq.Status == change.Failed && rq.DecidedBy == ""), rq.Status == change.Expired)
 		switch rq.Status {

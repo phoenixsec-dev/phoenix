@@ -1,0 +1,261 @@
+package webpush
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"io"
+	jitter "math/rand/v2"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"time"
+
+	push "github.com/SherClockHolmes/webpush-go"
+)
+
+// Action is independent of the webhook body and human-readable audit text.
+type Action string
+
+const (
+	Access  Action = "access"
+	Login   Action = "ssh"
+	Change  Action = "change"
+	Applied Action = "applied"
+	Passkey Action = "passkey"
+	Setting Action = "setting"
+	Reveal  Action = "reveal"
+	Test    Action = "test"
+)
+
+// Event is created only after the relevant operator switches admit it.
+type Event struct {
+	Action    Action
+	Agent, ID string
+	Expiry    time.Time
+	Pending   func() bool
+}
+
+type job struct {
+	device string
+	event  Event
+}
+
+var requestID = regexp.MustCompile(`^req_[0-9a-f]{32}$`)
+var changeID = regexp.MustCompile(`^chr_[0-9a-f]{32}$`)
+
+// requests distinguishes alerts waiting for an answer from security notices.
+func (e Event) requests() bool { return e.Action == Access || e.Action == Login || e.Action == Change }
+
+// accepts rechecks device opt-ins even for queued messages.
+func (d device) accepts(e Event) bool {
+	if e.requests() {
+		return d.Requests
+	}
+	return e.Action == Test || d.Security
+}
+
+// payload is the complete lock-screen contract. No sender-supplied body or URL.
+func (e Event) payload(details bool) []byte {
+	msg := struct {
+		Kind   string `json:"kind"`
+		ID     string `json:"id"`
+		Action Action `json:"action,omitempty"`
+		Agent  string `json:"agent,omitempty"`
+	}{Kind: "security", ID: e.ID}
+	if e.requests() {
+		msg.Kind = "request"
+	} else if e.Action == Test {
+		msg.Kind = "test"
+	}
+	if details {
+		msg.Action = e.Action
+		if e.requests() && label.MatchString(e.Agent) {
+			msg.Agent = e.Agent
+		}
+	}
+	b, _ := json.Marshal(msg)
+	return b[:len(b):len(b)] // v1.4.0 appends padding to its argument
+}
+
+// Enabled reports active destinations of one class, without any device data.
+func (s *Service) Enabled(requests bool) bool {
+	if s == nil {
+		return false
+	}
+	st := s.current.Load()
+	return st != nil && slices.ContainsFunc(st.Devices, func(d device) bool {
+		if requests {
+			return d.Requests
+		}
+		return d.Security
+	})
+}
+
+// Notify queues one job per eligible device, without waiting on a provider.
+// A false result means no alert was queued or some devices missed it.
+func (s *Service) Notify(e Event) bool {
+	if s == nil {
+		return false
+	}
+	st := s.current.Load()
+	if st == nil || len(st.Devices) == 0 {
+		return false
+	}
+	switch e.Action {
+	case Access, Login:
+		if !requestID.MatchString(e.ID) {
+			return false
+		}
+	case Change:
+		if !changeID.MatchString(e.ID) {
+			return false
+		}
+	case Applied, Passkey, Setting, Reveal:
+		e.ID = rand.Text()
+		e.Agent = ""
+		e.Expiry = time.Now().Add(5 * time.Minute)
+	default:
+		return false
+	}
+	if e.requests() && (e.Pending == nil || time.Until(e.Expiry) < time.Second) {
+		return false
+	}
+	any, all := false, true
+	for _, d := range st.Devices {
+		if d.accepts(e) {
+			any = true
+			if !s.offer(job{d.ID, e}) {
+				all = false
+			}
+		}
+	}
+	return any && all
+}
+
+// offer drops excess work instead of holding up an access decision.
+func (s *Service) offer(j job) bool {
+	select {
+	case s.queue <- j:
+		return true
+	default:
+		return false
+	}
+}
+
+// run owns no session and stops when the server shuts down.
+func (s *Service) run(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case j := <-s.queue:
+			s.deliver(ctx, j)
+		}
+	}
+}
+
+// deliver checks revocation, preference changes and request expiry before each send.
+func (s *Service) deliver(ctx context.Context, j job) {
+	e := j.event
+	for attempt := 0; attempt < 2; attempt++ {
+		if ctx.Err() != nil || e.Pending != nil && !e.Pending() {
+			return
+		}
+		st := s.current.Load()
+		if st == nil {
+			return
+		}
+		i := slices.IndexFunc(st.Devices, func(d device) bool { return d.ID == j.device })
+		if i < 0 {
+			return
+		}
+		d := st.Devices[i]
+		if !d.accepts(e) || !endpointOK(d.Sub.Endpoint) {
+			return
+		}
+		ttl := min(86400, int(time.Until(e.Expiry)/time.Second))
+		if ttl <= 0 {
+			return
+		}
+		urgency := push.UrgencyNormal
+		if e.requests() {
+			urgency = push.UrgencyHigh
+		}
+		deadline, cancel := context.WithDeadline(ctx, minTime(e.Expiry, time.Now().Add(5*time.Second)))
+		resp, err := push.SendNotificationWithContext(deadline, e.payload(d.Details), &d.Sub, &push.Options{
+			HTTPClient: s.client, Subscriber: st.Contact, VAPIDPrivateKey: st.Private, VAPIDPublicKey: st.Public, TTL: ttl, Urgency: urgency,
+		})
+		code, retry := 0, ""
+		if err == nil {
+			code, retry = resp.StatusCode, resp.Header.Get("Retry-After")
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+		}
+		cancel() // discard errors entirely: they may contain the endpoint
+		if attempt == 0 && (code == 0 || code == 408 || code == 429 || code >= 500) {
+			wait := retryDelay(retry)
+			if wait <= 5*time.Second && time.Until(e.Expiry) > wait+time.Second {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(wait):
+					continue
+				}
+			}
+		}
+		s.record(d.ID, code)
+		return
+	}
+}
+
+// minTime keeps an attempt within the request lifetime.
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+// retryDelay honors the provider's lower bound, skipping long delays entirely.
+func retryDelay(header string) time.Duration {
+	delay := time.Duration(250+jitter.IntN(500)) * time.Millisecond
+	if header == "" {
+		return delay
+	}
+	if n, err := strconv.ParseUint(header, 10, 32); err == nil {
+		return delay + time.Duration(n)*time.Second
+	}
+	if at, err := http.ParseTime(header); err == nil {
+		return delay + max(0, time.Until(at))
+	}
+	return time.Minute
+}
+
+// record exposes only fixed outcomes, retiring definitively dead subscriptions.
+func (s *Service) record(id string, code int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.current.Load()
+	if st == nil {
+		return
+	}
+	i := slices.IndexFunc(st.Devices, func(d device) bool { return d.ID == id })
+	if i < 0 {
+		return
+	}
+	switch {
+	case code == 404 || code == 410:
+		next := *st
+		next.Devices = slices.Delete(slices.Clone(st.Devices), i, i+1)
+		delete(s.status, id)
+		_ = s.save(next) // failure pauses dispatch
+	case code >= 200 && code < 300:
+		s.status[id] = "Accepted by provider"
+	case code == 401 || code == 403:
+		s.status[id] = "Provider rejected signing identity. Check contact and keys."
+	default:
+		s.status[id] = "Delivery failed. Check connectivity or reconnect this device."
+	}
+}

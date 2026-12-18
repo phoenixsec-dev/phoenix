@@ -126,6 +126,8 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 			h.deps.Audit.LogDeniedWithMetadata("dashboard@"+ip, action, string(sw), ip, "store_write_failed", md)
 			msg := "It could not be saved. Nothing changed."
 			switch alert {
+			case "queued":
+				msg += " A device alert about switching it off was queued anyway."
 			case "sent":
 				msg += " The alert saying it was being turned off went out anyway."
 			case "failed":
@@ -146,6 +148,8 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 
 	msg, problem := fmt.Sprintf("%s: now %s.", f.Name, to), alert == "failed"
 	switch alert {
+	case "queued":
+		msg += " A device alert was queued."
 	case "sent":
 		msg += " An alert about it was sent."
 	case "failed":
@@ -153,7 +157,7 @@ func (h *Handler) handleSettingSwitch(w http.ResponseWriter, r *http.Request) {
 	case "off":
 		msg += " No alert was sent: settings alerts are switched off."
 	default:
-		msg += " No alert was sent: no notify_url is set."
+		msg += " No alert was sent: no notify_url is set and no device receives security alerts."
 	}
 	if unconfirmed {
 		msg, problem = msg+" The disk could not confirm the save: check here again after a restart.", true
@@ -211,6 +215,9 @@ func (h *Handler) alertSetting(r *http.Request, sw settings.Switch, text string,
 			log.Printf("WARNING: audit log write failed: %v", err)
 		}
 		return "failed"
+	}
+	if n, ok := h.deps.Notify.(interface{ WebhookConfigured() bool }); ok && !n.WebhookConfigured() {
+		return "queued"
 	}
 	return "sent"
 }
