@@ -207,6 +207,11 @@ unsealing. Access that comes only from a temporary grant
 ([Access Requests](access-requests.md)) never unseals, so an envelope cached
 while a grant was active cannot be opened after it ends.
 
+With 1Password, the server also checks the source address, any required
+seal key and the exact listed path. The MCP client sends its seal public
+key with the check. If Phoenix cannot verify the field, unsealing fails
+even for a previously cached envelope.
+
 ---
 
 ## Wire format

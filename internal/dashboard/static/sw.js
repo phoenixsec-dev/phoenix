@@ -2,10 +2,11 @@
 // same for everyone and hold no data. Pages, JSON answers and secrets are
 // never stored: they are not on the list, so they go straight to the server.
 
-var CACHE = 'phoenix-static-4';
+var CACHE = 'phoenix-static-5';
 var FILES = [
     '/dashboard/static/style.css',
     '/dashboard/static/dashboard.js',
+    '/dashboard/static/session.js',
     '/dashboard/static/tap.js',
     '/dashboard/static/secrets.js',
     '/dashboard/static/settings.js',
@@ -23,7 +24,7 @@ var OFFLINE = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">' +
     '<link rel="stylesheet" href="/dashboard/static/style.css"></head><body class="login-body"><div class="login-card">' +
     '<img src="/dashboard/static/phoenix-icon.svg" alt="" class="login-icon"><h1 class="login-title">Can\'t reach Phoenix</h1>' +
     '<p class="hint">Nothing is kept on this device, so it needs a connection to the server.</p>' +
-    '<p><a class="btn btn-primary" href="/dashboard/secrets">Try again</a></p></div></body></html>';
+    '<p><a class="btn btn-primary" href="">Try again</a></p></div></body></html>';
 
 // storable says whether an answer really is the static file at path: not a
 // sign-in page a proxy put there, and not marked as not to be stored.
@@ -90,8 +91,13 @@ self.addEventListener('fetch', function(e) {
 self.addEventListener('notificationclick', function(e) {
     e.notification.close();
     var url = new URL((e.notification.data || {}).url || '/dashboard/requests', self.location.origin);
-    if (url.origin !== self.location.origin || url.pathname.indexOf('/dashboard/') !== 0) return;
+    if (url.origin !== self.location.origin || !/^\/dashboard\/requests(\/req_[0-9a-f]{32})?$/.test(url.pathname)) return;
+    var target = self.location.origin + url.pathname;
     e.waitUntil(clients.matchAll({ type: 'window' }).then(function(open) {
-        return open.length ? open[0].focus().then(function(c) { return c.navigate(url.href); }) : clients.openWindow(url.href);
+        // Navigate before focus so the old page doesn't start its own unlock.
+        if (!open.length) return clients.openWindow(target);
+        return open[0].navigate(target).catch(function() { return null; }).then(function(c) {
+            return c ? c.focus() : clients.openWindow(target);
+        });
     }));
 });

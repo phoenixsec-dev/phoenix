@@ -38,8 +38,8 @@ Upgraded installs have no `access_requests` block, which means **off**.
 
 1. Add the block below to the server config (all defaults shown).
 2. Make sure someone can approve: enable the dashboard (`--init` already did on
-   a new install), or list an agent in `approvers`. The server warns at startup
-   if nobody can.
+   a new install), or [set up an API approver](#protecting-api-approvers). The server
+   warns at startup if nobody can approve.
 3. Restart the server. Settings are read at startup.
 
 An agent needs only its token. Its first request makes and brings its seal key;
@@ -77,7 +77,7 @@ Check it with `phoenix whoami` as the agent: the `Requests:` line shows
 | `grantable_actions` | Must be `["read_value"]`. `write` is a startup error ("write grants are not supported yet"); `list`, `delete`, `admin` are never grantable. |
 | `require_sealed` | Granted values are served only sealed to the agent's **registered** seal key. An agent without one brings it with its first request; a request that brings none gets `SEAL_KEY_NOT_REGISTERED`. |
 | `bind_source_ip` | The grant only works from the IP that made the request. |
-| `approvers` | ACL agent names allowed to approve over the API. Empty = dashboard only. ACL `admin` alone is **not** enough, and nobody can approve their own request. The name must also still be in the ACL. Unknown names only warn at startup. |
+| `approvers` | ACL agent names allowed to approve over the API. Empty = dashboard only. ACL `admin` alone is **not** enough, and nobody can approve their own request. The name must also still be in the ACL. Unknown names are reserved. When requests are enabled in the config, the server warns about them at startup. |
 | `deny_paths` | Globs (`phoenix/**`, `infra/*`, exact paths) that can never be requested. |
 | `notify_url` | Where to POST a short message for each new request, e.g. an ntfy topic URL. Empty = no notifications. Must be `http://` or `https://`, with no `user:password@`, query or fragment. See [Notifications](#notifications). |
 | `notify_token_ref` | A `phoenix://` reference to a token in this Phoenix store. Read at send time and sent as `Authorization: Bearer <token>`. Never write the token itself into the config. |
@@ -92,6 +92,37 @@ been revoked. The dashboard's
 [Settings page](dashboard.md#settings-dashboardsettings) can do the same at once,
 without a restart, as long as `enabled` is `true` here. It can also switch off
 Always and the request alerts.
+
+### Protecting API approvers
+
+A listed name gives approval authority to whoever holds its current bearer
+token. Sessions and machine sockets cannot approve. The dashboard uses its own
+login and works with an empty list.
+
+Before listing a name, verify who controls its token. On upgrade, or before
+adding a name back, rotate the token if a previous administrator might know it.
+For a new identity, create it during trusted setup before other administrators
+have access, or add it directly to the ACL file. Add the name to
+`access_requests.approvers` and restart the server.
+
+While the name is listed, the server refuses API and CLI attempts to create,
+replace or delete the identity or to set or remove its token. This includes
+`--force`, identities without tokens, and names missing from the ACL. The
+protection stays in effect when requests or CLI approvals are off. A refusal
+returns 403 and records `protected_approver` in the audit log. Labels and
+permissions still follow their usual rules.
+
+If you suspect a token leak and have the dashboard, first switch off
+**Answering from the command line** in Settings. This pauses API approval for
+all listed names while you rotate the token. The dashboard can still answer.
+
+If startup warns that a listed name is missing from the ACL, the server
+operator can add it under `agents` in `acl.json` with a matching `name` and
+an empty `permissions` list. To issue or rotate its token, set `token_hash`
+to a fresh [unique token hash](authentication.md#one-token-per-identity-fixing-a-file-that-shares-one),
+then [reload the ACL](permission-changes.md#loading-a-hand-edited-file) or
+restart. Keep the name listed throughout. Removing it from the list and
+restarting gives agent administrators control of that identity again.
 
 ## Agent flow
 
@@ -251,6 +282,12 @@ and the path's attestation requirements. An answer never waives those. The
 reason is in a box labelled **Agent says (not verified)**: escaped,
 control/bidi/zero-width characters stripped, at most 300 characters, never a
 link.
+
+With the [1Password backend](configuration.md#1password-runtime-backend-broker-mode-read-only),
+a request checks the spelling without confirming whether the field exists.
+Approval checks that every selected path names one listed field. Untick any
+missing or ambiguous paths before approving the rest. Each read checks the
+listing again, subject to the configured cache lifetime.
 
 Below the waiting cards:
 
@@ -532,8 +569,10 @@ phoenix set phoenix/ntfy-token -d "ntfy token for approval pings"   # paste tk_.
 ```
 
 Restart the server. Subscribe to `phoenix-approvals` in the ntfy app; tapping
-a notification opens that request. If you are not logged in you get the login
-page first, and then the request. The token is read from the store each
+a notification opens that request. If your session has ended, sign in to see
+it. The [installed app](dashboard.md#install-it-as-an-app) can ask for a
+passkey automatically. Answering the request is a separate step.
+The token is read from the store each
 time a message is sent, so rotating it needs no restart. If the reference
 cannot be read, nothing is sent (an unauthenticated post could land on a
 public topic) and the server logs why, without the token. Consider adding

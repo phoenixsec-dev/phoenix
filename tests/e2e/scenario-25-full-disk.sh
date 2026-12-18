@@ -67,17 +67,19 @@ d = json.load(open(sys.argv[1]))
 d['https_listener'].update(enabled=True, listen='127.0.0.1:' + sys.argv[4])
 d['server']['listen'] = sys.argv[3]
 d['session'] = {'enabled': True, 'ttl': '1h', 'roles': {r: {'namespaces': ['app/*'], 'actions': ['list', 'read_value'], 'bootstrap_trust': ['bearer']} for r in ('reader', 'ops')}}
-d['access_requests']['approvers'] = ['approver']
 json.dump(d, open(sys.argv[2], 'w'), indent=2)
 PY
 
   # A new install starts, and starts again before its first secret.
-  start_server; stop_server; start_server
+  start_server
+  phoenix_admin agent create approver -t "$APPROVER" --acl 'none/*:list' >/dev/null
+  stop_server
+  config_patch "d['access_requests']['approvers']=['approver']"
+  start_server
   printf %s synthetic-one | phoenix_admin set app/one --value-stdin -d "synthetic" >/dev/null
   printf %s synthetic-two | phoenix_admin set vault/two --value-stdin -d "synthetic" >/dev/null
   phoenix_admin agent create reader -t "$READER" --acl 'app/*:list,read_value' >/dev/null
   phoenix_admin agent create asker -t "$ASKER" --acl 'none/*:list' >/dev/null
-  phoenix_admin agent create approver -t "$APPROVER" --acl 'none/*:list' >/dev/null
   phoenix_admin agent create leaver -t synthetic-full-leaver --acl 'app/*:list' >/dev/null
   phoenix_admin keypair generate asker -o "$RUN_DIR/asker.$HOW.key" >/dev/null
   PHOENIX_TOKEN="$ASKER" "$PHOENIX" request vault/two --reason e2e --ttl 1h >"$RUN_DIR/req"

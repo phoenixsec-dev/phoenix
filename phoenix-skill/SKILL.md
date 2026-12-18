@@ -115,6 +115,9 @@ phoenix info <namespace/key>           # description, tags, username, link, date
 Use these to find a secret by what it is for. Neither shows the value, and
 both need only list access. `phoenix list --names` prints bare paths for
 scripts. MCP: `phoenix_list` returns the same descriptions, with usernames and links.
+With the 1Password backend, copy the exact listed path for reads and requests.
+If you cannot list it, ask the user for the Phoenix path. Do not guess from
+a 1Password title, label or ID.
 
 `services/browser`, `services/browser/` and `services/browser/*` all list
 `services/browser/`; other wildcards are refused. If `?` or `[` is part of a
@@ -215,6 +218,10 @@ Actions: `list` (see names), `read_value` (read values), `write`, `delete`,
 full admin; they must be written on exactly `audit` and `status`. The old `read`
 shorthand was removed; write `list,read_value`. To change an existing agent,
 use `phoenix agent permissions`, not `--force`.
+
+If the server says a name is reserved by `access_requests.approvers`, stop
+and ask the server operator to manage that identity in the ACL file. Leave the
+approver list in place.
 
 ### List agents
 

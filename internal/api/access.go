@@ -20,6 +20,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/policy"
 	"github.com/phoenixsec/phoenix/internal/session"
 	"github.com/phoenixsec/phoenix/internal/settings"
+	"github.com/phoenixsec/phoenix/internal/store"
 )
 
 // Request-use grants: the API on top of internal/grant (plan sections 7, 8).
@@ -44,8 +45,11 @@ func (s *Server) SetGrantStore(st *grant.Store) {
 // SetAccessRequests installs the current access_requests settings. Approval
 // re-checks use whatever is installed at approval time.
 func (s *Server) SetAccessRequests(cfg config.AccessRequestsSettings) {
-	c := cfg
-	s.accessCfg.Store(&c)
+	// Keep the configured names stable over each agent credential change.
+	s.changes.mu.Lock()
+	defer s.changes.mu.Unlock()
+	cfg.Approvers = slices.Clone(cfg.Approvers)
+	s.accessCfg.Store(&cfg)
 }
 
 // accessSettings returns the settings in force: the config's, with what the
@@ -97,6 +101,9 @@ func (s *Server) requestable(path, action, ip string) bool {
 	if !actionGrantable(cfg, action) || pathDenied(cfg, path) {
 		return false
 	}
+	if s.onePassword() && !store.IsOPPath(path) {
+		return false
+	}
 	_, blocked := s.sourceBlocked(path, ip)
 	return !blocked
 }
@@ -128,13 +135,13 @@ func (s *Server) requestOnly(path string) bool {
 	return ok
 }
 
-// isApprover: not a session, listed in access_requests.approvers, and the
+// isApprover: a bearer login, listed in access_requests.approvers, and the
 // token it logged in with is still its agent's.
 // Admin ACL alone does not count. Self-approval is checked per request.
 // Every approver-only path (approve, deny, ?agent= lists, full views,
 // revoking others' grants) goes through this one check.
 func (s *Server) isApprover(info *authInfo) bool {
-	if info.UsedSession || !slices.Contains(s.accessSettings().Approvers, info.Agent) {
+	if !info.UsedBearer || !slices.Contains(s.accessSettings().Approvers, info.Agent) {
 		return false
 	}
 	return s.loginEnded(info) == ""
@@ -856,6 +863,16 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 				return
 			}
 		}
+		// Check only the spelling here. A request must not reveal whether
+		// a field is in the vault. Approval and use check the listing.
+		if s.onePassword() {
+			for _, p := range paths {
+				if !store.IsOPPath(p) {
+					reject(CodeInvalidRequest, "use the exact item/field path from the Phoenix list", http.StatusBadRequest)
+					return
+				}
+			}
+		}
 		allAllowed := true
 		for _, p := range paths {
 			// A request-only secret is never "already allowed": standing
@@ -1176,6 +1193,29 @@ func (e *ApprovalError) Error() string { return e.Code + ": " + e.Detail }
 // importing this package).
 func (e *ApprovalError) ErrorCode() string { return e.Code }
 
+// listApprovalPaths checks only requested, selected fields. An invalid
+// attempt to widen an approval must not trigger arbitrary vault lookups.
+func (s *Server) listApprovalPaths(id, approver string, selected []string) ([]string, error) {
+	if !s.onePassword() || s.grants == nil {
+		return nil, nil
+	}
+	rq, ok := s.grants.GetRequest(id)
+	if !ok || rq.Status != grant.StatusPending || rq.Action != grant.ActionReadValue || rq.Agent == approver {
+		return nil, nil
+	}
+	paths := rq.Paths
+	if selected != nil {
+		paths = slices.DeleteFunc(paths, func(p string) bool { return !slices.Contains(selected, p) })
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	if b, ok := s.backend.(*store.OPBackend); ok {
+		return b.ListForPaths(paths)
+	}
+	return s.backend.List("")
+}
+
 // approveRequest is the one approval path for the API and the dashboard.
 // Everything is re-checked against the CURRENT config: feature on, action
 // grantable, no path in deny_paths, require_sealed (and that the agent has a
@@ -1191,6 +1231,9 @@ func (e *ApprovalError) ErrorCode() string { return e.Code }
 // the approvers list is checked again here, where nobody can switch it off
 // before the answer is saved.
 func (s *Server) approveRequest(id, approver, ip string, apiApprover bool, labels grant.Labels, how grant.Approval, onReject func(paths []string, code string)) (grant.Request, grant.Grant, error) {
+	// Do slow lookups outside the settings lock. Only the approver sees
+	// lookup errors, after the normal checks below.
+	listed, listErr := s.listApprovalPaths(id, approver, how.Paths)
 	// Nobody can switch access requests or Always off between this check and the
 	// answer being saved.
 	defer s.switches.Hold()()
@@ -1267,6 +1310,19 @@ func (s *Server) approveRequest(id, approver, ip string, apiApprover bool, label
 	}
 	// A request already answered registers nothing more; the store says what it is.
 	if rq.Status == grant.StatusPending {
+		if !sshLogin && s.onePassword() {
+			for _, p := range check {
+				if !slices.Contains(rq.Paths, p) {
+					return reject(CodeWideningNotAllowed, "a path was not requested", http.StatusBadRequest)
+				}
+				if listErr != nil {
+					return reject(CodeInternalError, backendUnavailable, http.StatusServiceUnavailable)
+				}
+				if !slices.Contains(listed, p) {
+					return reject(CodeNotFound, "a requested path is not uniquely listed in 1Password", http.StatusNotFound)
+				}
+			}
+		}
 		if kerr := s.checkNewKey(rq, how.SealKey); kerr != nil {
 			return reject(kerr.Code, kerr.Detail, kerr.Status)
 		}

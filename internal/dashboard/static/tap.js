@@ -11,6 +11,8 @@
 window.PhoenixTap = (function() {
     'use strict';
 
+    var session = window.PhoenixSession;
+
     function el(id) { return document.getElementById(id); }
 
     // Binary fields travel as base64url, as WebAuthn's own JSON does.
@@ -62,6 +64,7 @@ window.PhoenixTap = (function() {
     // answer that is not ok instead of throwing (the Requests page has its own
     // messages in it).
     async function send(url, data, opts) {
+        if (session.locked) throw new Error('You are signed out.');
         var r;
         try {
             r = await fetch(url, {
@@ -72,13 +75,20 @@ window.PhoenixTap = (function() {
             throw new Error('Phoenix could not be reached. Nothing was confirmed; try again.');
         }
         if (r.type === 'opaqueredirect') { // signed out
-            location.assign('/dashboard/login');
+            if (session.app && document.body.dataset.section) session.expire();
+            else location.assign('/dashboard/login');
             throw new Error('You are signed out.');
         }
         var answer;
         try { answer = await r.json(); } catch (e) { throw new Error('The request was refused. Reload the page and try again.'); }
+        if (session.locked) throw new Error('You are signed out.');
         if (r.status === 401 && answer.passkey) throw new NeedsPasskey(answer);
         if (answer.reauth) throw new NeedsPassword();
+        if (r.status === 401 && session.app && document.body.dataset.section) {
+            session.expire();
+            throw new Error('You are signed out.');
+        }
+        if (r.ok && data instanceof URLSearchParams && data.has('pk_id')) session.usedPasskey();
         if (r.status === 403 && 'fallback' in answer) throw new TapRefused(answer);
         if (!r.ok && !(opts && opts.keep)) throw new Error(answer.error || 'Something went wrong.');
         return answer;
@@ -127,9 +137,10 @@ window.PhoenixTap = (function() {
     // getAssertion asks the phone for a tap with the server's options and
     // returns the answer as form fields named with prefix.
     async function getAssertion(o, prefix) {
+        if (session.locked || document.hidden) throw new DOMException('Nothing was done.', 'AbortError');
         o.challenge = fromB64(o.challenge);
         o.allowCredentials = ids(o.allowCredentials);
-        var a = await navigator.credentials.get({ publicKey: o });
+        var a = await navigator.credentials.get({ publicKey: o, signal: session.signal });
         var f = {};
         f[prefix + 'id'] = toB64(a.rawId);
         f[prefix + 'clientDataJSON'] = toB64(a.response.clientDataJSON);
@@ -166,6 +177,7 @@ window.PhoenixTap = (function() {
                     var o = await send(url, body(list, { pk_options: '1' }));
                     extra = await getAssertion(o, 'pk_');
                 } catch (err) {
+                    if (session.locked || document.hidden) throw err;
                     var why = cancelled(err) ? 'No passkey was used.' : (err && err.message) || 'The passkey did not work.';
                     if (e.fallback && usePassword(why)) { extra = { pk_password: '1' }; continue; }
                     throw new Error(cancelled(err) ? 'Nothing was done: no passkey was used.' : why);

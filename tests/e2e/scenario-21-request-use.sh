@@ -10,8 +10,7 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 scenario_start 21 request-use-grants
 init_scenario 21
-# --init writes access_requests enabled (new-install default); add an API approver.
-config_patch "d['access_requests']['approvers']=['e2e-approver']; d['dashboard']={'enabled': True, 'password_hash': '\$2a\$10\$HLVxwM4wKNkthQOq6HXfuOj6tC68h.gfwNjx2MSHkqPXkgvrMpK3a'}"
+config_patch "d['dashboard']={'enabled': True, 'password_hash': '\$2a\$10\$HLVxwM4wKNkthQOq6HXfuOj6tC68h.gfwNjx2MSHkqPXkgvrMpK3a'}"
 start_server
 
 AGENT=synthetic-request-agent
@@ -24,6 +23,9 @@ printf '%s' synthetic-dash-value | phoenix_admin set infra/dash --value-stdin >/
 printf '%s' synthetic-dash-extra | phoenix_admin set infra/dash-extra --value-stdin >/dev/null
 phoenix_admin agent create e2e-agent -t "$AGENT" --acl 'dev/*:list,read_value' >/dev/null
 phoenix_admin agent create e2e-approver -t "$APPROVER" --acl 'approver-none/*:list' >/dev/null
+stop_server
+config_patch "d['access_requests']['approvers']=['e2e-approver']"
+start_server
 keyfile="$RUN_DIR/agent-seal.key"
 keyout="$(phoenix_admin keypair generate e2e-agent -o "$keyfile")"
 public="$(awk '/public key:/ {print $3}' <<<"$keyout")"; [[ -n "$public" ]] || die "seal public key missing"

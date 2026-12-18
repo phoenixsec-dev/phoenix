@@ -27,6 +27,17 @@ list. The app's offline cache holds only its own files (styles, scripts, icons, 
 Phoenix" page). The browser also remembers the IDs of requests it has already
 shown. No page, answer or secret is ever stored offline.
 
+Once you add or use a [passkey](passkeys.md#phones-and-browsers) here,
+the installed app tries it automatically when you open or return to a locked
+dashboard, or when your session ends during use. If you cancel or your phone
+needs a tap, press **Unlock** or **Use the password instead**.
+
+After sign-in, Phoenix loads the page again. It can remember the dashboard
+section and scroll position for this return. Secret details and edits return
+to the Secrets list. Search terms and unfinished forms are left behind.
+A request notification goes straight to that request or shows how it ended.
+Unlocking never answers it. Each approval still takes its own confirmation.
+
 ## Security model
 
 The dashboard is a **separate auth surface** from the Phoenix API. It does

@@ -89,6 +89,10 @@ With `?force=true`, the permissions part changes only as a live change would
 person or leave nobody able to change permissions. It drops rules from Always
 answers, as before. A rule change it makes is logged and recorded for undo.
 
+For names in `access_requests.approvers`, `POST /v1/agents` (including
+`?force=true`), `DELETE /v1/agents/<name>`, and both `/v1/agent-tokens/`
+operations refuse changes with 403. See [Protecting API approvers](access-requests.md#protecting-api-approvers).
+
 A token another identity already has is refused with 409, here and in
 `POST /v1/agent-tokens/set`: one token never logs in as two identities. An
 `acl.json` that gives two identities one token does not load, at a start or a
@@ -135,11 +139,16 @@ Query params:
 - `path` (required): secret path to check
 - `check` (required): policy check to perform (currently only `allow_unseal`)
 
-Any authenticated identity, including session tokens, gets `200`.
+The normal response for authenticated callers, including sessions, is `200`.
 `allow_unseal` is `true` only when the caller can read the path without
 grants (its ACL, or a session's scope + action + ACL) **and** the
 path's policy sets `allow_unseal`. Unreadable and request-only paths return
 `{"allowed": false}`.
+
+With the 1Password backend, a positive answer also requires the read's
+source address and seal key checks and a unique listed path. Send the same
+`X-Phoenix-Seal-Key` as on the read. A session bound to a key must present
+that key. A failed vault lookup returns `503`.
 
 Response:
 ```json

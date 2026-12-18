@@ -306,6 +306,10 @@ phoenix agent set-token app
 phoenix agent set-token app --token-stdin < token-file
 ```
 
+For names in `access_requests.approvers`, the server refuses `create` (including
+`--force`), `delete`, `set-token` and `remove-token`. See
+[Protecting API approvers](access-requests.md#protecting-api-approvers).
+
 `agent remove-token` ends the agent's sessions and approvals, any SSH login
 under them, and any request still running with the token. It does **not** take
 the agent's access away: the access list stays, with what a human answered with

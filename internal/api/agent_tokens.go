@@ -43,15 +43,27 @@ func (s *Server) agentTokenAuth(w http.ResponseWriter, r *http.Request, body any
 		jsonError(w, "invalid request body", http.StatusBadRequest)
 		return nil
 	}
+	return info
+}
+
+// allowAgentCredentialChange rechecks the login and admin right after the
+// body, under changes.mu. Reserve even absent names in the raw config: a
+// Settings switch can pause approval and later restore it to the same name.
+// Check before ending any grants or sessions, or recording a forced change.
+func (s *Server) allowAgentCredentialChange(w http.ResponseWriter, r *http.Request, info *authInfo, action, target string) bool {
 	if s.writeLoginEnded(w, r, info) {
-		return nil
+		return false
 	}
-	// Again: a slow body can outlast the right as well as the login.
 	if s.authorize(info, "agents", acl.ActionAdmin) != nil {
 		jsonError(w, "access denied: admin required", http.StatusForbidden)
-		return nil
+		return false
 	}
-	return info
+	if cfg := s.accessCfg.Load(); cfg != nil && slices.Contains(cfg.Approvers, target) {
+		s.auditDenied(r, info, action, target, clientIP(r), "protected_approver")
+		jsonError(w, "this name is reserved by access_requests.approvers. Ask the server operator to edit the ACL file and reload it", http.StatusForbidden)
+		return false
+	}
+	return true
 }
 
 // alwaysStays is what taking a token away does not take away.
@@ -65,6 +77,11 @@ func (s *Server) handleAgentTokenRemove(w http.ResponseWriter, r *http.Request) 
 	}
 	info := s.agentTokenAuth(w, r, &body)
 	if info == nil {
+		return
+	}
+	s.changes.mu.Lock()
+	defer s.changes.mu.Unlock()
+	if !s.allowAgentCredentialChange(w, r, info, "agent.token_removed", body.Name) {
 		return
 	}
 	actor := info.Agent
@@ -138,6 +155,11 @@ func (s *Server) handleAgentTokenSet(w http.ResponseWriter, r *http.Request) {
 	}
 	info := s.agentTokenAuth(w, r, &body)
 	if info == nil {
+		return
+	}
+	s.changes.mu.Lock()
+	defer s.changes.mu.Unlock()
+	if !s.allowAgentCredentialChange(w, r, info, "agent.token_set", body.Name) {
 		return
 	}
 	actor := info.Agent

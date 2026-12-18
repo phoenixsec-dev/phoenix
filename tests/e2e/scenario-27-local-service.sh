@@ -20,7 +20,6 @@ enable_https
 cat >"$RUN_DIR/policy-27.json" <<'JSON'
 {"attestation":{"sealed/*":{"require_sealed":true}}}
 JSON
-config_patch "d['access_requests']['approvers']=['e2e-approver']"
 start_server
 
 DUMMY="$(new_token)" DUMMY2="$(new_token)"
@@ -29,7 +28,9 @@ READER="$(new_token)" HALF1="$(new_token)" HALF2="$(new_token)" SVC="$(new_token
 agent_with() { printf '%s' "$2" | phoenix_admin agent create "$1" --token-stdin --acl "$3" >/dev/null; }
 for path in svc/app svc/wide svc/asked; do printf '%s' "$DUMMY" | phoenix_admin set "$path" -d synthetic --value-stdin >/dev/null; done
 for path in svc/other sealed/app; do printf '%s' "$DUMMY2" | phoenix_admin set "$path" -d synthetic --value-stdin >/dev/null; done
+agent_with e2e-approver "$APPROVER" 'none/*:list'
 stop_server; keep_log 1
+config_patch "d['access_requests']['approvers']=['e2e-approver']"
 config_patch "d['policy']={'path':'$RUN_DIR/policy-27.json'}"
 start_server
 
@@ -162,7 +163,6 @@ ok "the audit log, the list and the rights"
 
 # --- Moving a consumer off its token (T-E-7, A-ST-6) ---
 agent_with svc "$SVC" 'svc/app:read_value'
-agent_with e2e-approver "$APPROVER" 'none/*:list'
 phoenix_admin machine allow box --socket svc --as svc >/dev/null
 wait_socket svc
 svc_token() { PHOENIX_TOKEN="$1" "$PHOENIX" get svc/app 2>&1; }

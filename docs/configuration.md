@@ -304,7 +304,20 @@ Phoenix can broker access to secrets stored in 1Password:
 Behavior:
 - `GET/resolve/list` go through Phoenix ACL + attestation + audit, then read from 1Password
 - `set/delete` are blocked
-- path mapping: `phoenix://myapp/api-key` -> `op://Engineering/myapp/api-key`
+
+Use exactly the path from `phoenix list --names` for references, access rules
+and requests. For example, the field `API Key` on the item `My App` becomes
+`phoenix://my-app/api-key`. Phoenix lowercases each part, changes spaces to
+hyphens and keeps only `a-z`, digits, hyphens and underscores. It omits empty
+names and paths shared by multiple fields. Rename the item or field in
+1Password to give it a unique path, then check the rules for that path.
+
+A cold read lists the vault once and fetches each item whose title can
+match the path, usually one item. A full list fetches every eligible item.
+The service account needs both list and item access. A batch shares the item
+listing. Phoenix can cache names and requested values for `cache_ttl`. Set it
+to `0s` to disable caching between requests. If a matching item cannot be
+checked, Phoenix refuses the read or approval until it can verify the name.
 
 ## Transport security
 

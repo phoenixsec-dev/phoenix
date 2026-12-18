@@ -786,19 +786,30 @@ func (h *Handler) fragment(name string, data any) template.HTML {
 
 var requestIDPattern = regexp.MustCompile(`^req_[0-9a-f]{32}$`)
 
-// loginPath is where a browser without a login is sent. Coming from a request
-// page it remembers which one, so a tapped notification ends at the request.
+// loginPath keeps a dashboard section or the exact request a notification
+// named. Secret details and edits return to the list without the secret path.
 func loginPath(r *http.Request) string {
-	if to := safeNext(r.URL.Path); r.Method == http.MethodGet && to != "" {
+	if r.Method != http.MethodGet {
+		return "/dashboard/login"
+	}
+	to := safeNext(r.URL.Path)
+	switch r.URL.Path {
+	case "/dashboard/secrets/open", "/dashboard/secrets/new", "/dashboard/secrets/details", "/dashboard/secrets/replace":
+		to = "/dashboard/secrets"
+	}
+	if to != "" {
 		return "/dashboard/login?next=" + url.QueryEscape(to)
 	}
 	return "/dashboard/login"
 }
 
-// safeNext accepts only the Requests page or one request, so the login page
-// can never be used to send someone anywhere else. Anything else is "".
+// safeNext accepts only read-only landing pages and exact request links.
+// Never forward arbitrary URLs, query strings, secret paths or form actions.
 func safeNext(next string) string {
-	if next == requestsPage {
+	switch next {
+	case "/dashboard/", "/dashboard/secrets", requestsPage, "/dashboard/more",
+		"/dashboard/settings", "/dashboard/passkeys", "/dashboard/sessions",
+		"/dashboard/audit", "/dashboard/roles":
 		return next
 	}
 	if id, ok := strings.CutPrefix(next, requestsPage+"/"); ok && requestIDPattern.MatchString(id) {
