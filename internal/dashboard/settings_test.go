@@ -327,6 +327,11 @@ func TestSwitchIsCheckedAgainBeforeItHappens(t *testing.T) {
 	}
 }
 
+type deviceOnlyNotifier struct{ *fakeNotifier }
+
+// WebhookConfigured models a queued device warning without a webhook.
+func (deviceOnlyNotifier) WebhookConfigured() bool { return false }
+
 // A change that cannot be saved, or audited, is not made.
 func TestSwitchThatCannotBeSaved(t *testing.T) {
 	e := newSettingsEnv(t, nil)
@@ -344,6 +349,11 @@ func TestSwitchThatCannotBeSaved(t *testing.T) {
 	if code, msg := e.flip(settings.RequestAlerts, "off"); code != http.StatusInternalServerError || !strings.Contains(msg, "went out anyway") || e.sw.Off(settings.RequestAlerts) {
 		t.Errorf("%d %s", code, msg)
 	}
+	e.h.deps.Notify = deviceOnlyNotifier{e.n}
+	if code, msg := e.flip(settings.RequestAlerts, "off"); code != http.StatusInternalServerError || !strings.Contains(msg, "queued") || e.sw.Off(settings.RequestAlerts) {
+		t.Fatal("failed save must still disclose the queued warning")
+	}
+	e.h.deps.Notify = e.n
 	e.n.fail = errors.New("down")
 	if _, msg := e.flip(settings.RequestAlerts, "off"); !strings.Contains(msg, "could NOT be sent") || !strings.Contains(e.audit.String(), "alert_failed") {
 		t.Errorf("the failed alert is hidden: %s", msg)

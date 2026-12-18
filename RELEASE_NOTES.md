@@ -1,5 +1,19 @@
 # Release Notes
 
+## v0.29.0
+
+Enable [device notifications](docs/web-push.md) in Settings over HTTPS to
+hear about waiting requests even when the dashboard is closed. Tap an alert
+to open the request. Approving it still takes a separate confirmation.
+
+Requests use generic lock screen text by default. Each device can opt in to
+security alerts and previews showing the agent and action. Signing out keeps
+notifications on. Use **Stop on this device** or remove it from another device
+to stop delivery.
+
+Back up `dashboard-push.json` securely alongside the ACL after setup. Disable
+push and webhooks or block outbound traffic before starting a restored copy.
+
 ## v0.28.2 (2026-12-18)
 
 - Agent administrators can no longer create, replace, delete or change tokens

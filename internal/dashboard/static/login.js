@@ -14,7 +14,7 @@
 
     var button = el('passkey-signin'), password = el('use-password'), error = el('passkey-error');
     var next = form.querySelector('input[name=next]');
-    if (next && next.value === '/dashboard/requests' && /^#req_[0-9a-f]{32}$/.test(location.hash)) {
+    if (next && next.value === '/dashboard/requests' && /^#(?:req|chr)_[0-9a-f]{32}$/.test(location.hash)) {
         next.value += '/' + location.hash.slice(1);
     }
     var failed = document.querySelector('.flash-error:not([hidden])');

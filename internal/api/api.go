@@ -185,11 +185,13 @@ type Server struct {
 	// Request-use grants (access.go). grants is nil when no grant store was
 	// opened; accessCfg holds the current access_requests settings (nil =
 	// feature off). now is the clock used for grant views; tests replace it.
-	grants    *grant.Store
-	sshCA     ssh.Signer                // ssh.go; nil = SSH certificates off
-	sshHosts  map[string]config.SSHHost // machines Phoenix can sign logins for
-	accessCfg atomic.Pointer[config.AccessRequestsSettings]
-	now       func() time.Time
+	grants      *grant.Store
+	sshCA       ssh.Signer                // ssh.go; nil = SSH certificates off
+	sshHosts    map[string]config.SSHHost // machines Phoenix can sign logins for
+	accessCfg   atomic.Pointer[config.AccessRequestsSettings]
+	now         func() time.Time
+	push        pushSender  // optional, independent of the webhook
+	pushReveals revealPings // group device alerts independently of webhook retries
 	// notifyTimeout limits one access-request notification (notify.go).
 	notifyTimeout time.Duration
 	reveals       revealPings // notify_reveal.go

@@ -272,3 +272,19 @@ func TestPlainHTTPOffersOnlyARealChange(t *testing.T) {
 		}
 	}
 }
+
+// TestDeviceAlertSwitches keeps webhook-only permissions out of push setup.
+func TestDeviceAlertSwitches(t *testing.T) {
+	cfg := loadConfig(t, `{"dashboard":{"enabled":true},"access_requests":{"enabled":true}}`)
+	sw := noSwitches(t)
+	for _, requests := range []bool{false, true} {
+		l := FeaturesWithPush(cfg, sw, "", requests, !requests)
+		for _, key := range []Switch{RequestAlerts, ChangeAlerts, RevealAlerts, PermissionAlerts, AlertNames, AlertLink} {
+			_, ok := l.Find(key)
+			want := requests && key == RequestAlerts || !requests && (key == ChangeAlerts || key == RevealAlerts || key == PermissionAlerts)
+			if ok != want {
+				t.Fatalf("request devices %v: switch %s available %v", requests, key, ok)
+			}
+		}
+	}
+}

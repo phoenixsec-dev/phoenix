@@ -178,6 +178,7 @@ For the full first-run walkthrough, see [Getting Started](docs/getting-started.m
 | CLI commands and workflows | [CLI Usage](docs/cli-usage.md) |
 | Auth and identity | [Authentication](docs/authentication.md) |
 | Session tokens and role-based access | [Session Identity](docs/session-identity.md) |
+| Opt-in phone notifications | [Web Push](docs/web-push.md) |
 | Operator dashboard (browser UI) | [Dashboard](docs/dashboard.md) |
 | Per-path policy and attestation | [Policy and Attestation](docs/policy-and-attestation.md) |
 | Changing permissions and rules without a restart | [Permission Changes](docs/permission-changes.md) |
@@ -220,7 +221,7 @@ go test ./... -count=1        # run all tests
 go build -o bin/ ./cmd/...    # build the binaries
 ```
 
-Dependencies: `golang.org/x/crypto`, `golang.org/x/term`.
+Direct dependencies include `golang.org/x/crypto`, `golang.org/x/term` and `github.com/SherClockHolmes/webpush-go`. See [Web Push licenses](docs/web-push-licenses.txt).
 
 ---
 

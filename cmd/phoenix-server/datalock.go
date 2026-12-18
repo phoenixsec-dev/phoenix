@@ -14,8 +14,9 @@ import (
 
 // dataLocks are the locks a running server holds.
 type dataLocks struct {
-	held []*fsutil.FileLock
-	key  *fsutil.FileLock // on the master key; nil without one or without locking
+	pushLocked bool
+	held       []*fsutil.FileLock
+	key        *fsutil.FileLock // on the master key; nil without one or without locking
 }
 
 func (d *dataLocks) release() {
@@ -58,6 +59,9 @@ func lockDataFiles(cfg *config.Config, logf func(string, ...any)) (*dataLocks, e
 	if p := cfg.PasskeyStorePath(); p != "" {
 		paths = append(paths, p)
 	}
+	if cfg.WebPushAllowed() {
+		paths = append(paths, cfg.PushStorePath())
+	}
 	var sweep []string // files whose lock this server now holds
 	for _, p := range paths {
 		if fsutil.RealPath(p) == p { // behind a link, a missing directory is a missing volume
@@ -70,6 +74,9 @@ func lockDataFiles(cfg *config.Config, logf func(string, ...any)) (*dataLocks, e
 			return nil, err
 		}
 		if l != nil {
+			if p == cfg.PushStorePath() {
+				d.pushLocked = true
+			}
 			sweep = append(sweep, p)
 		}
 	}
@@ -174,7 +181,7 @@ func sweepTemps(p string, follow bool, inUse func(os.FileInfo) bool, logf func(s
 func namedFiles(cfg *config.Config) (files []os.FileInfo, unsure string) {
 	h := cfg.HTTPSListener
 	paths := []string{cfg.File(), cfg.Store.Path, cfg.Store.MasterKey, cfg.ACL.Path, cfg.Audit.Path,
-		cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.SettingsStorePath(), cfg.SessionStorePath(), cfg.ChangesStorePath(), cfg.PasskeyStorePath(), cfg.PasskeyCodePath(),
+		cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.SettingsStorePath(), cfg.PushStorePath(), cfg.SessionStorePath(), cfg.ChangesStorePath(), cfg.PasskeyStorePath(), cfg.PasskeyCodePath(),
 		cfg.SSHCAKeyPath(), cfg.Policy.Path, h.Cert, h.Key, h.CACert, h.CAKey,
 		// Also as written: where a folder can't be resolved those helpers
 		// clean the path, and the cleaned one may hide the folder's error.
@@ -202,7 +209,7 @@ func namedFiles(cfg *config.Config) (files []os.FileInfo, unsure string) {
 	if cfg.SSHCA == nil || cfg.SSHCA.KeyPath == "" {
 		defaults = append(defaults, cfg.SSHCAKeyPath())
 	}
-	defaults = append(defaults, cfg.PasskeyStorePath(), cfg.PasskeyCodePath())
+	defaults = append(defaults, cfg.PushStorePath(), cfg.PasskeyStorePath(), cfg.PasskeyCodePath())
 	for _, p := range defaults {
 		paths = append(paths, aclDir+filepath.Base(p))
 	}

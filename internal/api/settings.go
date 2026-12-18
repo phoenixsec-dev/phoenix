@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/phoenixsec/phoenix/internal/settings"
+	"github.com/phoenixsec/phoenix/internal/webpush"
 )
 
 // What the dashboard's Settings page switched off, and the alert about a change
@@ -25,6 +26,13 @@ func (s *Server) SetSettings(st *settings.Store, features func() settings.List) 
 // being turned off always gets its last one.
 func (s *Server) NotifySetting(c settings.Change) error {
 	cfg := s.accessSettings()
+	queued := s.pushSecurity(webpush.Setting)
+	if cfg.NotifyURL == "" {
+		if !queued {
+			return webpush.ErrBusy
+		}
+		return nil
+	}
 	link := ""
 	if cfg.NotifyDashboardURL != "" {
 		link = strings.TrimRight(cfg.NotifyDashboardURL, "/") + "/dashboard/settings"
@@ -48,6 +56,7 @@ func (s *Server) NotifySetting(c settings.Change) error {
 // does not wait; a failure is logged.
 func (s *Server) NotifyPasskey(text string, c settings.Change) {
 	cfg := s.accessSettings()
+	s.pushSecurity(webpush.Passkey)
 	if cfg.NotifyURL == "" {
 		return
 	}

@@ -958,8 +958,7 @@ func (s *Server) notePausedKey(r *http.Request, info *authInfo, ip string) {
 // createRequest files a request, unless access requests (or, for a login, SSH
 // logins) are off now: off says which (reasonRequestsOff, reasonSSHOff).
 // alert is the settings its alert goes out with, taken in the same step, so the
-// switches when it was filed decide whether and what is sent (NotifyURL "" = no
-// alert).
+// switches when it was filed decide whether and what is sent (NotifyURL controls only the webhook).
 func (s *Server) createRequest(in grant.CreateInput) (rq grant.Request, created bool, alert config.AccessRequestsSettings, off string, err error) {
 	defer s.switches.Hold()()
 	switch {
@@ -973,6 +972,9 @@ func (s *Server) createRequest(in grant.CreateInput) (rq grant.Request, created 
 		alert.NotifyURL = ""
 	}
 	rq, created, err = s.grants.Create(in)
+	if err == nil && created && !s.switches.Off(settings.RequestAlerts) {
+		s.pushRequest(rq)
+	}
 	return rq, created, alert, "", err
 }
 

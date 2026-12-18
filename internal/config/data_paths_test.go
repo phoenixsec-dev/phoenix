@@ -43,6 +43,8 @@ func TestDataPathCollisionsAreRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, change := range map[string]func(c *Config){
+		"push file into audit":         func(c *Config) { c.Audit.Path = c.PushStorePath() },
+		"push lock into policy":        func(c *Config) { c.Policy.Path = c.PushStorePath() + ".lock" },
 		"audit into the master key":    func(c *Config) { c.Audit.Path = c.Store.MasterKey },
 		"audit into the store":         func(c *Config) { c.Audit.Path = c.Store.Path },
 		"audit into the config":        func(c *Config) { c.Audit.Path = in("config.json") },

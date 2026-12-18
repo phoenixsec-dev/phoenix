@@ -79,7 +79,7 @@ Check it with `phoenix whoami` as the agent: the `Requests:` line shows
 | `bind_source_ip` | The grant only works from the IP that made the request. |
 | `approvers` | ACL agent names allowed to approve over the API. Empty = dashboard only. ACL `admin` alone is **not** enough, and nobody can approve their own request. The name must also still be in the ACL. Unknown names are reserved. When requests are enabled in the config, the server warns about them at startup. |
 | `deny_paths` | Globs (`phoenix/**`, `infra/*`, exact paths) that can never be requested. |
-| `notify_url` | Where to POST a short message for each new request, e.g. an ntfy topic URL. Empty = no notifications. Must be `http://` or `https://`, with no `user:password@`, query or fragment. See [Notifications](#notifications). |
+| `notify_url` | Where to POST a short message for each new request, e.g. an ntfy topic URL. Empty disables only the webhook. Must be `http://` or `https://`, with no `user:password@`, query or fragment. See [Notifications](#notifications). |
 | `notify_token_ref` | A `phoenix://` reference to a token in this Phoenix store. Read at send time and sent as `Authorization: Bearer <token>`. Never write the token itself into the config. |
 | `notify_include_paths` | `true` adds the requested paths to the message. Off by default. |
 | `notify_dashboard_url` | The address you use to open the dashboard, e.g. `https://phoenix.example.net`. Used only to build the link in the message. Empty = no link. |
@@ -301,7 +301,7 @@ dashboard page, as a card in the list here and as a popup anywhere else
 (**Later** closes it). It polls with plain short requests, so it needs nothing
 special from a reverse proxy and picks up by itself after a lost connection. A
 card on screen is never redrawn while you are using it, and one that expires
-stays, marked expired. **Notify me in this browser** turns on a browser
+stays, marked expired. **Notify while this dashboard is open** turns on a browser
 notification for when the tab is in the background; browsers offer that only
 over HTTPS or on localhost. The page works without JavaScript too, just not
 live.
@@ -493,6 +493,11 @@ Deleting an agent revokes its grants first.
   restart before a retry succeeds may bring the access back.
 
 ## Notifications
+
+For a closed dashboard or expired sign-in, use [device notifications](web-push.md).
+A push opens the exact access, SSH or permission request after sign-in. The
+webhook below is optional and independent. A duplicate pending access request
+produces neither a second push nor a second webhook.
 
 Set `notify_url` and Phoenix sends one POST for each **new** request (`201`).
 A repeat of a request that is already pending sends nothing. The POST runs in

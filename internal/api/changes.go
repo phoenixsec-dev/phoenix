@@ -21,6 +21,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/grant"
 	"github.com/phoenixsec/phoenix/internal/policy"
 	"github.com/phoenixsec/phoenix/internal/settings"
+	"github.com/phoenixsec/phoenix/internal/webpush"
 )
 
 // Live permission and policy changes (docs/permission-changes.md).
@@ -1363,7 +1364,7 @@ func (s *Server) DenyChange(id, by, ip, note string) (change.Request, error) {
 // settings to send them with (Settings page switches included).
 func (s *Server) changeAlerts() (config.AccessRequestsSettings, bool) {
 	cfg := s.accessSettings()
-	return cfg, cfg.NotifyURL != "" && s.switches.On(settings.PermissionAlerts)
+	return cfg, s.switches.On(settings.PermissionAlerts)
 }
 
 // alertText is what an alert says a change does. Secret paths and addresses
@@ -1391,6 +1392,10 @@ func (s *Server) notifyChangeApplied(c change.Change) {
 	if !on {
 		return
 	}
+	s.pushSecurity(webpush.Applied)
+	if cfg.NotifyURL == "" {
+		return
+	}
 	body := fmt.Sprintf("Changed: %s\nBy: %s (%s)\n", alertText(cfg, c.Proposal), c.By, c.How)
 	if c.ApprovedBy != "" {
 		body += "Approved by: " + c.ApprovedBy + "\n"
@@ -1407,7 +1412,17 @@ func (s *Server) notifyChangeApplied(c change.Change) {
 // request alert: only while request alerts are on.
 func (s *Server) notifyChangeAsked(rq change.Request) {
 	cfg := s.accessSettings()
-	if cfg.NotifyURL == "" || s.switches.Off(settings.RequestAlerts) {
+	if s.switches.Off(settings.RequestAlerts) {
+		return
+	}
+	if s.push != nil {
+		id := rq.ID
+		s.push.Notify(webpush.Event{Action: webpush.Change, Agent: rq.Agent, ID: id, Expiry: rq.ExpiresAt, Pending: func() bool {
+			current, ok := s.changes.store.Get(id)
+			return ok && current.Status == change.Pending
+		}})
+	}
+	if cfg.NotifyURL == "" {
 		return
 	}
 	body := fmt.Sprintf("%s asks to change %s\n", rq.Agent, alertText(cfg, rq.Proposal))

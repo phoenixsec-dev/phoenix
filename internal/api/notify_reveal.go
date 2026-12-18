@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/phoenixsec/phoenix/internal/config"
+	"github.com/phoenixsec/phoenix/internal/webpush"
 )
 
 // The ping when a secret is shown or copied in the dashboard. It goes where
@@ -61,7 +62,7 @@ func (p *revealPings) failed(k revealKey) {
 
 // NotifyConfigured reports whether notifications have somewhere to go.
 func (s *Server) NotifyConfigured() bool {
-	return s.accessSettings().NotifyURL != ""
+	return s.WebhookConfigured() || s.push != nil && s.push.Enabled(false)
 }
 
 // NotifySecretUsed pings the owner that path was "shown" or "copied" in the
@@ -70,6 +71,9 @@ func (s *Server) NotifyConfigured() bool {
 func (s *Server) NotifySecretUsed(path, verb, login, device, ip string) {
 	cfg := s.accessSettings()
 	k := revealKey{login, path}
+	if s.push != nil && s.push.Enabled(false) && s.pushReveals.start(k, s.now()) {
+		s.pushSecurity(webpush.Reveal)
+	}
 	if cfg.NotifyURL == "" || !s.reveals.start(k, s.now()) {
 		return
 	}

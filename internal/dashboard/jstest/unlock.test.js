@@ -315,3 +315,103 @@ test('an action interrupted before the picker has a nonempty message', async () 
     await assert.rejects(p.context.PhoenixTap.post('/action', {}), /Nothing was done/);
     assert.deepEqual(p.calls, []);
 });
+
+test('cold push launch returns to the older exact change after unlock', async () => {
+    const worker = element(), origin = 'https://example.org', shown = [], launches = [];
+    worker.location = { origin };
+    worker.registration = { async showNotification(title, options) { shown.push(options); } };
+    run({ self: worker, URL, clients: { matchAll: async () => [], openWindow: url => launches.push(url) } }, 'sw');
+    const change = 'chr_' + 'a'.repeat(32);
+    for (const target of [change, id]) {
+        let pending;
+        worker.push({ data: { json: () => ({ kind: 'request', id: target, url: '//other.example', reason: 'ignored' }) },
+            waitUntil: p => { pending = p; } });
+        await pending;
+    }
+    assert.equal(shown[0].body, 'A request needs your approval.');
+    assert.equal(shown[0].tag, change);
+    assert.equal(JSON.stringify(shown).includes('ignored'), false);
+    let pending;
+    worker.notificationclick({ notification: { data: shown[0].data, close() {} }, waitUntil: p => { pending = p; } });
+    await pending;
+    const path = '/dashboard/requests/' + change;
+    assert.deepEqual(launches, [origin + path]);
+    const p = page({ next: path });
+    p.session.usedPasskey();
+    run(p.context, 'login');
+    await settle();
+    assert.deepEqual(p.redirects, [path]);
+    const resumed = page({ section: 'requests' });
+    resumed.get('requests').dataset.focus = change;
+    resumed.session.expire();
+    assert.deepEqual(resumed.redirects, ['/dashboard/login?next=' + encodeURIComponent(path)]);
+});
+
+test('push worker uses fixed text and ignores malformed destinations and labels', () => {
+    const worker = element(), context = { self: worker, URL };
+    run(context, 'sw');
+    const n = context.notification;
+    assert.equal(n({ kind: 'request', id, agent: 'Courier', action: 'ssh' }).body, 'Courier requests an SSH login.');
+    assert.equal(n({ kind: 'request', id, agent: 'host/path', action: 'ssh' }).body, 'An agent requests an SSH login.');
+    assert.equal(n({ kind: 'request', id: id + '/answer', url: '//other.example' }).data.kind, 'security');
+    assert.equal(n({ kind: 'security', id: 'B'.repeat(26) }).body, 'Security activity in Phoenix.');
+});
+
+test('push subscription suppresses polling even when local storage was cleared', async () => {
+    const p = page({ section: 'audit', hidden: true }), c = p.context;
+    c.isSecureContext = true;
+    let notices = 0;
+    c.Notification = class { static permission = 'granted'; constructor() { notices++; } };
+    c.navigator.serviceWorker = { getRegistration: async () => ({ pushManager: { getSubscription: async () => ({}) } }) };
+    c.document.createElement = () => ({ content: { querySelector: () => null } });
+    c.fetch = async () => reply({ waiting: [{ id }], ended: [], now: Date.now() });
+    run(c, 'requests');
+    await settle();
+    assert.equal(notices, 0);
+});
+
+test('explicit permission precedes subscribe and verified enrollment, stale subscriptions stay removed', async () => {
+    const p = page({ section: 'settings' }), c = p.context, steps = [];
+    const box = p.get('notifications');
+    box.querySelector = p.get;
+    p.get('push-devices').replaceChildren = () => {};
+    p.get('settings').querySelector = () => true;
+    c.Event = Event;
+    c.dispatchEvent = () => {};
+    c.isSecureContext = true;
+    c.location.protocol = 'https:';
+    c.PushManager = class {};
+    c.Notification = { permission: 'default', async requestPermission() {
+        steps.push('permission'); this.permission = 'granted';
+    } };
+    let sub = null;
+    c.navigator.serviceWorker = { ready: Promise.resolve({ pushManager: {
+        async getSubscription() { return sub; },
+        async subscribe() {
+            steps.push('subscribe');
+            return sub = { toJSON: () => ({ keys: {} }) };
+        }
+    } }) };
+    c.PhoenixTap.post = async (url, form) => {
+        if (url.endsWith('/status')) return { devices: [], current: '', revision: 'one', public: 'AA' };
+        steps.push('verify');
+        assert.equal(form.requests, true);
+        assert.equal(form.security, false);
+        assert.equal(form.details, false);
+        return {};
+    };
+    run(c, 'push');
+    await settle();
+    const click = async push => {
+        box.click({ target: { closest: () => ({ dataset: { push } }) } });
+        await settle();
+    };
+    assert.deepEqual(steps, []);
+    await click('enable');
+    assert.deepEqual(steps, ['permission']);
+    await click('enable');
+    await click('refresh');
+    assert.deepEqual(steps, ['permission', 'subscribe', 'verify']);
+    assert.equal(p.get('push-options').hidden, true);
+    assert.equal(p.get('[data-push="repair"]').hidden, false);
+});
