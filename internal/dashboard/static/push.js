@@ -1,11 +1,10 @@
-// Device capabilities stay in the browser's PushManager. Storage holds only
-// the choice to suppress the old polling alert, including after remote removal.
+// Keep subscription capabilities in PushManager. Never persist proofs or previews.
 (function() {
     'use strict';
     var box = document.getElementById('notifications');
     if (!box) return;
     var tap = window.PhoenixTap, csrf = document.getElementById('settings').dataset.csrf;
-    var registration, subscription, view, busy = false;
+    var registration, subscription, view, busy = false, probe = 0;
     var secure = location.protocol === 'https:' && window.isSecureContext;
     var supported = secure && 'Notification' in window && 'PushManager' in window && navigator.serviceWorker;
 
@@ -34,8 +33,51 @@
         window.dispatchEvent(new Event('phoenix-notifications'));
     }
 
+    // Only integer milliseconds in the JavaScript Date range can be formatted.
+    function validTime(value) {
+        return Number.isSafeInteger(value) && value >= 0 && value <= 8640000000000000;
+    }
+
+    // Render only expected numeric times and fixed show outcomes.
+    function workerStatus() {
+        var status = field('worker'), timing = field('timing'), check = ++probe;
+        if (!status || !timing) return;
+        timing.replaceChildren();
+        status.textContent = 'No active worker detected. Reload while connected.';
+        if (!registration || !registration.active || !window.MessageChannel) return;
+        var channel = new MessageChannel();
+        status.textContent = 'Checking the active worker…';
+        var timer = setTimeout(function() {
+            channel.port1.close();
+            if (check === probe) status.textContent = 'No worker reply. Close all Phoenix windows, reopen online and refresh.';
+        }, 2000);
+        channel.port1.onmessage = function(event) {
+            channel.port1.close();
+            clearTimeout(timer);
+            if (check !== probe) return;
+            var data = event.data;
+            if (!data || data.version !== 1) { status.textContent = 'Worker changed. Reload while connected.'; return; }
+            status.textContent = 'Worker v1 · ' + (!Array.isArray(data.rows) ? 'Local timing unavailable.' :
+                data.rows.length ? 'Local push history' : 'No local push recorded.');
+            if (!Array.isArray(data.rows)) return;
+            data.rows.forEach(function(r) {
+                if (!r || !validTime(r.received) || !validTime(r.called) ||
+                    (r.finished !== undefined && (!validTime(r.finished) || typeof r.ok !== 'boolean'))) return;
+                var line = document.createElement('p');
+                line.textContent = 'Received ' + new Date(r.received).toISOString() +
+                    ' · show called ' + new Date(r.called).toISOString() +
+                    (r.finished !== undefined ? (r.ok ? ' · completed ' : ' · failed ') + new Date(r.finished).toISOString() : ' · no result recorded');
+                timing.appendChild(line);
+            });
+        };
+        try { registration.active.postMessage('phoenix-push-status', [channel.port2]); }
+        catch (_) { /* timeout gives recovery guidance */ }
+    }
+
     // Keep removal available even on a browser that cannot receive push.
     function devices() {
+        if (field('retired')) field('retired').textContent = view.retired ? 'Last automatic removal on this server · ' + view.retired : '';
+        workerStatus();
         var list = field('devices');
         list.replaceChildren();
         view.devices.forEach(function(device) {
@@ -47,6 +89,17 @@
                 (device.details ? ' · Detailed previews' : ' · Generic previews') +
                 (device.status ? ' · ' + device.status : '');
             row.appendChild(label);
+            if (device.recent && device.recent.length > 1) {
+                var earlier = document.createElement('details'), summary = document.createElement('summary');
+                summary.textContent = 'Earlier sends (UTC)';
+                earlier.appendChild(summary);
+                device.recent.slice(1).forEach(function(line) {
+                    var text = document.createElement('p');
+                    text.textContent = line;
+                    earlier.appendChild(text);
+                });
+                row.appendChild(earlier);
+            }
             if (device.id !== view.current) {
                 var remove = document.createElement('button');
                 remove.className = 'btn btn-revoke';
@@ -59,8 +112,53 @@
         });
     }
 
+    // Compare complete subscriptions, including key rotation at the same endpoint.
+    function same(a, b) {
+        return JSON.stringify(proof(a)) === JSON.stringify(proof(b));
+    }
+
+    // A browser may return an existing subscription from subscribe().
+    function outdated(sub) {
+        var key = sub && sub.options && sub.options.applicationServerKey;
+        return sub && ((key && tap.toB64(key) !== view.public) ||
+            (sub.expirationTime && sub.expirationTime <= Date.now()));
+    }
+
+    // Only a status read is needed to observe a queued send.
+    function statusFor(sub) {
+        return tap.post('/dashboard/push/status', Object.assign({ _csrf: csrf }, proof(sub)));
+    }
+
+    // Follow a first send or test without overwriting edits or applying a late response.
+    function follow(snapshot) {
+        var newest = 0, warning = 'Could not check delivery. Refresh status.';
+        [1000, 6000, 16000].forEach(function(delay) {
+            setTimeout(async function() {
+                if (busy || view !== snapshot || document.hidden) return;
+                newest = delay;
+                var sub, latest;
+                try {
+                    sub = await registration.pushManager.getSubscription();
+                    latest = await statusFor(sub);
+                } catch (_) {
+                    if (!busy && view === snapshot && delay === newest) field('result').textContent = warning;
+                    return;
+                }
+                if (busy || view !== snapshot || delay !== newest) return;
+                if (latest.revision !== view.revision || !same(sub, subscription) || outdated(sub) || Notification.permission !== 'granted') {
+                    perform('refresh');
+                    return;
+                }
+                view.devices = latest.devices;
+                devices();
+                if (field('result').textContent === warning) field('result').textContent = '';
+            }, delay);
+        });
+    }
+
     // Check for a lost permission, changed key or revocation without subscribing.
     async function refresh() {
+        view = null;
         field('setup').hidden = field('options').hidden = button('repair').hidden = true;
         field('devices').replaceChildren();
         button('local').hidden = true;
@@ -74,13 +172,11 @@
                 if (registration) subscription = await registration.pushManager.getSubscription();
             } catch (_) { registration = null; }
         }
-        view = await tap.post('/dashboard/push/status', Object.assign({ _csrf: csrf }, proof(subscription)));
+        view = await statusFor(subscription);
         devices();
         var current = view.devices.find(function(d) { return d.id === view.current; });
-        var key = subscription && subscription.options && subscription.options.applicationServerKey;
-        var stale = subscription && (!current || (key && tap.toB64(key) !== view.public) ||
-            (subscription.expirationTime && subscription.expirationTime <= Date.now()));
-        var denied = supported && Notification.permission === 'denied';
+        var stale = subscription && (!current || outdated(subscription));
+        var denied = supported && (Notification.permission === 'denied' || (current && Notification.permission !== 'granted'));
         var status = field('status');
         button('repair').hidden = !subscription || !!current;
         if (supported && !subscription && Notification.permission === 'granted') {
@@ -96,7 +192,7 @@
             return;
         }
         if (stale && !current) {
-            status.textContent = 'This subscription was removed or expired. Disconnect it before enabling again.';
+            status.textContent = 'This browser subscription is unregistered, changed or expired. Remove any old device entry, disconnect here, then enable again.';
             return;
         }
         field('options').hidden = false;
@@ -110,7 +206,7 @@
         button('enable').textContent = current ? 'Save preferences' :
             Notification.permission === 'default' ? 'Allow notifications' : 'Enable on this device';
         status.textContent = denied || stale ? 'Stop this subscription, check browser permissions and enable again.' :
-            current ? 'Enabled on this device.' : 'Off on this device. Choose alerts below.';
+            current ? 'Registered on this device. Send a test and look for the alert.' : 'Off on this device. Remove any obsolete entry before enabling.';
     }
 
     // Ask the OS, subscribe and verify in that order. Never subscribe from
@@ -122,23 +218,33 @@
             if (Notification.permission !== 'granted') return 'Permission was not granted.';
             return 'Permission granted. Tap Enable on this device to finish.';
         }
-        var sub;
+        var sub, requested = choices();
         try {
+            if (await registration.pushManager.getSubscription()) throw new Error();
             sub = await registration.pushManager.subscribe({ userVisibleOnly: true,
                 applicationServerKey: tap.fromB64(view.public) });
         } catch (_) {
             throw new Error('Subscription failed. Check browser permissions and the connection, then refresh.');
         }
+        if (outdated(sub)) throw new Error('Subscription expired or changed. Refresh status and disconnect before retrying.');
+        // Never undo an ambiguous enrollment. Another tab or a lost response
+        // may have registered the same subscription.
+        await edit('enroll', Object.assign(proof(sub), requested));
+        subscription = sub;
+        return 'Registration saved. Delivery has not been confirmed.';
+    }
+
+    // Disconnect only the checked, unclaimed subscription. Always verify
+    // the browser result, including when unsubscribe resolves false.
+    async function disconnect() {
+        var manager = registration.pushManager;
         try {
-            await edit('enroll', Object.assign(proof(sub), choices()));
-        } catch (err) {
-            // A lost response or a concurrent tab may have enrolled this
-            // subscription. Only undo an unclaimed browser subscription.
-            var state = await tap.post('/dashboard/push/status', Object.assign({ _csrf: csrf }, proof(sub)));
-            if (!state.current) await sub.unsubscribe();
-            throw err;
+            if (!same(subscription, await manager.getSubscription()) || (await statusFor(subscription)).current) throw new Error();
+            await subscription.unsubscribe();
+            if (await manager.getSubscription()) throw new Error();
+        } catch (_) {
+            throw new Error('Could not confirm disconnection. Refresh status and check browser permissions.');
         }
-        return 'Enabled. Send a test and check this device.';
     }
 
     // Bind all changes to the list the person actually saw.
@@ -166,10 +272,10 @@
             return 'Device removed.';
         case 'stop':
             await edit('remove', { id: view.current });
-            await subscription.unsubscribe();
+            await disconnect();
             return 'Notifications stopped. An alert already sent may still arrive.';
         case 'repair':
-            await subscription.unsubscribe();
+            await disconnect();
             return 'Disconnected. Enable again if you want notifications.';
         case 'local':
             var stop = !localStorage.getItem('phoenix-push-quiet');
@@ -182,20 +288,35 @@
     // Browser errors can contain provider addresses. Show only server messages
     // or local guidance and never log subscriptions or exception objects.
     async function perform(action, id) {
-        if (busy) return;
+        if (busy || (!view && action !== 'refresh')) return;
         busy = true;
         box.setAttribute('aria-busy', 'true');
         field('result').textContent = '';
         try {
             var before = view && view.revision;
             var requested = action === 'enable' && !view.current && Notification.permission === 'default' && choices();
-            var message = await act(action, id);
+            var track = action === 'test' || (action === 'enable' && !requested);
+            var previous = view && view.current;
+            // Serialize browser subscription changes across cooperating tabs.
+            var change = ['enable', 'repair', 'stop'].includes(action);
+            var message = change && !requested && navigator.locks ?
+                await navigator.locks.request('phoenix-push', { ifAvailable: true }, function(lock) {
+                    if (!lock) throw new Error('Another window is changing notifications. Refresh status.');
+                    return act(action, id);
+                }) : await act(action, id);
+            var expected = subscription;
             await refresh();
             if (requested && !view.current) {
                 field('name').value = requested.name;
                 field('requests').checked = requested.requests;
                 field('security').checked = requested.security;
                 field('details').checked = requested.details;
+            }
+            if (track) {
+                if (!view.current || (previous && previous !== view.current) || !same(expected, subscription) ||
+                    outdated(subscription) || Notification.permission !== 'granted') {
+                    message = 'Registration could not be confirmed. Check the device list and reconnect if needed.';
+                } else follow(view);
             }
             field('result').textContent = message;
             if (before !== undefined && view && view.revision !== before) {
@@ -209,8 +330,11 @@
                 }
             }
         } catch (err) {
-            field('status').textContent = 'Refresh to check the current device settings.';
-            field('result').textContent = err.constructor === Error && err.message ? err.message :
+            if (action !== 'refresh' && view) {
+                try { await refresh(); } catch (_) { /* leave refresh available */ }
+            }
+            if (!view) field('status').textContent = 'Refresh to check the current device settings.';
+            field('result').textContent = err && err.constructor === Error && err.message ? err.message :
                 'Could not confirm this change. Check permissions, refresh and try again.';
         } finally {
             box.removeAttribute('aria-busy');

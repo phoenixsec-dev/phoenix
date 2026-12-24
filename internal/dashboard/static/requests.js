@@ -297,7 +297,7 @@
         var url = '/dashboard/requests/' + item.id;
         // No secret names: a notification can show on a locked screen.
         var title = 'Phoenix: A request needs your approval.';
-        var options = { body: 'Open Phoenix to answer.', tag: item.id, icon: '/dashboard/static/phoenix-icon.svg', data: { url: url } };
+        var options = { body: 'Open Phoenix to answer.', tag: item.id, data: { url: url } };
         try {
             var n = new Notification(title, options);
             n.onclick = function () {
@@ -451,8 +451,18 @@
         poll();
     }
     document.addEventListener('visibilitychange', checkSession);
+    window.addEventListener('focus', function() {
+        // Dismissing a picker can restore focus without ever hiding the form.
+        if (!session.app || document.hidden) return;
+        if (session.locked) session.resume();
+        else poll();
+    });
     window.addEventListener('pagehide', function () {
-        if (session.app) document.body.classList.add('checking-session');
+        if (!session.app) return;
+        document.body.classList.add('checking-session');
+        stopped = true;
+        if (inFlight) inFlight.abort();
+        inFlight = null;
     });
     window.addEventListener('online', poll);
     window.addEventListener('pageshow', function (e) {
@@ -460,6 +470,7 @@
         if (session.app) location.replace(location.href); // discard restored forms
         else poll();
     });
+    if (session.app && document.hidden) document.body.classList.add('checking-session');
     tick();
     setInterval(tick, 1000);
     poll();

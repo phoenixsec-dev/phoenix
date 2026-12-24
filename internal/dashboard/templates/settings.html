@@ -28,7 +28,14 @@
 <button class="btn" data-push="local" hidden>Enable alerts only while open</button>
 <p id="push-result" role="status"></p>
 </div>
+<p id="push-retired" role="status"></p>
 <div id="push-devices"></div>
+<details class="st-row">
+<summary>Delivery checks (UTC)</summary>
+<p>Last six sends per registration since startup and last six pushes in this browser, including while signed out. Provider acceptance and a completed display call cannot confirm an alert or sound.</p>
+<p id="push-worker"></p>
+<div id="push-timing"></div>
+</details>
 </section>
 <p class="hint st-intro">What the config file allows can be switched here, at once. Everything else is a line in <code>{{.List.Config}}</code>: change it, then restart Phoenix. Check it first with <code>{{.List.Check}}</code>.</p>
 <div class="flash flash-sticky" id="settings-message" role="status" hidden></div>

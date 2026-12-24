@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -293,5 +295,132 @@ func TestPushCorruption(t *testing.T) {
 	e.Action = "remove"
 	if _, err := s.Apply(e); err != ErrState || s.Enabled(true) {
 		t.Fatal("did not pause on corruption")
+	}
+}
+
+// TestFirstSendRetirement keeps a safe explanation after the device is gone.
+func TestFirstSendRetirement(t *testing.T) {
+	for _, code := range []int{404, 410} {
+		s, e, _ := fixture(t)
+		e.Action = "update"
+		e.Security = true
+		if _, err := s.Apply(e); err != nil {
+			t.Fatal(err)
+		}
+		s.client = fakeClient(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: code, Body: http.NoBody}, nil
+		})
+		if !s.Notify(Event{Action: Setting}) {
+			t.Fatal("first send not queued")
+		}
+		s.deliver(t.Context(), <-s.queue)
+		v, err := s.View(origin, e.Sub)
+		if err != nil || v.Current != "" || len(v.Devices) != 0 || !strings.Contains(v.Retired, "HTTP "+strconv.Itoa(code)) || !strings.Contains(v.Retired, "sending TTL") {
+			t.Fatal("retirement missing")
+		}
+		for _, private := range []string{e.Name, e.ID, e.Sub.Endpoint, e.Sub.Keys.Auth, e.Sub.Keys.P256dh} {
+			if strings.Contains(v.Retired, private) {
+				t.Fatal("private retirement data")
+			}
+		}
+		if _, err := s.Apply(e); err != ErrStale {
+			t.Fatal("stale save revived retired entry")
+		}
+		e.Action = "enroll"
+		e.Revision = v.Revision
+		if _, err := s.Apply(e); err != nil {
+			t.Fatal(err)
+		}
+		v, _ = s.View(origin, e.Sub)
+		if v.Current == "" || v.Current == e.ID || !v.Devices[0].Security || v.Devices[0].Details || v.Devices[0].Status != "" {
+			t.Fatal("reconnect inherited old status or lost choices")
+		}
+	}
+}
+
+// TestLateProviderResponse races an in-flight test with revocation and reuse.
+func TestLateProviderResponse(t *testing.T) {
+	s, e, _ := fixture(t)
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	s.client = fakeClient(func(*http.Request) (*http.Response, error) {
+		close(entered)
+		<-release
+		return &http.Response{StatusCode: 410, Body: http.NoBody}, nil
+	})
+	e.Action = "test"
+	if _, err := s.Apply(e); err != nil {
+		t.Fatal(err)
+	}
+	go func() { defer close(done); s.deliver(t.Context(), <-s.queue) }()
+	<-entered
+	e.Action = "remove"
+	if _, err := s.Apply(e); err != nil {
+		t.Fatal(err)
+	}
+	v, _ := s.View(origin, e.Sub)
+	e.Action = "enroll"
+	e.Revision = v.Revision
+	id, err := s.Apply(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+	v, _ = s.View(origin, e.Sub)
+	if v.Current != id || v.Retired != "" || v.Devices[0].Status != "" {
+		t.Fatal("stale result affected replacement")
+	}
+}
+
+// TestDeliveryHistory checks enqueue order, bounds and redaction on errors.
+func TestDeliveryHistory(t *testing.T) {
+	s, e, _ := fixture(t)
+	event := Event{Action: Access, Agent: "Courier", ID: "req_" + strings.Repeat("a", 32), Expiry: time.Now().Add(time.Hour), Pending: func() bool { return true }}
+	for range 7 {
+		s.Notify(event)
+	}
+	first, second := <-s.queue, <-s.queue
+	s.client = fakeClient(func(*http.Request) (*http.Response, error) { return nil, errors.New(e.Sub.Endpoint) })
+	s.deliver(t.Context(), second)
+	s.client = fakeClient(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 201, Body: http.NoBody}, nil
+	})
+	s.deliver(t.Context(), first)
+	v, _ := s.View(origin, e.Sub)
+	recent := v.Devices[0].Recent
+	if len(recent) != 6 || strings.Count(recent[5], "No response") != 2 || !strings.HasSuffix(v.Devices[0].Status, "High queued") {
+		t.Fatal("history order, retry or bound")
+	}
+	data, _ := os.ReadFile(s.path)
+	if bytes.Contains(data, []byte("queued")) {
+		t.Fatal("persisted diagnostics")
+	}
+	for _, sensitive := range []string{event.Agent, event.ID, e.Sub.Endpoint, e.Sub.Keys.Auth, e.ID} {
+		if strings.Contains(strings.Join(recent, ""), sensitive) {
+			t.Fatal("diagnostic leak")
+		}
+	}
+}
+
+// TestConcurrentPreferences lets only one writer save the viewed revision.
+func TestConcurrentPreferences(t *testing.T) {
+	s, e, _ := fixture(t)
+	event := Event{Action: Access, ID: "req_" + strings.Repeat("a", 32), Expiry: time.Now().Add(time.Hour), Pending: func() bool { return true }}
+	s.Notify(event)
+	e.Action = "update"
+	e.Security, e.Requests = true, false
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { _, err := s.Apply(e); results <- err }()
+	}
+	a, b := <-results, <-results
+	if !(a == nil && b == ErrStale || b == nil && a == ErrStale) {
+		t.Fatal("lost concurrent save")
+	}
+	s.client = fakeClient(func(*http.Request) (*http.Response, error) { t.Fatal("sent after opt-out"); return nil, nil })
+	s.deliver(t.Context(), <-s.queue)
+	v, _ := s.View(origin, e.Sub)
+	if !strings.Contains(v.Devices[0].Status, "disabled") || s.Enabled(true) || !s.Enabled(false) {
+		t.Fatal("stale preference")
 	}
 }

@@ -1,8 +1,8 @@
-// Phoenix service worker. It keeps ONLY the files listed here, which are the
+// Phoenix service worker. Its HTTP cache keeps ONLY the files listed here, which are the
 // same for everyone and hold no data. Pages, JSON answers and secrets are
 // never stored: they are not on the list, so they go straight to the server.
 
-var CACHE = 'phoenix-static-6';
+var CACHE = 'phoenix-static-7';
 var FILES = [
     '/dashboard/static/style.css',
     '/dashboard/static/dashboard.js',
@@ -95,7 +95,7 @@ function requestId(id) {
 
 // Rebuild the visible message without displaying arbitrary payload text.
 function notification(message) {
-    var options = { icon: '/dashboard/static/icon-192.png', body: 'Open Phoenix to review activity.', data: { kind: 'security' } };
+    var options = { body: 'Open Phoenix to review activity.', data: { kind: 'security' } };
     if (message.kind === 'request' && requestId(message.id)) {
         options.tag = message.id;
         options.data = { kind: 'request', id: message.id };
@@ -122,12 +122,102 @@ function notification(message) {
     return options;
 }
 
-// Display an alert even when the dashboard is closed or signed out.
-self.addEventListener('push', function(e) {
-    var message;
-    try { message = e.data.json(); } catch (_) { /* still show a generic notice */ }
-    e.waitUntil(self.registration.showNotification('Phoenix', notification(message || {})));
+// Store only six local timing samples. Serialize read/modify/write so
+// overlapping shows and late completions cannot evict a newer sample.
+function timings(sample) {
+    return new Promise(function(resolve, reject) {
+        var open = indexedDB.open('phoenix-push-timing', 1);
+        open.onupgradeneeded = function() { open.result.createObjectStore('timing'); };
+        open.onerror = open.onblocked = reject;
+        open.onsuccess = function() {
+            var db = open.result;
+            var tx = db.transaction('timing', sample ? 'readwrite' : 'readonly');
+            db.close();
+            var store = tx.objectStore('timing'), read = store.get(1), rows;
+            tx.onabort = reject;
+            tx.oncomplete = function() { resolve(rows); };
+            read.onsuccess = function() {
+                rows = read.result || [];
+                if (!sample) return;
+                // Several pushes can arrive in one clock tick. A completion
+                // replaces at most one pending call with the same times.
+                var pending = rows.findIndex(function(r) {
+                    return r.finished === undefined && r.received === sample.received && r.called === sample.called;
+                });
+                if (sample.finished !== undefined && pending >= 0) rows[pending] = sample;
+                else rows.unshift(sample);
+                rows.sort(function(a, b) { return b.received - a.received; });
+                rows = rows.slice(0, 6);
+                store.put(rows, 1);
+            };
+        };
+    }).catch(function() { return null; });
+}
+
+// A versioned probe distinguishes an old active worker from no local data.
+// Neither the page nor a push can supply a diagnostic record.
+self.addEventListener('message', function(e) {
+    if (e.data !== 'phoenix-push-status' || !e.ports[0]) return;
+    e.waitUntil(timings().then(function(rows) {
+        e.ports[0].postMessage({ version: 1, rows: rows });
+    }));
 });
+
+// No icon fetch, login, storage read or other network work before display.
+// Keep the event alive for both the OS call and the best-effort local timing.
+async function display(e) {
+    var received = Date.now(), message;
+    try { message = e.data.json(); } catch (_) { /* still show a generic notice */ }
+    var options = notification(message || {});
+    var called = Date.now(), shown;
+    try { shown = self.registration.showNotification('Phoenix', options); }
+    catch (_) { shown = Promise.reject(); }
+    var started = timings({ received: received, called: called });
+    var ok = false;
+    try { await shown; ok = true; } catch (_) { /* never retain a browser error */ }
+    var finished = Date.now();
+    await started;
+    await timings({ received: received, called: called, finished: finished, ok: ok });
+}
+
+self.addEventListener('push', function(e) { e.waitUntil(display(e)); });
+
+// WindowClient has no display mode. Ask controlled pages, tolerating a
+// suspended app or an older page without a listener.
+function installed(client) {
+    return new Promise(function(resolve) {
+        var channel = new MessageChannel();
+        // Release the port even if the target disappeared during the probe.
+        function finish(value) {
+            clearTimeout(timer);
+            channel.port1.close();
+            resolve(value);
+        }
+        var timer = setTimeout(function() { finish(false); }, 250);
+        channel.port1.onmessage = function(e) { finish(e.data === true); };
+        try { client.postMessage('phoenix-installed', [channel.port2]); }
+        catch (_) { finish(false); }
+    });
+}
+
+// Prefer the most recently focused installed window. Otherwise let the
+// browser route the in-scope launch, without taking over an ordinary tab.
+async function launch(target) {
+    var open = await clients.matchAll({ type: 'window' }).catch(function() { return []; });
+    var modes = await Promise.all(open.map(installed));
+    for (var i = 0; i < open.length; i++) {
+        if (!modes[i]) continue;
+        try {
+            var landed = await open[i].navigate(target);
+            if (landed) {
+                // Once navigated, a focus refusal must not redirect another window.
+                try { await landed.focus(); } catch (_) { /* browser controls focus */ }
+                return;
+            }
+        } catch (_) { /* stale window */ }
+    }
+    return clients.openWindow(target);
+}
 
 self.addEventListener('notificationclick', function(e) {
     e.notification.close();
@@ -138,12 +228,5 @@ self.addEventListener('notificationclick', function(e) {
     // Local-only notifications created by the polling page.
     else if (typeof data.url === 'string' && /^\/dashboard\/requests(\/req_[0-9a-f]{32})?$/.test(data.url)) path = data.url;
     else return;
-    var target = self.location.origin + path;
-    e.waitUntil(clients.matchAll({ type: 'window' }).then(function(open) {
-        // Navigate before focus so the old page doesn't start its own unlock.
-        if (!open.length) return clients.openWindow(target);
-        return open[0].navigate(target).catch(function() { return null; }).then(function(c) {
-            return c ? c.focus() : clients.openWindow(target);
-        });
-    }));
+    e.waitUntil(launch(self.location.origin + path));
 });

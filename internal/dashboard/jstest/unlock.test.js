@@ -32,7 +32,7 @@ function element() {
     const classes = new Set();
     return {
         dataset: {}, classList: { add: k => classes.add(k), remove: k => classes.delete(k), contains: k => classes.has(k) },
-        addEventListener(name, fn) { this[name] = fn; },
+        addEventListener(name, fn) { this[name === 'focus' ? 'onfocus' : name] = fn; },
         after() {}, removeAttribute() {}, focus() {}, appendChild() {}, setAttribute() {}, remove() {}
     };
 }
@@ -47,7 +47,7 @@ function page({ app = true, hidden = false, next = link, section, local = storag
     get('requests').dataset.focus = id;
     const context = {
         ...element(), document: {
-            ...element(), body, hidden, getElementById: get, querySelectorAll: () => [], createElement: element,
+            ...element(), body, hidden, hasFocus: () => true, getElementById: get, querySelectorAll: () => [], createElement: element,
             querySelector: s => s === '[data-requests-page]' && section === 'requests' ? get('requests') : null
         },
         localStorage: local, sessionStorage: tab, location: { replace: url => redirects.push(url), hash: '', pathname: link },
@@ -174,10 +174,11 @@ test('notification navigates before focusing and accepts only dashboard requests
     const events = [], worker = element(), origin = 'https://example.org';
     worker.location = { origin };
     const client = {
+        postMessage(_, ports) { ports[0].postMessage(true); },
         async navigate(url) { events.push(url); return this; },
         focus() { events.push('focus'); }
     };
-    run({ self: worker, URL, clients: { matchAll: async () => [client] } }, 'sw');
+    run({ self: worker, URL, MessageChannel, setTimeout, clearTimeout, clients: { matchAll: async () => [client] } }, 'sw');
     for (const url of ['//other.example' + link, '/dashboard/settings', link]) {
         let pending;
         worker.notificationclick({ notification: { data: { url }, close() {} }, waitUntil: p => { pending = p; } });
@@ -300,6 +301,8 @@ test('network loss during use shows a banner without hiding an active form', asy
     await settle();
     p.context.online();
     await settle();
+    p.context.onfocus({ type: 'focus' }); // a permission sheet closed without hiding the page
+    await settle();
     assert.match(banner.textContent, /Connection lost/);
     assert.equal(p.body.classList.contains('checking-session'), false);
     assert.equal(p.session.locked, false);
@@ -374,7 +377,7 @@ test('explicit permission precedes subscribe and verified enrollment, stale subs
     const p = page({ section: 'settings' }), c = p.context, steps = [];
     const box = p.get('notifications');
     box.querySelector = p.get;
-    p.get('push-devices').replaceChildren = () => {};
+    p.get('push-devices').replaceChildren = p.get('push-timing').replaceChildren = () => {};
     p.get('settings').querySelector = () => true;
     c.Event = Event;
     c.dispatchEvent = () => {};
@@ -414,4 +417,405 @@ test('explicit permission precedes subscribe and verified enrollment, stale subs
     assert.deepEqual(steps, ['permission', 'subscribe', 'verify']);
     assert.equal(p.get('push-options').hidden, true);
     assert.equal(p.get('[data-push="repair"]').hidden, false);
+});
+
+// A notification or icon may launch a visible window before focus settles.
+test('cold app waits for focus, and defocus during options costs no automatic attempt', async () => {
+    for (const target of [link, '/dashboard/secrets']) {
+        const p = page({ next: target }), c = p.context;
+        let focused = false;
+        c.document.hasFocus = () => focused;
+        p.session.usedPasskey();
+        run(c, 'login');
+        c.pageshow({ persisted: false });
+        assert.deepEqual(p.calls, []);
+        assert.equal(p.get('passkey-signin').textContent, 'Unlock');
+        focused = true;
+        c.onfocus();
+        focused = false;
+        await settle();
+        assert.deepEqual(p.calls, ['/dashboard/login/passkey/options']);
+        focused = true;
+        c.onfocus();
+        c.document.visibilitychange();
+        c.onfocus();
+        await settle();
+        assert.deepEqual(p.calls, ['/dashboard/login/passkey/options', 'prompt', '/dashboard/login/passkey']);
+        assert.deepEqual(p.redirects, [target]);
+    }
+});
+
+test('Recents rechecks an expired Settings page before showing it and prompts once', async () => {
+    const p = page({ section: 'settings' }), c = p.context;
+    p.session.usedPasskey();
+    let focused = false, finish;
+    c.document.hasFocus = () => focused;
+    c.fetch = () => new Promise(resolve => { finish = resolve; });
+    run(c, 'requests');
+    c.document.hidden = true;
+    c.document.visibilitychange();
+    assert.ok(p.body.classList.contains('checking-session'));
+    const old = finish;
+    c.document.hidden = false;
+    c.document.visibilitychange();
+    old(reply(null, { status: 204 }));
+    await settle();
+    assert.ok(p.body.classList.contains('checking-session'));
+    finish(reply(null, { status: 401 }));
+    await settle();
+    assert.deepEqual(p.redirects, []);
+    focused = true;
+    c.onfocus();
+    c.onfocus();
+    await settle();
+    assert.deepEqual(p.redirects, ['/dashboard/login?next=%2Fdashboard%2Fsettings']);
+    const login = page({ local: p.local, tab: p.tab, next: '/dashboard/settings' });
+    run(login.context, 'login');
+    login.context.onfocus();
+    await settle();
+    assert.deepEqual(login.redirects, ['/dashboard/settings']);
+    assert.equal(login.calls.filter(v => v === 'prompt').length, 1);
+});
+
+test('a restored page discards pending responses and keeps cancelled prompts manual', async () => {
+    const p = page({ hidden: true }), c = p.context;
+    p.session.usedPasskey();
+    c.navigator.credentials.get = async () => { p.calls.push('prompt'); throw new DOMException('', 'NotAllowedError'); };
+    run(c, 'login');
+    c.document.hidden = false;
+    c.pageshow({ persisted: true });
+    await settle();
+    c.pagehide();
+    c.pageshow({ persisted: true });
+    c.onfocus();
+    await settle();
+    assert.equal(p.calls.filter(v => v === 'prompt').length, 1);
+    assert.equal(p.get('passkey-signin').disabled, false);
+    const old = page();
+    old.session.usedPasskey();
+    run(old.context, 'login');
+    old.context.pagehide();
+    await settle();
+    assert.deepEqual(old.calls, ['/dashboard/login/passkey/options']);
+    old.context.pageshow({ persisted: true });
+    await settle();
+    assert.deepEqual(old.redirects, [link]);
+});
+
+test('late installed mode can unlock, logout in another window cancels pending options', async () => {
+    for (const logout of [false, true]) {
+        const p = page({ app: false }), c = p.context;
+        p.session.usedPasskey();
+        run(c, 'login');
+        c.onfocus();
+        assert.deepEqual(p.calls, []);
+        p.session.mode.matches = true;
+        c.onfocus();
+        if (logout) {
+            p.local.removeItem('phoenix-passkey-used');
+            c.storage({ key: 'phoenix-passkey-used', newValue: null });
+        }
+        await settle();
+        assert.deepEqual(p.redirects, logout ? [] : [link]);
+        assert.equal(p.calls.includes('prompt'), !logout);
+    }
+});
+
+test('a click skips ordinary tabs and stale app clients and keeps the clicked destination', async () => {
+    const worker = element(), events = [], origin = 'https://example.org';
+    worker.location = { origin };
+    // Model client replies to the display-mode probe sent by the worker.
+    function client(app, stale) {
+        return {
+            postMessage(_, ports) { ports[0].postMessage(app); },
+            async navigate(target) {
+                if (!app) events.push('tab');
+                if (stale) throw new Error();
+                events.push(target);
+                return { focus: async () => events.push('focus') };
+            }
+        };
+    }
+    const open = [client(false), client(true, true), client(true)];
+    run({ self: worker, URL, MessageChannel, setTimeout, clearTimeout, clients: {
+        matchAll: async () => open, openWindow: async url => events.push('open ' + url)
+    } }, 'sw');
+    for (const count of [3, 2, 1]) {
+        open.length = count;
+        let pending;
+        worker.notificationclick({ notification: { data: { kind: 'request', id }, close() {} }, waitUntil: p => { pending = p; } });
+        await pending;
+    }
+    assert.deepEqual(events, [origin + link, 'focus', 'open ' + origin + link, 'open ' + origin + link]);
+});
+
+// Model the worker's single IndexedDB record without a browser dependency.
+function timingStore() {
+    let value;
+    return { open() {
+        const open = {};
+        queueMicrotask(() => {
+            open.result = { close() {}, transaction() {
+                const tx = { objectStore: () => ({
+                    get() {
+                        const read = { result: structuredClone(value) };
+                        queueMicrotask(() => { read.onsuccess(); tx.oncomplete(); });
+                        return read;
+                    },
+                    put(rows) { value = structuredClone(rows); }
+                }) };
+                return tx;
+            } };
+            open.onsuccess();
+        });
+        return open;
+    } };
+}
+
+test('worker display needs no network or session and records only bounded local times and results', async () => {
+    const worker = element(), shown = [];
+    let clock = Date.now(), finish;
+    worker.registration = { showNotification(_, options) {
+        shown.push(options);
+        return new Promise((resolve, reject) => { finish = shown.length % 2 ? resolve : reject; });
+    } };
+    run({ self: worker, indexedDB: timingStore(), Date: { now: () => ++clock } }, 'sw');
+    // Read through the same probe used by Settings.
+    async function status() {
+        let pending, data;
+        worker.message({ data: 'phoenix-push-status', ports: [{ postMessage(reply) { data = reply; } }], waitUntil: p => { pending = p; } });
+        await pending;
+        return data;
+    }
+    for (let i = 0; i < 8; i++) {
+        let pending, ended = false;
+        worker.push({ data: { json: () => ({ kind: 'request', id, agent: 'Courier', action: 'ssh' }) },
+            waitUntil(p) { pending = p.then(() => { ended = true; }); } });
+        assert.equal(shown.length, i + 1);
+        assert.ok(!('icon' in shown[i]));
+        await settle();
+        assert.equal(ended, false);
+        assert.equal((await status()).rows[0].finished, undefined);
+        finish(new Error('ignored'));
+        await pending;
+    }
+    const { version, rows } = await status();
+    assert.equal(version, 1);
+    assert.equal(rows.length, 6);
+    for (const [i, row] of rows.entries()) {
+        assert.deepEqual(Object.keys(row), ['received', 'called', 'finished', 'ok']);
+        assert.ok(row.received <= row.called && row.called <= row.finished);
+        assert.equal(row.ok, i % 2 === 1);
+    }
+});
+
+test('two shows in the same millisecond keep both results in reverse completion order', async () => {
+    const worker = element(), pending = [];
+    worker.registration = { showNotification: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) };
+    const context = { self: worker, indexedDB: timingStore(), Date: { now: () => 1000 } };
+    run(context, 'sw');
+    const first = context.display({});
+    await settle();
+    const second = context.display({});
+    await settle();
+    pending[1].reject();
+    await second;
+    pending[0].resolve();
+    await first;
+    const rows = await context.timings();
+    assert.equal(rows.length, 2);
+    assert.ok(rows.some(r => r.ok === false) && rows.some(r => r.ok === true));
+});
+
+test('a committed notification navigation stops even if focus is refused', async () => {
+    const calls = [];
+    const installed = {
+        postMessage(_, ports) { ports[0].postMessage(true); },
+        async navigate() {
+            calls.push('navigate');
+            return { async focus() { throw new Error(); } };
+        }
+    };
+    const context = { self: element(), MessageChannel, setTimeout, clearTimeout, clients: {
+        matchAll: async () => [installed, installed], openWindow: async () => calls.push('open')
+    } };
+    run(context, 'sw');
+    await context.launch(link);
+    assert.deepEqual(calls, ['navigate']);
+});
+
+test('upgrade replaces only Phoenix static caches and skips no-store responses', async () => {
+    const worker = element(), removed = [], stored = [], claims = [];
+    worker.location = { origin: 'https://example.org' };
+    worker.skipWaiting = async () => claims.push('ready');
+    worker.clients = { claim: async () => claims.push('active') };
+    const context = { self: worker, URL, caches: {
+        async open() { return { put: async path => stored.push(path) }; },
+        async keys() { return ['unrelated', 'phoenix-static-6', 'phoenix-static-7']; },
+        async delete(name) { removed.push(name); }
+    }, async fetch(path) {
+        return { ok: true, type: 'basic', url: worker.location.origin + path,
+            headers: { get: name => name === 'Content-Type' ? 'text/javascript' : path.endsWith('/tap.js') ? 'no-store' : '' } };
+    } };
+    run(context, 'sw');
+    let pending;
+    for (const event of ['install', 'activate']) {
+        worker[event]({ waitUntil: p => { pending = p; } });
+        await pending;
+    }
+    assert.deepEqual(removed, ['phoenix-static-6']);
+    assert.ok(stored.includes('/dashboard/static/session.js'));
+    assert.ok(!stored.includes('/dashboard/static/tap.js'));
+    assert.deepEqual(claims, ['ready', 'active']);
+});
+
+// Exercise registration, background status reads and explicit local recovery.
+async function settings() {
+    const p = page({ section: 'settings' }), c = p.context, timers = new Map();
+    const box = p.get('notifications');
+    box.querySelector = p.get;
+    p.get('push-devices').replaceChildren = p.get('push-timing').replaceChildren = () => {};
+    p.get('settings').querySelector = () => true;
+    c.Event = Event;
+    c.dispatchEvent = () => {};
+    c.isSecureContext = true;
+    c.location.protocol = 'https:';
+    c.PushManager = class {};
+    c.Notification = { permission: 'granted' };
+    c.setTimeout = (fn, delay) => timers.set(delay, fn);
+    const state = { key: '', current: '', revision: 0, sub: null, sends: 0, enrolls: 0, disconnects: 0 };
+    const manager = {
+        async getSubscription() { return state.sub; },
+        async subscribe() {
+            state.enrolls++;
+            return state.sub = {
+                toJSON: () => ({ keys: {} }),
+                async unsubscribe() { state.disconnects++; state.sub = null; return true; }
+            };
+        }
+    };
+    c.navigator.serviceWorker = { ready: Promise.resolve({ pushManager: manager }) };
+    c.PhoenixTap.post = async (url, fields) => {
+        if (url.endsWith('/status')) {
+            const data = { public: state.key, current: state.current, revision: state.revision, retired: state.retired,
+                devices: state.current ? [{ ...state.preferences, id: state.current }] : [] };
+            if (state.delay) return new Promise(resolve => { state.finish = () => resolve(data); });
+            return data;
+        }
+        assert.equal(fields.revision, state.revision);
+        if (url.endsWith('/setup')) state.key = 'AA';
+        if (url.endsWith('/test')) { state.sends++; return {}; }
+        if (url.endsWith('/enroll') || url.endsWith('/update')) {
+            state.current = 'local';
+            state.preferences = fields;
+            if (state.lost) throw new Error('Response lost.');
+        }
+        state.revision++;
+        return {};
+    };
+    run(c, 'push');
+    await settle();
+    // Simulate the same delegated click used for the dynamic removal buttons.
+    async function click(push) {
+        box.click({ target: { closest: () => ({ dataset: { push } }) } });
+        await settle();
+    }
+    await click('setup');
+    assert.equal(p.get('push-options').hidden, false);
+    return { ...p, state, click, timers };
+}
+
+test('a first-send retirement replaces the success message, reconnect needs another tap', async () => {
+    const p = await settings(), s = p.state;
+    p.get('push-security').checked = true;
+    await p.click('enable');
+    assert.equal(s.preferences.security, true);
+    assert.equal(s.preferences.details, false);
+    s.current = '';
+    s.revision++;
+    s.retired = 'HTTP 410';
+    await p.timers.get(1000)();
+    await settle();
+    assert.match(p.get('push-retired').textContent, /410/);
+    assert.equal(p.get('push-result').textContent, '');
+    assert.equal(p.get('push-options').hidden, true);
+    await p.click('repair');
+    assert.equal(s.disconnects, 1);
+    assert.equal(s.enrolls, 1);
+    assert.equal(s.sends, 0);
+    assert.equal(p.get('push-security').checked, false);
+    await p.click('enable');
+    assert.equal(s.enrolls, 2);
+    assert.equal(s.preferences.requests, true);
+    assert.equal(s.preferences.security, false);
+});
+
+test('a late test check cannot replace a new preference save or revive a removed device', async () => {
+    const p = await settings(), s = p.state;
+    await p.click('enable');
+    await p.click('test');
+    s.delay = true;
+    const pending = p.timers.get(1000)();
+    await settle();
+    s.delay = false;
+    p.get('push-details').checked = true;
+    await p.click('enable');
+    assert.equal(s.preferences.details, true);
+    s.current = '';
+    s.revision++;
+    await p.click('refresh');
+    s.finish();
+    await pending;
+    assert.equal(p.get('push-options').hidden, true);
+    assert.equal(s.sends, 1);
+    assert.equal(s.enrolls, 1);
+    s.current = 'another-tab';
+    await p.click('repair');
+    assert.equal(s.disconnects, 0);
+});
+
+test('ambiguous enrollment never unsubscribes, and expired browser state disables test', async () => {
+    const p = await settings(), s = p.state;
+    s.lost = true;
+    await p.click('enable');
+    assert.equal(s.disconnects, 0);
+    assert.equal(p.get('push-options').hidden, false);
+    s.sub.expirationTime = Date.now() - 1;
+    await p.click('refresh');
+    assert.equal(p.get('[data-push="test"]').hidden, true);
+    assert.equal(p.get('[data-push="enable"]').hidden, true);
+    assert.equal(p.get('[data-push="stop"]').hidden, false);
+    assert.equal(s.enrolls, 1);
+});
+
+test('follow-up reads retain registration and queued test guidance', async () => {
+    const p = await settings();
+    for (const action of ['enable', 'test']) {
+        await p.click(action);
+        const message = p.get('push-result').textContent;
+        assert.match(message, /Registration saved|Test queued/);
+        await p.timers.get(1000)();
+        await p.timers.get(6000)();
+        assert.equal(p.get('push-result').textContent, message);
+    }
+});
+
+test('invalid timing samples cannot hide later pending and complete calls', async () => {
+    const p = await settings(), lines = [];
+    p.get('push-timing').appendChild = row => lines.push(row.textContent);
+    // Deliver a worker response synchronously through the test channel.
+    p.context.MessageChannel = class {
+        constructor() { this.port1 = this.port2 = { close() {} }; }
+    };
+    const reg = await p.context.navigator.serviceWorker.ready;
+    reg.active = { postMessage(_, ports) {
+        ports[0].onmessage({ data: { version: 1, rows: [
+            { received: 'bad', called: 1 }, { received: 1, called: 2, finished: 1e20 },
+            { received: 1, called: 2 }, { received: 1, called: 2, finished: 3, ok: true }
+        ] } });
+    } };
+    await p.click('refresh');
+    assert.equal(lines.length, 2);
+    assert.match(lines[0], /no result/);
+    assert.match(lines[1], /completed/);
 });

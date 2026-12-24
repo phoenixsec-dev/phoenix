@@ -30,7 +30,11 @@ shown. No page, answer or secret is ever stored offline.
 Once you add or use a [passkey](passkeys.md#phones-and-browsers) here,
 the installed app tries it automatically when you open or return to a locked
 dashboard, or when your session ends during use. If you cancel or your phone
-needs a tap, press **Unlock** or **Use the password instead**.
+needs a tap, press **Unlock** or **Use the password instead**. Phoenix waits
+for a visible, focused app window. This applies to an icon launch, return
+from recent apps and a notification tap. Phoenix prefers a responding
+installed window for an alert. The browser decides where to open a new
+window and may open an ordinary tab, where sign-in stays manual.
 
 After sign-in, Phoenix loads the page again. It can remember the dashboard
 section and scroll position for this return. Secret details and edits return

@@ -52,7 +52,8 @@ type device struct {
 	ID   string
 	Name string
 	Preferences
-	Sub Subscription
+	Sub     Subscription
+	history *history // runtime only, shared across preference edits
 }
 
 type state struct {
@@ -67,6 +68,7 @@ type View struct {
 	Revision string   `json:"revision"`
 	Current  string   `json:"current"`
 	Devices  []Device `json:"devices"`
+	Retired  string   `json:"retired,omitempty"`
 }
 
 // Device contains no capability or fingerprint.
@@ -74,7 +76,8 @@ type Device struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Preferences
-	Status string `json:"status"`
+	Status string   `json:"status"`
+	Recent []string `json:"recent,omitempty"`
 }
 
 // Service publishes immutable snapshots so an alert never waits on disk.
@@ -82,7 +85,7 @@ type Service struct {
 	path     string
 	mu       sync.Mutex
 	current  atomic.Pointer[state]
-	status   map[string]string
+	retired  string
 	nextTest time.Time
 	queue    chan job
 	client   push.HTTPClient
@@ -93,10 +96,13 @@ type Service struct {
 // Open starts a bounded sender, or leaves push unavailable on damaged state.
 // A missing file never creates an identity.
 func Open(path string) (*Service, error) {
-	s := &Service{path: path, status: make(map[string]string), queue: make(chan job, 128), client: providerClient()}
+	s := &Service{path: path, queue: make(chan job, 128), client: providerClient()}
 	st, err := load(path)
 	if err != nil {
 		return nil, ErrState
+	}
+	for i := range st.Devices {
+		st.Devices[i].history = new(history)
 	}
 	s.current.Store(st)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -227,12 +233,17 @@ func (s *Service) View(origin string, sub Subscription) (View, error) {
 	if st.Version != 0 && st.Origin != origin {
 		return View{}, ErrOrigin
 	}
-	v := View{Public: st.Public, Revision: st.Revision, Devices: []Device{}}
+	v := View{Public: st.Public, Revision: st.Revision, Devices: []Device{}, Retired: s.retired}
 	for _, d := range st.Devices {
 		if d.Sub == sub {
 			v.Current = d.ID
 		}
-		v.Devices = append(v.Devices, Device{d.ID, d.Name, d.Preferences, s.status[d.ID]})
+		recent := d.history.snapshot()
+		item := Device{ID: d.ID, Name: d.Name, Preferences: d.Preferences, Recent: recent}
+		if len(recent) > 0 {
+			item.Status = recent[0]
+		}
+		v.Devices = append(v.Devices, item)
 	}
 	return v, nil
 }
@@ -270,7 +281,7 @@ func (s *Service) Apply(e Edit) (string, error) {
 			}
 		}
 		e.ID = rand.Text()
-		d := device{e.ID, e.Name, e.Preferences, e.Sub}
+		d := device{e.ID, e.Name, e.Preferences, e.Sub, new(history)}
 		if !d.valid() {
 			return "", ErrInvalid
 		}
@@ -286,16 +297,14 @@ func (s *Service) Apply(e Edit) (string, error) {
 		}
 	case "remove":
 		st.Devices = slices.Delete(st.Devices, i, i+1)
-		delete(s.status, e.ID)
 	case "test":
 		if st.Devices[i].Sub != e.Sub {
 			return "", ErrStale
 		}
-		if time.Now().Before(s.nextTest) || !s.offer(job{e.ID, Event{Action: Test, ID: rand.Text(), Expiry: time.Now().Add(time.Minute)}}) {
+		if time.Now().Before(s.nextTest) || !s.offer(st.Devices[i], Event{Action: Test, ID: rand.Text(), Expiry: time.Now().Add(time.Minute)}) {
 			return "", ErrBusy
 		}
 		s.nextTest = time.Now().Add(10 * time.Second)
-		s.status[e.ID] = "Test queued"
 		return e.ID, nil
 	default:
 		return "", ErrInvalid

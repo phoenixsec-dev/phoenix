@@ -1,6 +1,6 @@
 # Release Notes
 
-## v0.29.0
+## v0.29.0 (2026-12-24)
 
 Enable [device notifications](docs/web-push.md) in Settings over HTTPS to
 hear about waiting requests even when the dashboard is closed. Tap an alert
@@ -10,6 +10,14 @@ Requests use generic lock screen text by default. Each device can opt in to
 security alerts and previews showing the agent and action. Signing out keeps
 notifications on. Use **Stop on this device** or remove it from another device
 to stop delivery.
+
+Alerts can be late on a locked phone: some Android phones hold them until you
+unlock. Keep a webhook for anything urgent. Not yet tested on an iPhone.
+
+Settings shows [delivery timings](docs/web-push.md#check-a-missing-or-late-alert)
+and explains when a push provider rejects an expired subscription. Alerts can
+appear without fetching an icon from the server. The installed dashboard waits
+for the window to have focus before asking for your passkey.
 
 Back up `dashboard-push.json` securely alongside the ACL after setup. Disable
 push and webhooks or block outbound traffic before starting a restored copy.

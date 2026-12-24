@@ -4,12 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"io"
 	jitter "math/rand/v2"
 	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	push "github.com/SherClockHolmes/webpush-go"
@@ -40,6 +40,7 @@ type Event struct {
 type job struct {
 	device string
 	event  Event
+	trace  *delivery
 }
 
 var requestID = regexp.MustCompile(`^req_[0-9a-f]{32}$`)
@@ -126,7 +127,7 @@ func (s *Service) Notify(e Event) bool {
 	for _, d := range st.Devices {
 		if d.accepts(e) {
 			any = true
-			if !s.offer(job{d.ID, e}) {
+			if !s.offer(d, e) {
 				all = false
 			}
 		}
@@ -135,11 +136,20 @@ func (s *Service) Notify(e Event) bool {
 }
 
 // offer drops excess work instead of holding up an access decision.
-func (s *Service) offer(j job) bool {
+func (s *Service) offer(d device, e Event) bool {
+	kind := "Normal"
+	if e.requests() {
+		kind = "High"
+	} else if e.Action == Test {
+		kind = "Test"
+	}
+	trace := d.history.begin(kind)
+	j := job{d.ID, e, trace}
 	select {
 	case s.queue <- j:
 		return true
 	default:
+		trace.add("queue full, skipped")
 		return false
 	}
 }
@@ -161,6 +171,7 @@ func (s *Service) deliver(ctx context.Context, j job) {
 	e := j.event
 	for attempt := 0; attempt < 2; attempt++ {
 		if ctx.Err() != nil || e.Pending != nil && !e.Pending() {
+			j.trace.add("no longer pending, skipped")
 			return
 		}
 		st := s.current.Load()
@@ -173,10 +184,12 @@ func (s *Service) deliver(ctx context.Context, j job) {
 		}
 		d := st.Devices[i]
 		if !d.accepts(e) || !endpointOK(d.Sub.Endpoint) {
+			j.trace.add("disabled, skipped")
 			return
 		}
 		ttl := min(86400, int(time.Until(e.Expiry)/time.Second))
 		if ttl <= 0 {
+			j.trace.add("expired, skipped")
 			return
 		}
 		urgency := push.UrgencyNormal
@@ -184,16 +197,18 @@ func (s *Service) deliver(ctx context.Context, j job) {
 			urgency = push.UrgencyHigh
 		}
 		deadline, cancel := context.WithDeadline(ctx, minTime(e.Expiry, time.Now().Add(5*time.Second)))
+		j.trace.add("sending TTL " + strconv.Itoa(ttl) + "s")
 		resp, err := push.SendNotificationWithContext(deadline, e.payload(d.Details), &d.Sub, &push.Options{
 			HTTPClient: s.client, Subscriber: st.Contact, VAPIDPrivateKey: st.Private, VAPIDPublicKey: st.Public, TTL: ttl, Urgency: urgency,
 		})
 		code, retry := 0, ""
 		if err == nil {
 			code, retry = resp.StatusCode, resp.Header.Get("Retry-After")
-			io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			// Connections are never reused. Do not wait on a provider error body.
 			resp.Body.Close()
 		}
 		cancel() // discard errors entirely: they may contain the endpoint
+		j.trace.add(outcome(code))
 		if attempt == 0 && (code == 0 || code == 408 || code == 429 || code >= 500) {
 			wait := retryDelay(retry)
 			if wait <= 5*time.Second && time.Until(e.Expiry) > wait+time.Second {
@@ -205,7 +220,9 @@ func (s *Service) deliver(ctx context.Context, j job) {
 				}
 			}
 		}
-		s.record(d.ID, code)
+		if code == 404 || code == 410 {
+			s.retire(d.ID, j.trace)
+		}
 		return
 	}
 }
@@ -233,8 +250,9 @@ func retryDelay(header string) time.Duration {
 	return time.Minute
 }
 
-// record exposes only fixed outcomes, retiring definitively dead subscriptions.
-func (s *Service) record(id string, code int) {
+// retire removes only this enrollment. An old response cannot remove a
+// replacement, even if the browser gave it the very same endpoint.
+func (s *Service) retire(id string, trace *delivery) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.current.Load()
@@ -245,17 +263,81 @@ func (s *Service) record(id string, code int) {
 	if i < 0 {
 		return
 	}
+	next := *st
+	next.Devices = slices.Delete(slices.Clone(st.Devices), i, i+1)
+	if s.save(next) == nil {
+		s.retired = trace.text()
+	}
+}
+
+// outcome admits only the HTTP code and fixed text, never provider data.
+func outcome(code int) string {
+	if code == 0 {
+		return "No response. Check connectivity."
+	}
+	prefix := "HTTP " + strconv.Itoa(code) + " "
 	switch {
 	case code == 404 || code == 410:
-		next := *st
-		next.Devices = slices.Delete(slices.Clone(st.Devices), i, i+1)
-		delete(s.status, id)
-		_ = s.save(next) // failure pauses dispatch
+		return prefix + "Subscription gone. Disconnect and enable again on that device."
 	case code >= 200 && code < 300:
-		s.status[id] = "Accepted by provider"
+		return prefix + "Accepted by provider. Check the device."
 	case code == 401 || code == 403:
-		s.status[id] = "Provider rejected signing identity. Check contact and keys."
+		return prefix + "Signing rejected. Check clock, contact and keys."
 	default:
-		s.status[id] = "Delivery failed. Check connectivity or reconnect this device."
+		return prefix + "Delivery failed. Check connectivity or reconnect."
 	}
+}
+
+// history keeps the last six jobs in enqueue order. It never takes the
+// state file lock on the request path or holds a reference to an Event.
+type history struct {
+	mu     sync.Mutex
+	recent [6]*delivery
+}
+
+type delivery struct {
+	mu   sync.Mutex
+	line string
+}
+
+// begin allocates a separate slot for each job so late results cannot
+// overwrite a newer send. Each job has at most two attempts.
+func (h *history) begin(kind string) *delivery {
+	d := &delivery{}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	d.add(kind + " queued")
+	copy(h.recent[1:], h.recent[:])
+	h.recent[0] = d
+	return d
+}
+
+// add stamps a bounded delivery stage in UTC.
+func (d *delivery) add(stage string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.line != "" {
+		d.line += " · "
+	}
+	d.line += time.Now().UTC().Format("2006-01-02 15:04:05.000Z") + " " + stage
+}
+
+// text returns a consistent copy while an attempt may be in flight.
+func (d *delivery) text() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.line
+}
+
+// snapshot copies only the fixed diagnostic lines, newest job first.
+func (h *history) snapshot() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var lines []string
+	for _, d := range h.recent {
+		if d != nil {
+			lines = append(lines, d.text())
+		}
+	}
+	return lines
 }
