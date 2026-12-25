@@ -12,9 +12,12 @@
         var state = row.querySelector('[data-state]'), why = row.querySelector('[data-why]');
         var can = window.isSecureContext && 'Notification' in window;
         var on = can && Notification.permission === 'granted';
+        var quiet = false;
+        try { quiet = !!localStorage.getItem('phoenix-push-quiet'); } catch (_) {}
+        if (quiet) on = false;
         state.textContent = on ? 'On' : 'Off';
         state.className = 'st-state ' + (on ? 'st-on' : 'st-off');
-        why.textContent = on ? '' : !window.isSecureContext ? 'Browsers allow it only over HTTPS.' :
+        why.textContent = on ? '' : quiet ? 'Browser-only alerts are paused. Check Notifications above.' : !window.isSecureContext ? 'Browsers allow it only over HTTPS.' :
             !can ? 'This browser has no notifications.' :
             Notification.permission === 'denied' ? "They are blocked in this browser's own settings." : 'Not turned on in this browser yet.';
         why.hidden = on;
@@ -52,5 +55,7 @@
         busy = false;
     });
 
+    window.addEventListener('storage', browserRow);
+    window.addEventListener('phoenix-notifications', browserRow);
     browserRow();
 })();

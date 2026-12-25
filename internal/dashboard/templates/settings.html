@@ -2,6 +2,41 @@
 {{define "content"}}
 <h1 class="page-title">Settings</h1>
 {{template "plain-warning" .}}
+<section id="notifications" class="st-list" aria-labelledby="push-heading">
+<div class="st-row">
+<h2 id="push-heading">Notifications</h2>
+<p>Get requests even when Phoenix is closed. Alerts continue after sign-out until you stop them. You still need your private network to answer.</p>
+<p class="hint">Your browser’s push provider sees delivery timing and the server contact. Messages are encrypted. On iPhone or iPad, add Phoenix to the Home Screen and open it there.</p>
+<p id="push-status" role="status">Checking device…</p>
+<div id="push-setup" hidden>
+<p>No signing key is loaded. If you previously set up notifications, restore the private push file before continuing. A new key requires reconnecting every device.</p>
+<label>Operator email shared with push providers<input class="input" type="email" autocomplete="off" id="push-contact" placeholder="Email address"></label>
+<button class="btn btn-primary" data-push="setup">Set up notifications</button>
+</div>
+<div id="push-options" hidden>
+<label>Device name<input id="push-name" class="input" maxlength="40" value="My phone" autocomplete="off"></label>
+<label><input type="checkbox" id="push-requests" checked> Requests needing an answer</label>
+<label><input type="checkbox" id="push-security"> Security alerts</label>
+<label><input type="checkbox" id="push-details"> Show agent and action on the lock screen</label>
+<p class="hint">Leave previews off for generic text. Server alert switches below apply to all devices.</p>
+<button class="btn btn-primary" data-push="enable">Enable on this device</button>
+<button class="btn" data-push="test" hidden>Send test</button>
+<button class="btn btn-revoke" data-push="stop" hidden>Stop on this device</button>
+</div>
+<button class="btn" data-push="repair" hidden>Disconnect old subscription</button>
+<button class="btn" data-push="refresh">Refresh status</button>
+<button class="btn" data-push="local" hidden>Enable alerts only while open</button>
+<p id="push-result" role="status"></p>
+</div>
+<p id="push-retired" role="status"></p>
+<div id="push-devices"></div>
+<details class="st-row">
+<summary>Delivery checks (UTC)</summary>
+<p>Last six sends per registration since startup and last six pushes in this browser, including while signed out. Provider acceptance and a completed display call cannot confirm an alert or sound.</p>
+<p id="push-worker"></p>
+<div id="push-timing"></div>
+</details>
+</section>
 <p class="hint st-intro">What the config file allows can be switched here, at once. Everything else is a line in <code>{{.List.Config}}</code>: change it, then restart Phoenix. Check it first with <code>{{.List.Check}}</code>.</p>
 <div class="flash flash-sticky" id="settings-message" role="status" hidden></div>
 <div id="settings" data-csrf="{{.CSRF}}">{{template "settings-list" .List}}</div>
@@ -30,4 +65,4 @@
 </div>
 {{end}}
 {{end}}
-{{define "scripts"}}<script src="/dashboard/static/secrets.js"></script><script src="/dashboard/static/settings.js"></script>{{end}}
+{{define "scripts"}}<script src="/dashboard/static/secrets.js"></script><script src="/dashboard/static/settings.js"></script><script src="/dashboard/static/push.js"></script>{{end}}

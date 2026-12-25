@@ -4,7 +4,7 @@
 
 .rq-waiting { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 16px; align-items: start; }
 .rq-card, .ch-card { background: var(--bg-card, #232328); border: 1px solid var(--border, #333338); border-left: 4px solid var(--accent-solid, #E85D26); border-radius: 8px; padding: 16px; min-width: 0; position: relative; }
-.rq-card.rq-focus { outline: 2px solid var(--accent-solid, #E85D26); }
+.ch-card.rq-focus, .rq-card.rq-focus { outline: 2px solid var(--accent-solid, #E85D26); }
 .rq-question { font-size: 1.1em; line-height: 1.35; overflow-wrap: anywhere; margin-bottom: 6px; }
 .rq-root { color: var(--orange, #d29922); margin-bottom: 6px; }
 .rq-who { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 0.85em; color: var(--text-secondary, #888); margin-bottom: 10px; }

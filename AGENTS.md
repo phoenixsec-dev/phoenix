@@ -19,6 +19,11 @@ staticcheck ./...   # CI pins v0.7.0; see .github/workflows/ci.yml
 - **Stay inside the task.** If you find another problem, report it. Do not fix it in
   the same change.
 - **Never print, log or commit a secret value,** in code, tests, examples or docs.
+- **This repo is public: write for strangers.** Commit messages, comments, docs, tests and
+  release notes say what changed and why it helps a user. Leave out who asked for it and
+  anything about the maintainer's own setup: people's names, machine names, addresses,
+  home paths, private task ids. Examples use made-up names and documentation addresses
+  (`192.0.2.x`). If your brief contains private details, don't repeat them.
 - **No new dependencies** without the maintainer's OK.
 - **A removed setting, flag or command is never silently ignored.** The server refuses
   to start, or the CLI says why it went and what to use instead.

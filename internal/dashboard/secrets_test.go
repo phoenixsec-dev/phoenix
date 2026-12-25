@@ -517,12 +517,19 @@ func TestServiceWorkerStoresOnlyStaticFiles(t *testing.T) {
 			t.Errorf("%s: %d", f[1], w.Code)
 		}
 	}
-	if puts, guards := strings.Count(js, ".put("), strings.Count(js, "if (storable("); puts != guards || strings.Contains(js, "addAll") {
+	// Exclude exactly the single IndexedDB timing write. Every HTTP cache
+	// write must still pass the static-file check.
+	cacheJS := strings.Replace(js, "store.put(rows, 1);", "", 1)
+	if puts, guards := strings.Count(cacheJS, ".put("), strings.Count(js, "if (storable("); puts != guards || strings.Contains(js, "addAll") {
 		t.Errorf("%d cache writes, %d behind the storable check", puts, guards)
 	}
 	for _, f := range []string{"secrets.js", "dashboard.js", "sw.js"} {
 		data, _ := fs.ReadFile(staticFS, "static/"+f)
 		for _, storage := range []string{"localStorage", "sessionStorage", "indexedDB", "document.cookie"} {
+			// The worker has one local database for bounded display timings.
+			if f == "sw.js" && storage == "indexedDB" && strings.Count(js, storage) == 1 && strings.Contains(js, "indexedDB.open('phoenix-push-timing', 1)") {
+				continue
+			}
 			if strings.Contains(string(data), storage) {
 				t.Errorf("%s uses %s", f, storage)
 			}

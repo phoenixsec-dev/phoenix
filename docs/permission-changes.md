@@ -234,7 +234,11 @@ line; the dashboard's Audit page shows them under the path.
 
 ## Alerts
 
-"Permission change alerts" on the Settings page sends a message to
+[Device notifications](web-push.md) can open the exact pending request after
+unlock. Applied changes require both the server switch and device security
+alerts. Push previews omit the policy, paths and addresses.
+
+For webhook delivery, "Permission change alerts" on the Settings page sends a message to
 `access_requests.notify_url` for every applied change: what changed, who, and
 the undo command. Off by default; turn it on there. A change waiting for a
 person is a request alert: it goes out while request alerts are on. Both name

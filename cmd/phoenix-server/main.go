@@ -41,6 +41,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/store"
 	"github.com/phoenixsec/phoenix/internal/transport"
 	"github.com/phoenixsec/phoenix/internal/version"
+	"github.com/phoenixsec/phoenix/internal/webpush"
 )
 
 // sanList is a flag.Value that collects multiple --san values.
@@ -286,7 +287,19 @@ func main() {
 	switches := settings.Open(cfg.SettingsStorePath())
 	logSwitches(switches)
 	shownConfig := realConfigPath(resolveConfigPath(*configPath))
-	features := func() settings.List { return settings.Features(cfg, switches, shownConfig) }
+	var devices *webpush.Service
+	if cfg.WebPushAllowed() && locks.pushLocked {
+		devices, err = webpush.Open(cfg.PushStorePath())
+		if err != nil {
+			log.Printf("WARNING: Web Push paused. Check the owner, permissions and contents of %s", cfg.PushStorePath())
+		} else {
+			defer devices.Close()
+			srv.SetPush(devices)
+		}
+	}
+	features := func() settings.List {
+		return settings.FeaturesWithPush(cfg, switches, shownConfig, devices.Enabled(true), devices.Enabled(false))
+	}
 	srv.SetSettings(switches, features)
 
 	// Initialize session identity if enabled
@@ -383,6 +396,8 @@ func main() {
 			Changes:         srv,
 			Machines:        machines,
 			Notify:          srv,
+			Push:            devices,
+			PushDisabled:    !cfg.WebPushAllowed(),
 			Settings:        switches,
 			Features:        features,
 			ConfigPath:      shownConfig,
@@ -395,7 +410,7 @@ func main() {
 		}
 		srv.SetDashboard(dash)
 		log.Printf("  Dashboard: enabled at /dashboard/")
-		logReveal(cfg, switches)
+		logReveal(cfg, switches, devices.Enabled(false))
 	}
 
 	log.Printf("Phoenix server starting on %s", cfg.Server.Listen)
@@ -712,10 +727,10 @@ func refuseExisting(dir, configPath string) error {
 		return err
 	}
 	paths := []string{initConfigPath(dir, configPath)}
-	// The passkey files too: a new install must never take over someone
-	// else's passkeys or a waiting one-time code.
+	// A new install must never inherit another owner's passkeys, waiting
+	// one-time code or devices that would receive its notifications.
 	for _, name := range []string{"master.key", "store.json", "acl.json", "machines.json", "policy.json", "changes.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key",
-		"dashboard-passkeys.json", "dashboard-passkey-code.json"} {
+		"dashboard-passkeys.json", "dashboard-passkey-code.json", "dashboard-push.json"} {
 		paths = append(paths, filepath.Join(dir, name))
 	}
 	for _, path := range paths {
@@ -1165,7 +1180,7 @@ func logSwitches(switches *settings.Store) {
 
 // logReveal says at startup whether the dashboard may show secrets, and
 // whether doing so pings the owner.
-func logReveal(cfg *config.Config, switches *settings.Store) {
+func logReveal(cfg *config.Config, switches *settings.Store, securityPush bool) {
 	if !cfg.Dashboard.Reveal {
 		log.Printf("  Dashboard: showing secrets is off (dashboard.reveal)")
 		return
@@ -1181,7 +1196,7 @@ func logReveal(cfg *config.Config, switches *settings.Store) {
 		ping = "pings nobody (switched off on the Settings page)"
 	case !cfg.Dashboard.NotifyOnRevealEnabled():
 		ping = "pings nobody (dashboard.notify_on_reveal is off)"
-	case set.NotifyURL == "":
+	case set.NotifyURL == "" && !securityPush:
 		ping = "pings nobody (access_requests.notify_url is not set)"
 	}
 	log.Printf("  Dashboard: showing secrets is ON; a secret shown or copied %s", ping)

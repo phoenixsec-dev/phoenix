@@ -3,7 +3,19 @@
 window.PhoenixSession = (function() {
     'use strict';
 
-    var app = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    var mode = window.matchMedia('(display-mode: standalone), (display-mode: minimal-ui), (display-mode: window-controls-overlay)');
+
+    // Read the current display mode on resume. Fullscreen alone can be a tab.
+    function installed() { return mode.matches || navigator.standalone === true; }
+
+    // A newly navigated window can become visible before it has focus.
+    function foreground() { return !document.hidden && document.hasFocus(); }
+
+    if (navigator.serviceWorker && navigator.serviceWorker.addEventListener) {
+        navigator.serviceWorker.addEventListener('message', function(e) {
+            if (e.data === 'phoenix-installed' && e.ports[0]) e.ports[0].postMessage(installed());
+        });
+    }
     var hint = 'phoenix-passkey-used';
     var pending = 'phoenix-unlocking';
     var position = 'phoenix-scroll';
@@ -16,11 +28,17 @@ window.PhoenixSession = (function() {
         try { localStorage.setItem(hint, '1'); } catch (_) {}
     }
 
+    // Recheck the sign-out hint after fetching options in case another window left.
+    function eligible() {
+        try { return localStorage.getItem(hint) === '1' && !sessionStorage.getItem(pending); }
+        catch (_) { return false; }
+    }
+
     // Limit automatic attempts to one until a protected page actually loads.
     // This also bounds retries if the browser rejects the login cookie.
     function startAutomatic() {
         try {
-            if (localStorage.getItem(hint) !== '1' || sessionStorage.getItem(pending)) return false;
+            if (!eligible()) return false;
             sessionStorage.setItem(pending, '1');
             return true;
         } catch (_) { return false; }
@@ -30,14 +48,14 @@ window.PhoenixSession = (function() {
     // carry a search, secret name, form field or arbitrary URL into login.
     function destination() {
         var section = document.body.dataset.section;
-        var card = document.activeElement && document.activeElement.closest('.rq-card');
-        if (card && /^req_[0-9a-f]{32}$/.test(card.dataset.request)) {
+        var card = document.activeElement && document.activeElement.closest('.rq-card, .ch-card');
+        if (card && /^(?:req|chr)_[0-9a-f]{32}$/.test(card.dataset.request)) {
             return '/dashboard/requests/' + card.dataset.request;
         }
         if (section === 'requests') {
             var page = document.querySelector('[data-requests-page]');
             var id = page.dataset.focus || location.hash.slice(1);
-            if (/^req_[0-9a-f]{32}$/.test(id)) return '/dashboard/requests/' + id;
+            if (/^(?:req|chr)_[0-9a-f]{32}$/.test(id)) return '/dashboard/requests/' + id;
         }
         return '/dashboard/' + (section === 'overview' ? '' : section);
     }
@@ -52,14 +70,14 @@ window.PhoenixSession = (function() {
     // A hidden page still owns its notifications. Wait to leave until it
     // becomes visible, unless a notification has already chosen a destination.
     function resume() {
-        if (!returnTo || document.hidden) return;
+        if (!returnTo || !foreground()) return;
         location.replace('/dashboard/login?next=' + encodeURIComponent(returnTo));
         returnTo = '';
     }
 
     // A click wins over a pending unlock and any late poll or action response.
     function openRequest(id) {
-        if (!/^req_[0-9a-f]{32}$/.test(id)) return;
+        if (!/^(?:req|chr)_[0-9a-f]{32}$/.test(id)) return;
         returnTo = '';
         lock();
         location.replace('/dashboard/requests/' + id);
@@ -69,7 +87,7 @@ window.PhoenixSession = (function() {
     function expire() {
         if (locked) return;
         var next = destination();
-        if (app && !next.startsWith('/dashboard/requests/') && next === location.pathname && !location.search) {
+        if (installed() && !next.startsWith('/dashboard/requests/') && next === location.pathname && !location.search) {
             try { sessionStorage.setItem(position, JSON.stringify([next, window.scrollY])); } catch (_) {}
         }
         returnTo = next;
@@ -91,10 +109,18 @@ window.PhoenixSession = (function() {
             sessionStorage.removeItem(pending);
             var saved = JSON.parse(sessionStorage.getItem(position));
             sessionStorage.removeItem(position);
-            if (app && saved && saved[0] === location.pathname) window.scrollTo(0, saved[1]);
+            if (installed() && saved && saved[0] === location.pathname) window.scrollTo(0, saved[1]);
         } catch (_) {}
     }
 
-    return { app: app, signal: ceremony.signal, usedPasskey: usedPasskey, startAutomatic: startAutomatic,
+    // Discard a login picker when leaving its document or signing out elsewhere.
+    function cancelPicker() {
+        ceremony.abort();
+        ceremony = new AbortController();
+    }
+
+    return { get app() { return installed(); }, mode: mode, foreground: foreground, eligible: eligible,
+        get signal() { return ceremony.signal; }, cancelPicker: cancelPicker,
+        usedPasskey: usedPasskey, startAutomatic: startAutomatic,
         expire: expire, resume: resume, openRequest: openRequest, get locked() { return locked; } };
 })();

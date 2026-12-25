@@ -30,13 +30,22 @@ shown. No page, answer or secret is ever stored offline.
 Once you add or use a [passkey](passkeys.md#phones-and-browsers) here,
 the installed app tries it automatically when you open or return to a locked
 dashboard, or when your session ends during use. If you cancel or your phone
-needs a tap, press **Unlock** or **Use the password instead**.
+needs a tap, press **Unlock** or **Use the password instead**. Phoenix waits
+for a visible, focused app window. This applies to an icon launch, return
+from recent apps and a notification tap. Phoenix prefers a responding
+installed window for an alert. The browser decides where to open a new
+window and may open an ordinary tab, where sign-in stays manual.
 
 After sign-in, Phoenix loads the page again. It can remember the dashboard
 section and scroll position for this return. Secret details and edits return
 to the Secrets list. Search terms and unfinished forms are left behind.
 A request notification goes straight to that request or shows how it ended.
 Unlocking never answers it. Each approval still takes its own confirmation.
+
+To get requests after closing the app, set up [device notifications](web-push.md)
+in Settings. They continue after sign-out. Remove a lost device separately
+from ending its login. Web Push also supports permission change links with a
+`chr_` ID. The browser remembers whether to suppress polling notifications.
 
 ## Security model
 
@@ -280,7 +289,7 @@ withholds. Decide that knowing who and what can read the password. To turn it on
 terminal it stays off. A secret whose rule blocks the dashboard (`require_sealed`,
 `source_ip`) stays blocked when showing is on.
 
-**The ping** says which secret was shown or copied, and the device, address and
+**The webhook ping** says which secret was shown or copied, and the device, address and
 login that did it. Never the value. One ping covers the same secret and login for
 5 minutes, so showing and then copying it is one ping. It goes to
 `access_requests.notify_url` (with its token and link settings), also when access
@@ -289,7 +298,7 @@ always in it, so anyone who can read the notification topic sees the name. Turn
 the ping off with `"notify_on_reveal": false` or on the Settings page (Look
 alerts); request notifications are not affected. The audit line is always written and has no switch. A ping that fails
 never stops anything; the server logs it and the next show or copy tries again.
-With no `notify_url` the page says once that nobody is pinged.
+The page warns when neither a webhook nor a security-alert device is available. Device notifications never include secret names.
 
 The password is stored as a bcrypt hash — the plaintext never appears
 in config. Config validation rejects non-bcrypt values in `password_hash`
@@ -360,7 +369,7 @@ from being the least recently used one.
 
 A notification (for example through ntfy) links to
 `/dashboard/requests/<req_id>`. If you are not logged in, the login page brings
-you back to that request. Set `access_requests.notify_url` and
+you back to that request. For a webhook, set `access_requests.notify_url` and
 `notify_dashboard_url` (see [Access requests](access-requests.md#notifications)).
 
 `/dashboard/approvals` and `/dashboard/grants`, the two pages this replaced,
@@ -440,7 +449,7 @@ dashboard password cannot get past what the config allows.
 | Sealed delivery only | allows access requests and has `require_sealed: false` | On: answers from now on are sealed |
 | Same machine only | allows access requests and has `bind_source_ip: false` | On: answers from now on work only from the asking address |
 | Answering from the command line | lists `approvers` | Only the dashboard answers |
-| Request, look and settings alerts | has a `notify_url` (look alerts: `notify_on_reveal` not `false`) | No message. Turning one off sends a last one first |
+| Request, look and settings alerts | has a webhook or a device receiving that category (look alerts: `notify_on_reveal` not `false`) | No message. Turning one off sends a last one first |
 | Secret names in request alerts | has `notify_include_paths: true` | The names are left out |
 | Link in alerts | has a `notify_dashboard_url` | The link is left out |
 | Agent sessions and roles | has `session.enabled: true` | No new sessions; session tokens get `SESSIONS_OFF` until it is on again, also for a read already under way |
@@ -461,7 +470,7 @@ Each change needs the password typed in the last 5 minutes (with
 [passkeys](passkeys.md), a tap), is written to the audit log first, and sends an alert wherever `notify_url` points, unless settings
 alerts are switched off. Turning an alert off sends that alert before it stops. An alert
 that fails does not block the change; the page and the audit log say it failed.
-Without a `notify_url` nobody is alerted, and the page says so.
+Devices with security alerts also receive settings notices. A queued device alert does not guarantee delivery.
 
 A change takes effect at once, without a restart. A secret being read or a
 request being answered at that moment is checked again before anything is handed

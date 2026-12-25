@@ -148,7 +148,7 @@ if you clear site data, tap **Unlock** once to sign in with your passkey.
 If browser storage is blocked, use **Unlock** each time.
 
 When your session ends, the installed app uses that flag to ask for a passkey
-once while the app is visible. Your phone and browser choose the picker and
+once when the app is visible and focused. A background window waits for focus. Your phone and browser choose the picker and
 verification method. If you cancel, tap **Unlock** to try again or **Use the
 password instead**. Signing out clears the flag until you use a passkey again.
 If passkeys are unavailable, sign in with the password. The separate rules

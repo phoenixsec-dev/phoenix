@@ -41,7 +41,7 @@ func TestStartupLogFollowsSwitches(t *testing.T) {
 			logSwitches(sw)
 			logAccessRequests(cfg, a, sw, eff(cfg, sw))
 			logNotifyToken(cfg)
-			logReveal(cfg, sw)
+			logReveal(cfg, sw, false)
 			return buf.String()
 		}
 		if out := print(); strings.Count(out, "notify token crosses") != 1 || strings.Contains(out, "Settings page") || strings.Contains(out, "fake-topic") {
