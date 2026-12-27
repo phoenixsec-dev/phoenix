@@ -308,6 +308,14 @@ func (c *Config) ValidateMachineStorePath() error {
 		"set machines.path to a separate file such as %q", "phoenix-machines.json")
 }
 
+// ValidateCallerRulesPath is ValidateGrantStorePath for caller-rules.json.
+func (c *Config) ValidateCallerRulesPath() error {
+	return c.validateOwnFile(c.CallerRulesPath(), "machines", "the caller rules file",
+		"put a real file in its place",
+		"set machines.path to a file in another folder, such as %q", "phoenix-machines.json",
+		struct{ field, path string }{"machines file", c.MachineStorePath()})
+}
+
 // validateOwnFile checks that file (a file the server writes by itself) is
 // not a symlink and not the same file as another Phoenix file or one of its
 // temp files. section and what name it in errors; symlinkHint and

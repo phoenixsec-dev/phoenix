@@ -55,7 +55,7 @@
     {{range .Entries}}
         <tr>
             <td class="mono">{{agoTime .Timestamp}}</td>
-            <td>{{.Agent}}</td>
+            <td>{{.Agent}}{{with caller .Metadata}}<div class="audit-change">{{.}}</div>{{end}}</td>
             <td>{{or .Who "-"}}</td>
             <td>{{or .Host "-"}}</td>
             <td>{{or .Authority "-"}}</td>

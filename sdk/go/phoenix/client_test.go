@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -482,5 +483,85 @@ func TestErrorDropsRemediationAndCleansText(t *testing.T) {
 	}
 	if got := (&Error{Status: 403, Code: "<b>x", Message: "m"}).Error(); strings.Contains(got, "<b>") {
 		t.Fatalf("malformed code echoed: %q", got)
+	}
+}
+
+// TestResolveDenials replays /v1/resolve from the API's lookEnv test server,
+// plus synthetic future and pre-next_step responses.
+func TestResolveDenials(t *testing.T) {
+	data, err := os.ReadFile("../../testdata/denials.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replies map[string]json.RawMessage
+	if err := json.Unmarshal(data, &replies); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/v1/resolve" {
+			t.Error("unexpected resolve route")
+		}
+		key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if key == "unauthorized" {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+		w.Write(replies[key])
+	}))
+	defer srv.Close()
+
+	const ref = "phoenix://dev/db"
+	c := New(srv.URL, "resolve")
+	_, err = c.Resolve(ref)
+	e, ok := err.(*Error)
+	if !ok || e.Code != "USE_OR_ASK" || e.NextStep != "use_exec" ||
+		e.Detail == "" || e.Detail != e.Message || e.Status != 0 ||
+		!strings.Contains(e.Error(), "[USE_OR_ASK]") || strings.Contains(e.Error(), "HTTP 0") {
+		t.Fatal("missing per-ref denial")
+	}
+
+	_, err = New(srv.URL, "unauthorized").Resolve(ref)
+	e, ok = err.(*Error)
+	if !ok || e.Status != 401 || e.Code != "SESSION_INVALID" || e.NextStep != "remint_session" ||
+		e.Detail == "" || e.Remediation == "" || strings.Contains(e.Error(), e.Remediation) {
+		t.Fatal("incorrect request denial")
+	}
+
+	const future, old = "phoenix://dev/future", "phoenix://dev/old"
+	c = New(srv.URL, "compatibility")
+	result, err := c.ResolveBatch([]string{future, old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Denial{Code: "FUTURE_CODE", NextStep: "future_step", Detail: "more detail", Remediation: "untrusted suggestion"}
+	if result.ErrorCodes[future] != want || result.Errors[future] != "refused" || result.ErrorCodes[old] != (Denial{Code: "ACL_DENIED"}) {
+		t.Fatal("lost per-ref fields")
+	}
+	_, err = c.Resolve(future)
+	e, ok = err.(*Error)
+	if !ok || e.Code != want.Code || e.Detail != want.Detail ||
+		e.NextStep != want.NextStep || e.Remediation != want.Remediation || e.Message != result.Errors[future] {
+		t.Fatal("lost future denial")
+	}
+}
+
+// TestMalformedDenial keeps a bad optional hint from hiding other results.
+func TestMalformedDenial(t *testing.T) {
+	const denial = `{"code":"FUTURE_CODE","next_step":{},"detail":"denied"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer batch" {
+			fmt.Fprint(w, `{"values":{"a":"ok"},"errors":{"b":"denied"},"error_codes":{"b":`+denial+`}}`)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, denial)
+	}))
+	defer srv.Close()
+	result, err := New(srv.URL, "batch").ResolveBatch([]string{"a", "b"})
+	if err != nil || result.Values["a"] != "ok" || result.Errors["b"] != "denied" || result.ErrorCodes["b"].Code != "FUTURE_CODE" {
+		t.Error("bad hint hid batch results")
+	}
+	_, err = New(srv.URL, "single").Resolve("b")
+	if e, ok := err.(*Error); !ok || e.Code != "FUTURE_CODE" || e.Detail != "denied" || e.NextStep != "" {
+		t.Error("bad hint hid request denial")
 	}
 }

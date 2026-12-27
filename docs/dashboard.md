@@ -332,7 +332,9 @@ when the grants file or grant audit events are degraded.
 The list filters as you type, over name, description, tags and username; every
 word must match. Open a secret to see its description, tags, username, link,
 who set the value and when, and who may read it (agents by permission, agents
-with temporary access, and the path's policy rule).
+with temporary access, and the path's policy rule). "Hidden from agents" marks a
+secret that a [rule](policy-and-attestation.md#hidden-secrets) leaves out of
+agents' lists; here you always see it.
 
 - With showing off (the default) the page says so in place of the next two.
 - **Show** puts the value on screen for 20 seconds. **Copy** copies it without
@@ -356,7 +358,8 @@ Finding them reads the vault's items into the server's memory, as listing does.
 ### Requests (`/dashboard/requests`)
 
 Everything about access requests on one live page: what is waiting (answer
-with **No**, **Once**, **15 minutes** or **Always**), what is open now with
+with **No**, **Once**, **15 minutes** or **Always**; an agent that wants to
+see a value, not only use it, gets just the first two), what is open now with
 **Revoke**, what is on Always with **Remove**, what expired unanswered, and
 history. Details in [Access requests](access-requests.md#in-the-dashboard). A card
 says when the request brings the agent's first key, which any yes registers.
@@ -444,6 +447,7 @@ dashboard password cannot get past what the config allows.
 | Find secrets | has the dashboard on | The secrets pages are closed; nothing is shown or changed there |
 | Add and change secrets | has the dashboard on and Phoenix's own file | Read-only |
 | Show and copy secrets | has `dashboard.reveal: true` | Nothing is shown or copied |
+| Agents use secrets without seeing them | does not set `agents.use_without_seeing: true` | On (as in new installs): agents are told to use a secret or ask for a look. See [Use without seeing](use-without-seeing.md) |
 | Access requests | has `access_requests.enabled: true` | No requests or approvals; access approved for a time and open SSH logins stop; Always rules keep working |
 | Always as an answer | allows access requests | Only new Always answers stop |
 | Sealed delivery only | allows access requests and has `require_sealed: false` | On: answers from now on are sealed |
@@ -480,9 +484,10 @@ while alerts were on is still sent. The config file is read at start, so a chang
 restart.
 
 **Where it is saved:** `dashboard-settings.json` next to the ACL file (mode 0600),
-only what was switched. There is no file until something is switched, so a
+only what was switched. `--init` makes it, with "Agents use secrets without seeing
+them" on; an older install has no file until something is switched, so a
 read-only config is fine but the data folder must be writable. Deleting the file
-and restarting undoes every switch. A server older than v0.26.0 ignores it, so
+and restarting undoes every switch, that one too. A server older than v0.26.0 ignores it, so
 after a downgrade everything the config allows is on. If the file cannot be read,
 the server starts with every switch on its safe side (alerts and the link in
 them stay on), logs a warning, and the page says so; the first change writes a new file.

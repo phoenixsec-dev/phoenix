@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"net"
@@ -31,6 +32,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/grant"
 	"github.com/phoenixsec/phoenix/internal/machine"
 	"github.com/phoenixsec/phoenix/internal/policy"
+	"github.com/phoenixsec/phoenix/internal/recognize"
 	"github.com/phoenixsec/phoenix/internal/ref"
 	"github.com/phoenixsec/phoenix/internal/session"
 	"github.com/phoenixsec/phoenix/internal/settings"
@@ -173,8 +175,10 @@ type Server struct {
 
 	// The per-machine service (machine_gate.go). machines is nil when no
 	// machine store was opened; then every machine key is unknown.
-	machines  *machine.Store
-	machineRL *rateLimiter
+	machines *machine.Store
+	// callerRules say who a caller without a socket of its own is; nil = nobody.
+	callerRules *recognize.Store
+	machineRL   *rateLimiter
 	// Test seams. The first two are nil in production; grantMatch is
 	// grants.Match.
 	afterMachineAuth func()
@@ -198,6 +202,8 @@ type Server struct {
 
 	switches    *settings.Store      // settings.go; nil = nothing switched off
 	featureList func() settings.List // nil = not in /v1/status
+	// configUnseen: the config file asks for use_without_seeing (look.go).
+	configUnseen bool
 
 	changes changeState // live permission and policy changes (changes.go)
 }
@@ -378,6 +384,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/rotate-master", s.handleRotateMaster)
 	s.mux.HandleFunc("POST /v1/resolve", s.handleResolve)
 	s.mux.HandleFunc("POST /v1/resolve-approved", s.handleResolve)
+	s.mux.HandleFunc("POST /v1/resolve-look", s.handleResolve)
+	s.mux.HandleFunc("POST /v1/generate/", s.handleGenerate)
 	s.mux.HandleFunc("GET /v1/status", s.handleStatus)
 	s.mux.HandleFunc("POST /v1/keypair", s.handleGenerateKeyPair)
 	s.mux.HandleFunc("GET /v1/agents/", s.handleAgentSubresource)
@@ -412,8 +420,10 @@ type authInfo struct {
 	UsedMachine bool
 	Serial      string
 	Machine     machine.Machine
-	Socket      string
+	Socket      string // "" for a caller that a rule recognized
 	Facts       callerFacts
+	Origin      grant.Origin // what its requests and grants are bound to
+	Binding     string
 
 	// Session identity (set when authenticated via session token)
 	UsedSession       bool
@@ -719,20 +729,12 @@ func (s *Server) auditLogAllowed(r *http.Request, agent, action, path, ip string
 	s.logAudit(s.writeAudit(r, audit.Entry{Agent: agent, Action: action, Path: path, Status: "allowed", IP: ip}))
 }
 
-func (s *Server) auditLogAllowedSealed(r *http.Request, agent, action, path, ip string, sealed bool) {
-	s.logAudit(s.writeAudit(r, audit.Entry{Agent: agent, Action: action, Path: path, Status: "allowed", IP: ip, Sealed: sealed}))
-}
-
 func (s *Server) auditLogDenied(r *http.Request, agent, action, path, ip, reason string) {
 	s.logAudit(s.writeAudit(r, audit.Entry{Agent: agent, Action: action, Path: path, Status: "denied", IP: ip, Reason: reason}))
 }
 
 func (s *Server) auditLogSessionAllowed(r *http.Request, agent, action, path, ip, sessionID string) {
 	s.logAudit(s.writeAudit(r, audit.Entry{Agent: agent, Action: action, Path: path, Status: "allowed", IP: ip, SessionID: sessionID}))
-}
-
-func (s *Server) auditLogSessionAllowedSealed(r *http.Request, agent, action, path, ip, sessionID string, sealed bool) {
-	s.logAudit(s.writeAudit(r, audit.Entry{Agent: agent, Action: action, Path: path, Status: "allowed", IP: ip, SessionID: sessionID, Sealed: sealed}))
 }
 
 func (s *Server) auditLogSessionDenied(r *http.Request, agent, action, path, ip, reason, sessionID string) {
@@ -750,20 +752,6 @@ func (s *Server) auditAllowed(r *http.Request, info *authInfo, action, path, ip 
 		}
 		s.auditLogAllowed(r, agent, action, path, ip)
 	}
-}
-
-// auditAllowedWithSeal logs an allowed action and includes sealed-response state.
-func (s *Server) auditAllowedWithSeal(r *http.Request, info *authInfo, action, path, ip string, sealed bool) {
-	if info != nil && info.UsedSession {
-		s.auditLogSessionAllowedSealed(r, info.Agent, action, path, ip, info.SessionID, sealed)
-		return
-	}
-
-	agent := ""
-	if info != nil {
-		agent = info.Agent
-	}
-	s.auditLogAllowedSealed(r, agent, action, path, ip, sealed)
 }
 
 // auditDenied logs a denied action, including session ID when a session was used.
@@ -786,25 +774,6 @@ func sessionActionAllowed(actions []string, action string) bool {
 		}
 	}
 	return false
-}
-
-// checkSessionScope verifies the request path is within session namespace scope.
-// Returns true if access is allowed, false if denied (and writes the error response).
-func (s *Server) checkSessionScope(w http.ResponseWriter, r *http.Request, info *authInfo, path, ip string) bool {
-	if !info.UsedSession {
-		return true
-	}
-	if !session.PathInScope(path, info.SessionNamespaces) {
-		s.auditLogSessionDenied(r, info.Agent, "scope_check", path, ip, "session_scope", info.SessionID)
-		// Only used for single-secret GETs, so the action is read_value; the
-		// next step matches what /v1/resolve says for the same path.
-		jsonDeniedStep(w, "access_denied", CodeScopeExceeded,
-			fmt.Sprintf("path %q is outside session scope for role %q", path, info.SessionRole),
-			"request a session with a role that includes this namespace",
-			s.denialNextStep(info, CodeScopeExceeded, path, "read_value", ip), http.StatusForbidden)
-		return false
-	}
-	return true
 }
 
 // checkSessionAction verifies the requested action is allowed by the session role.
@@ -881,7 +850,10 @@ func (s *Server) loginEnded(info *authInfo) string {
 		if s.switches.Off(settings.LocalService) {
 			return CodeLocalServiceOff
 		}
-		return "" // no token; every permission check asks for its serial
+		if !s.socketLive(info) {
+			return reasonIdentityChanged
+		}
+		return ""
 	}
 	if !s.sessionCredentialCurrent(info.Agent, info.SessionFP) {
 		return reasonTokenReplaced
@@ -905,6 +877,10 @@ func (s *Server) writeLoginEnded(w http.ResponseWriter, r *http.Request, info *a
 	s.auditDenied(r, info, "request", r.Method+" "+r.URL.Path, clientIP(r), reason)
 	if reason == CodeSessionsOff {
 		markRefused(r)
+	}
+	if reason == reasonIdentityChanged {
+		writeIdentityChanged(w)
+		return true
 	}
 	if reason == reasonTokenReplaced {
 		handleAuthError(w, acl.ErrUnauthorized)
@@ -984,7 +960,7 @@ func (s *Server) logAudit(err error) {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, map[string]interface{}{
 		"status":  "ok",
-		"secrets": s.backend.Count(),
+		"secrets": s.secretCount(),
 		"time":    time.Now().UTC().Format(time.RFC3339),
 	})
 }
@@ -1034,13 +1010,6 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Session scope enforcement (before ACL)
-	if path != "" && !strings.HasSuffix(path, "/") {
-		if !s.checkSessionScope(w, r, info, path, ip) {
-			return
-		}
-	}
-
 	// Session seal key binding check
 	if !s.checkSessionSealKey(w, r, info) {
 		return
@@ -1061,7 +1030,7 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 		if !s.checkSessionAction(w, r, info, "list", path, ip) {
 			return
 		}
-		allPaths, err := s.backend.List(path)
+		allPaths, err := s.listNames(path)
 		if err != nil {
 			log.Printf("error listing secrets with prefix %q: %v", path, err)
 			s.writeBackendError(w)
@@ -1069,15 +1038,11 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 		}
 		visible := []string{}
 		for _, p := range allPaths {
-			// List never consults grants: name visibility is ACL-only.
-			if s.baseAccessReason(info, p, "list", acl.ActionList) != "" {
-				continue
+			// The ACL and the hidden mark only: never grants, and never a rule
+			// about where or how the value is read.
+			if s.listable(info, p) {
+				visible = append(visible, p)
 			}
-			// Attestation check: hide paths the caller can't attest for
-			if s.attestFull(r, p, info, sealKeyValidated) != nil {
-				continue
-			}
-			visible = append(visible, p)
 		}
 		// Not a short list: say so if the login ended meanwhile.
 		if reason := s.loginEnded(info); reason != "" {
@@ -1090,8 +1055,16 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Session scope/action, ACL, then request-use grants (access.go).
-	dec := s.dataAccess(info, path, "read_value", acl.ActionReadValue, ip)
+	// A plain GET is always a look (look.go).
+	dec := s.guardLook(info, path, ip, s.dataAccess(info, path, "read_value", acl.ActionReadValue, ip))
 	if dec.Reason != "" {
+		switch dec.Reason {
+		// Not for an approved look: the path is known to be meant.
+		case "acl", "session_scope", "session_action", reasonRequestOnly, reasonUseOrAsk:
+			if s.answerFolder(w, r, info, "read_value", path, ip, dec.Reason) {
+				return
+			}
+		}
 		s.writeDataDenial(w, r, info, "read_value", path, ip, dec.Reason)
 		return
 	}
@@ -1102,6 +1075,9 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 
 	// Attestation policy check (with validated seal key state)
 	if err := s.attestFull(r, path, info, sealKeyValidated); err != nil {
+		if s.answerFolder(w, r, info, "read_value", path, ip, "attestation") {
+			return
+		}
 		s.denyAttestation(w, r, info, "read_value", path, ip, err)
 		return
 	}
@@ -1119,12 +1095,16 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 		s.writeDataDenial(w, r, info, "read_value", path, ip, reasonRequestsOff)
 		return
 	}
-	if err == store.ErrInvalidPath {
-		jsonError(w, "invalid secret path", http.StatusBadRequest)
+	if err == store.ErrInvalidPath { // a top-level folder's name is one too
+		if !s.answerFolder(w, r, info, "read_value", path, ip, "") {
+			jsonError(w, "invalid secret path", http.StatusBadRequest)
+		}
 		return
 	}
 	if err == store.ErrSecretNotFound {
-		jsonError(w, "secret not found", http.StatusNotFound)
+		if !s.answerFolder(w, r, info, "read_value", path, ip, "") {
+			jsonError(w, "secret not found", http.StatusNotFound)
+		}
 		return
 	}
 	if err != nil {
@@ -1151,11 +1131,15 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 	if !costsUse && s.writeLoginEnded(w, r, info) {
 		return // once more: sealing took its time too
 	}
+	if s.mustNotSee(info) { // switched on during the read
+		s.writeDataDenial(w, r, info, "read_value", path, ip, reasonUseOrAsk)
+		return
+	}
 	if reason := s.useGrants(info, ip, "read_value", []string{path}, []*grant.Grant{dec.Grant}, false)[0]; reason != "" {
 		s.writeDataDenial(w, r, info, "read_value", path, ip, reason)
 		return
 	}
-	s.auditAllowedAccess(r, info, "read_value", path, ip, sealKey != nil, dec.Grant)
+	s.auditAllowedAccess(r, info, "read_value", path, ip, sealKey != nil, dec.Grant, readMetadata(info, purposeLook))
 	w.Header().Set("Cache-Control", "no-store")
 	if env != nil {
 		jsonOK(w, map[string]interface{}{
@@ -1170,6 +1154,7 @@ func (s *Server) handleGetSecret(w http.ResponseWriter, r *http.Request) {
 
 // setSecretRequest is the JSON body for creating/updating secrets.
 type setSecretRequest struct {
+	Overwrite   bool     `json:"overwrite,omitempty"`
 	Value       string   `json:"value"`
 	Description string   `json:"description,omitempty"`
 	Tags        []string `json:"tags,omitempty"`
@@ -1193,24 +1178,61 @@ func (req setSecretRequest) metadataChange() store.MetadataChange {
 
 // handleSetSecret: PUT /v1/secrets/<path> creates or replaces a secret.
 func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request) {
-	s.writeSecret(w, r, store.WriteAny)
+	s.writeSecret(w, r, givenValue, store.WriteAny)
 }
 
 // handleCreateSecret: POST /v1/secrets/<path> only creates: 409 if the secret
 // is there. A separate method, not a flag on PUT, so a server too old to know
 // it refuses instead of overwriting.
 func (s *Server) handleCreateSecret(w http.ResponseWriter, r *http.Request) {
-	s.writeSecret(w, r, store.WriteNew)
+	s.writeSecret(w, r, givenValue, store.WriteNew)
 }
 
-// writeSecret stores the secret in the request body, as far as mode allows.
-func (s *Server) writeSecret(w http.ResponseWriter, r *http.Request, mode store.WriteMode) {
+// writeBody reads the body of a write: the secret to store, and whether it may
+// replace one (mode is what the route allows). Its error is shown to the caller.
+type writeBody func(body io.Reader, mode store.WriteMode) (setSecretRequest, store.WriteMode, error)
+
+// givenValue is the body of a write that brings the value.
+func givenValue(body io.Reader, mode store.WriteMode) (req setSecretRequest, _ store.WriteMode, err error) {
+	if err := json.NewDecoder(body).Decode(&req); err != nil {
+		return req, mode, errors.New("invalid request body")
+	}
+	if req.Value == "" {
+		return req, mode, errors.New("value is required")
+	}
+	return req, mode, nil
+}
+
+// attestWrite checks the public key against the session or registered key
+// before allowing it to satisfy a sealed-only rule.
+func (s *Server) attestWrite(w http.ResponseWriter, r *http.Request, info *authInfo, action, path, ip string) bool {
+	if !s.checkSessionSealKey(w, r, info) {
+		return false
+	}
+	key, err := s.validateSealHeader(r, info)
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return false
+	}
+	if err := s.attestFull(r, path, info, key != nil); err != nil {
+		s.denyAttestation(w, r, info, action, path, ip, err)
+		return false
+	}
+	return true
+}
+
+// writeSecret stores the secret read from the request body, as far as mode
+// allows.
+func (s *Server) writeSecret(w http.ResponseWriter, r *http.Request, read writeBody, mode store.WriteMode) {
 	info, err := s.authenticateInfo(r)
 	if err != nil {
 		handleAuthError(w, err)
 		return
 	}
 	path := secretPath(r)
+	if gen, ok := strings.CutPrefix(r.URL.Path, "/v1/generate/"); ok {
+		path = gen
+	}
 	ip := clientIP(r)
 
 	// Reads treat "*" as a listing mistake (handleGetSecret), so a secret
@@ -1226,21 +1248,13 @@ func (s *Server) writeSecret(w http.ResponseWriter, r *http.Request, mode store.
 		return
 	}
 
-	// Attestation policy check
-	if err := s.attestFull(r, path, info, false); err != nil {
-		s.denyAttestation(w, r, info, "write", path, ip, err)
+	if !s.attestWrite(w, r, info, "write", path, ip) {
 		return
 	}
 
-	var req setSecretRequest
-	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		jsonError(w, "invalid request body", http.StatusBadRequest)
-		return
-	}
-
-	if req.Value == "" {
-		jsonError(w, "value is required", http.StatusBadRequest)
+	req, mode, err := read(http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes), mode)
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -1258,10 +1272,15 @@ func (s *Server) writeSecret(w http.ResponseWriter, r *http.Request, mode store.
 		return
 	}
 
+	// Decide after reading the body so a settings change during input counts.
+	// WriteNew checks existence under the same lock as the write.
+	if r.Method == http.MethodPut && !req.Overwrite && s.mustNotSee(info) {
+		mode = store.WriteNew
+	}
 	if err := s.backend.Write(path, req.Value, info.Agent, ch, mode); err != nil {
 		if errors.Is(err, store.ErrSecretExists) {
 			s.auditDenied(r, info, "write", path, ip, "exists")
-			jsonError(w, "secret already exists", http.StatusConflict)
+			jsonError(w, `secret already exists. Choose another path. Only to replace it, use --overwrite (API: PUT with "overwrite":true, or "overwrite":true on generate)`, http.StatusConflict)
 			return
 		}
 		if err == store.ErrInvalidPath {
@@ -1281,7 +1300,7 @@ func (s *Server) writeSecret(w http.ResponseWriter, r *http.Request, mode store.
 	// changed names the metadata fields this write set, so a CLI can tell that
 	// an older server ignored a username or link it sent.
 	resp := map[string]interface{}{"status": "ok", "path": path, "changed": ch.Fields()}
-	if s.baseAccessReason(info, path, "list", acl.ActionList) == "" {
+	if s.listable(info, path) {
 		if m, err := s.backend.Metadata(path); err == nil {
 			resp["has_description"] = m.Description != ""
 		}
@@ -1304,9 +1323,7 @@ func (s *Server) handleDeleteSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Attestation policy check
-	if err := s.attestFull(r, path, info, false); err != nil {
-		s.denyAttestation(w, r, info, "delete", path, ip, err)
+	if !s.attestWrite(w, r, info, "delete", path, ip) {
 		return
 	}
 
@@ -1363,6 +1380,9 @@ func (s *Server) handleAuditQuery(w http.ResponseWriter, r *http.Request) {
 	opts.Who = r.URL.Query().Get("who")
 	opts.Host = r.URL.Query().Get("host")
 	opts.Authority = r.URL.Query().Get("authority")
+	if r.URL.Query().Get(metaWouldRefuse) == "true" {
+		opts.Metadata = [2]string{metaWouldRefuse, reasonUseOrAsk}
+	}
 
 	// No limit, or one above the cap, returns the newest maxAuditQueryLimit
 	// entries: "everything" from a multi-GB log would not fit in memory.
@@ -1388,9 +1408,9 @@ func (s *Server) handleAuditQuery(w http.ResponseWriter, r *http.Request) {
 	// can tell a filtered answer from an older server's unfiltered one.
 	entries := res.Entries
 	if s.authorize(info, acl.PathAudit, acl.ActionAdmin) != nil {
-		entries = readerEntries(entries)
+		entries = s.maskHidden(info, readerEntries(entries))
 	}
-	jsonOK(w, map[string]interface{}{"entries": entries, "truncated": res.Truncated, "identity_filters": true})
+	jsonOK(w, map[string]interface{}{"entries": entries, "truncated": res.Truncated, "identity_filters": true, "would_refuse_filter": true})
 }
 
 // maxAuditQueryLimit caps how many entries one GET /v1/audit returns.
@@ -1398,11 +1418,27 @@ const maxAuditQueryLimit = 10000
 
 // createAgentRequest is the JSON body for agent registration.
 type createAgentRequest struct {
-	Name        string           `json:"name"`
-	Token       string           `json:"token"`
-	NoToken     bool             `json:"no_token"` // an identity no token logs in as
-	Permissions []acl.Permission `json:"permissions"`
+	Name    string `json:"name"`
+	Token   string `json:"token"`
+	NoToken bool   `json:"no_token"` // an identity no token logs in as
+	// Permissions left out: a new agent gets acl.NewAgentPermissions. [] or
+	// null gives it nothing.
+	Permissions permissionList `json:"permissions"`
 	acl.LabelChange
+}
+
+// permissionList is a rule list that is nil only when it was not sent.
+type permissionList []acl.Permission
+
+// UnmarshalJSON runs whenever the field is there, null included. It refuses
+// unknown fields in a rule, as the body around it does.
+func (p *permissionList) UnmarshalJSON(b []byte) error {
+	var rules []acl.Permission
+	if err := decodeStrict(bytes.NewReader(b), &rules); err != nil {
+		return err
+	}
+	*p = orEmpty(rules)
+	return nil
 }
 
 func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
@@ -1454,12 +1490,12 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	s.changes.mu.Lock()
-	defer s.changes.mu.Unlock()
 	action := "create-agent"
 	if force {
 		action = "update-agent"
 	}
+	s.changes.mu.Lock()
+	defer s.changes.mu.Unlock()
 	if !s.allowAgentCredentialChange(w, r, info, action, req.Name) {
 		return
 	}
@@ -1474,6 +1510,13 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 			s.auditDenied(r, info, "update-agent", req.Name, clientIP(r), "permissions_refused")
 			jsonError(w, msg, http.StatusForbidden)
 			return
+		}
+		permissionsOK, kindOK := cond, s.ownKindCheck(info, req.Name, labels)
+		cond = func(a acl.Agent, cfg *acl.ACLConfig) error {
+			if err := kindOK(a.Labels); err != nil {
+				return err
+			}
+			return permissionsOK(a, cfg)
 		}
 		var cl *changeLog
 		if forced != nil {
@@ -1503,7 +1546,7 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		if err == nil {
 			s.auditAgentChange(r, info.Agent, "update-agent", req.Name, labels, "")
-			reply := map[string]any{"status": "ok", "agent": req.Name, "action": "updated", "identity": s.identityOf(req.Name)}
+			reply := map[string]any{"status": "ok", "agent": req.Name, "action": "updated", "identity": s.identityOf(req.Name), "permissions": orEmpty(req.Permissions)}
 			if cl != nil {
 				if !cl.attempted {
 					log.Printf("WARNING: --force replaced the token of %q without its .attempt audit line (the audit log could not be written)", req.Name)
@@ -1515,6 +1558,10 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			jsonOK(w, reply)
+			return
+		}
+		if errors.Is(err, errOwnKind) {
+			s.writeOwnKindRefused(w, r, info, "update-agent")
 			return
 		}
 		if errors.Is(err, acl.ErrTokenInUse) {
@@ -1557,9 +1604,15 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		// Agent doesn't exist — fall through to AddAgent below
 	}
 
-	add := func() error { return s.acl.AddAgentLabeled(req.Name, req.Token, req.Permissions, labels) }
+	// Only here, for a new agent: force on one that exists sets exactly what
+	// it was given, so leaving the list out never widens anybody.
+	perms := []acl.Permission(req.Permissions)
+	if perms == nil {
+		perms = acl.NewAgentPermissions()
+	}
+	add := func() error { return s.acl.AddAgentLabeled(req.Name, req.Token, perms, labels) }
 	if req.NoToken {
-		add = func() error { return s.acl.AddTokenlessAgent(req.Name, req.Permissions, labels) }
+		add = func() error { return s.acl.AddTokenlessAgent(req.Name, perms, labels) }
 	}
 	if err := add(); err != nil {
 		if errors.Is(err, acl.ErrAgentExists) {
@@ -1580,7 +1633,15 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.auditAgentChange(r, info.Agent, "create-agent", req.Name, labels, "")
-	jsonOK(w, map[string]any{"status": "ok", "agent": req.Name, "identity": s.identityOf(req.Name)})
+	jsonOK(w, map[string]any{"status": "ok", "agent": req.Name, "identity": s.identityOf(req.Name), "permissions": perms})
+}
+
+// orEmpty is perms as a list, never null.
+func orEmpty(perms []acl.Permission) []acl.Permission {
+	if perms == nil {
+		return []acl.Permission{}
+	}
+	return perms
 }
 
 func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
@@ -1831,9 +1892,12 @@ type resolveRequest struct {
 	Refs []string `json:"refs"`
 	// AllOrNothing: if any ref is refused, deliver none and spend no use.
 	// phoenix exec sends it, since it runs nothing unless every ref resolved.
-	AllOrNothing bool   `json:"all_or_nothing,omitempty"`
-	Nonce        string `json:"nonce,omitempty"`
-	Signature    string `json:"signature,omitempty"`
+	AllOrNothing bool `json:"all_or_nothing,omitempty"`
+	// Purpose is what the values are for: exec, verify or openclaw. Anything
+	// else, or nothing, asks to be shown them (look.go).
+	Purpose   string `json:"purpose,omitempty"`
+	Nonce     string `json:"nonce,omitempty"`
+	Signature string `json:"signature,omitempty"`
 }
 
 // delivery is one ref of a resolve that passed every check and is ready to send.
@@ -1859,12 +1923,17 @@ func deliveryGrants(ds []delivery) []*grant.Grant {
 	return out
 }
 
-// handleResolve: POST /v1/resolve and POST /v1/resolve-approved. The second
-// reads only what a human approved for this agent (approvedAccess). It is an
-// address of its own so a server from before it refuses instead of ignoring a
-// flag and using everything the agent may read.
+// handleResolve: POST /v1/resolve, POST /v1/resolve-approved and POST
+// /v1/resolve-look. The second reads only what a human approved for this agent
+// (approvedAccess), the third only what one approved to be shown to it
+// (lookAccess). They are addresses of their own so a server from before them
+// refuses instead of ignoring a flag and using everything the agent may read.
 func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
-	approvedOnly := r.URL.Path == "/v1/resolve-approved"
+	approvedOnly, lookOnly := r.URL.Path == "/v1/resolve-approved", r.URL.Path == lookRoute
+	resolveAction, grantAction := "resolve", grant.ActionReadValue
+	if lookOnly {
+		resolveAction, grantAction = "look", grant.ActionLook
+	}
 	info, err := s.authenticateInfo(r)
 	if err != nil {
 		handleAuthError(w, err)
@@ -1905,6 +1974,10 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	purpose := req.purpose(dryRun)
+	// guarded: this read asks to be shown values without an approved look.
+	guarded := purpose == purposeLook && !lookOnly
+
 	values := make(map[string]string)
 	sealedValues := make(map[string]*crypto.SealedEnvelope)
 	errors := make(map[string]string)
@@ -1915,11 +1988,17 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		errors[refStr] = msg
 		errorCodes[refStr] = newRefDenial(code)
 	}
-	// denyStep is deny with a next step that depends on the path (request_use
-	// is only advertised for requestable paths).
-	denyStep := func(refStr, code, msg, step string) {
-		errors[refStr] = msg
-		errorCodes[refStr] = refDenial{Code: code, NextStep: step}
+	// denyReason audits and records a refusal by its access reason. The next
+	// step depends on the path (request_use is only advertised for requestable
+	// paths).
+	denyReason := func(refStr, action, path, reason string) {
+		s.auditDenied(r, info, action, path, ip, reason)
+		code, msg := resolveDenial(reason)
+		d := refDenial{Code: code, NextStep: s.denialNextStep(info, code, path, "read_value", ip)}
+		if code == CodeUseOrAsk {
+			d.lookFields = s.lookFieldsFor(info, reason, path, ip)
+		}
+		errors[refStr], errorCodes[refStr] = msg, d
 	}
 
 	// Session seal key binding check (once, before processing refs)
@@ -1962,32 +2041,36 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 
 		// Session scope/action, ACL, then request-use grants (per-ref).
 		dec := accessDecision{}
-		if approvedOnly {
+		switch {
+		case lookOnly:
+			dec = s.lookAccess(info, path, ip)
+		case approvedOnly:
 			dec = s.approvedAccess(info, path, ip)
-		} else {
+		default:
 			dec = s.dataAccess(info, path, "read_value", acl.ActionReadValue, ip)
+		}
+		if guarded {
+			dec = s.guardLook(info, path, ip, dec)
 		}
 		if dec.Reason == reasonTokenReplaced {
 			// Not a per-ref problem: the whole request gets the 401 that
 			// every other endpoint answers.
-			s.writeDataDenial(w, r, info, "resolve", path, ip, dec.Reason)
+			s.writeDataDenial(w, r, info, resolveAction, path, ip, dec.Reason)
 			return
 		}
 		if dec.Reason != "" {
-			s.auditDenied(r, info, "resolve", path, ip, dec.Reason)
-			code, msg := resolveDenial(dec.Reason)
-			denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value", ip))
+			denyReason(refStr, resolveAction, path, dec.Reason)
 			continue
 		}
 		if dec.Grant != nil && dec.Grant.SealedOnly && sealKey == nil {
-			s.auditDeniedMetadata(info, "resolve", path, ip, "sealed_required", grantAuditMetadata(r, dec.Grant))
+			s.auditDeniedMetadata(info, resolveAction, path, ip, "sealed_required", grantAuditMetadata(r, dec.Grant))
 			deny(refStr, CodeSealedRequired, "sealed delivery required")
 			continue
 		}
 
 		// Attestation policy check (per-ref)
 		if err := s.attestFull(r, path, info, sealKey != nil); err != nil {
-			s.auditDeniedDetail(r, info, "resolve", path, ip, "attestation", err.Error())
+			s.auditDeniedDetail(r, info, resolveAction, path, ip, "attestation", err.Error())
 			// The errors string stays as it always was; error_codes carry the rule.
 			code := attestationDenialCode(err)
 			errors[refStr] = "attestation required"
@@ -1995,7 +2078,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		action := "resolve"
+		action := resolveAction
 		if dryRun {
 			action = "dry-resolve"
 		}
@@ -2004,9 +2087,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if dec.Grant != nil && !s.grantsOn() { // switched off during the read
-			s.auditDenied(r, info, action, path, ip, reasonRequestsOff)
-			code, msg := resolveDenial(reasonRequestsOff)
-			denyStep(refStr, code, msg, s.denialNextStep(info, code, path, "read_value", ip))
+			denyReason(refStr, action, path, reasonRequestsOff)
 			continue
 		}
 		if err != nil {
@@ -2029,7 +2110,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if dryRun {
-			s.auditAllowedAccess(r, info, action, path, ip, false, dec.Grant)
+			s.auditAllowedAccess(r, info, action, path, ip, false, dec.Grant, nil)
 			values[refStr] = "ok"
 			continue
 		}
@@ -2048,14 +2129,23 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 	if tokenEnded() { // the last refs may have been refused without a read
 		return
 	}
+	if guarded && s.mustNotSee(info) { // switched on during the reads
+		for _, d := range deliveries {
+			denyReason(d.ref, resolveAction, d.path, reasonUseOrAsk)
+		}
+		deliveries = nil
+	}
 	// Everything that may be delivered is ready. Spend grant uses last, so a
 	// use goes only with a value that is really handed over.
 	if !(req.AllOrNothing && len(errors) > 0) {
-		reasons := s.useGrants(info, ip, "read_value", deliveryPaths(deliveries), deliveryGrants(deliveries), req.AllOrNothing)
+		reasons := s.useGrants(info, ip, grantAction, deliveryPaths(deliveries), deliveryGrants(deliveries), req.AllOrNothing)
 		// Spend may have refused because the token was just taken away. If
 		// nothing was spent (in all_or_nothing one refusal means that), the
 		// values that cost no use stay here too.
 		refused, spent := false, false
+		if info.UsedMachine && tokenEnded() {
+			return
+		}
 		for i, d := range deliveries {
 			refused = refused || reasons[i] != ""
 			spent = spent || reasons[i] == "" && d.grant != nil && d.grant.MaxUses > 0
@@ -2065,16 +2155,18 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		}
 		for i, d := range deliveries {
 			if reasons[i] != "" {
-				s.auditDenied(r, info, "resolve", d.path, ip, reasons[i])
-				code, msg := resolveDenial(reasons[i])
-				denyStep(d.ref, code, msg, s.denialNextStep(info, code, d.path, "read_value", ip))
+				denyReason(d.ref, resolveAction, d.path, reasons[i])
 			}
 		}
 		for _, d := range deliveries {
 			if errors[d.ref] != "" || (req.AllOrNothing && len(errors) > 0) {
 				continue
 			}
-			s.auditAllowedAccess(r, info, "resolve", d.path, ip, sealKey != nil, d.grant)
+			md := map[string]string(nil)
+			if !lookOnly { // its action says it already
+				md = readMetadata(info, purpose)
+			}
+			s.auditAllowedAccess(r, info, resolveAction, d.path, ip, sealKey != nil, d.grant, md)
 			if d.sealed != nil {
 				sealedValues[d.ref] = d.sealed
 			} else {
@@ -2153,14 +2245,14 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	status := map[string]interface{}{
 		"status":  "ok",
 		"uptime":  uptime.String(),
-		"secrets": s.backend.Count(),
+		"secrets": s.secretCount(),
 		"agents":  len(s.acl.ListAgents()),
 		"time":    time.Now().UTC().Format(time.RFC3339),
 	}
 
 	// Policy summary
 	if s.policy != nil {
-		rules := s.policy.Rules()
+		rules := s.shownRules(info, acl.PathStatus)
 		policySummary := make(map[string]interface{}, len(rules))
 		for pattern, rule := range rules {
 			var checks []string
@@ -2175,6 +2267,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			}
 			if rule.RequestOnly {
 				checks = append(checks, "request-only")
+			}
+			if rule.Hidden {
+				checks = append(checks, "hidden")
 			}
 			policySummary[pattern] = strings.Join(checks, " + ")
 		}
@@ -2196,7 +2291,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	entries, err := audit.Query(s.auditPath, audit.QueryOptions{Limit: 5})
 	if err == nil && len(entries) > 0 {
 		if s.authorize(info, acl.PathStatus, acl.ActionAdmin) != nil {
-			entries = readerEntries(entries)
+			entries = s.maskHidden(info, readerEntries(entries))
 		}
 		status["recent_audit"] = entries
 	}
@@ -2235,7 +2330,8 @@ func (s *Server) handlePolicyCheck(w http.ResponseWriter, r *http.Request) {
 
 	allowed := false
 	// Standing access only, as for any read: a request-only path has none.
-	authorized := s.baseAccessReason(info, path, "read_value", acl.ActionReadValue) == "" && !s.requestOnly(path)
+	// Nor may an agent open a sealed value it must not see.
+	authorized := s.baseAccessReason(info, path, "read_value", acl.ActionReadValue) == "" && !s.requestOnly(path) && !s.mustNotSee(info)
 	if authorized && s.policy != nil {
 		rule, _ := s.policy.RuleFor(path)
 		allowed = rule != nil && rule.AllowUnseal
@@ -2257,7 +2353,8 @@ func (s *Server) handlePolicyCheck(w http.ResponseWriter, r *http.Request) {
 				s.writeBackendError(w)
 				return
 			}
-			allowed = slices.Contains(paths, path)
+			// Listing takes a while; the setting may be on by now.
+			allowed = slices.Contains(paths, path) && !s.mustNotSee(info)
 		}
 	}
 

@@ -144,16 +144,16 @@ describe("PhoenixClient", () => {
 });
 
 describe("PhoenixClient sealed mode", () => {
-  const nacl = require("tweetnacl");
   const fs = require("node:fs");
   const os = require("node:os");
   const path = require("node:path");
 
   function generateKeypair() {
-    return nacl.box.keyPair();
+    return require("tweetnacl").box.keyPair();
   }
 
   function sealValue(secretPath, ref, value, recipientPub) {
+    const nacl = require("tweetnacl");
     const eph = nacl.box.keyPair();
     const nonce = nacl.randomBytes(24);
     const payload = Buffer.from(
@@ -430,6 +430,50 @@ describe("structured denials", () => {
   }
   const health = (c) => c.health();
   const resolve = (c) => c.resolve("phoenix://a/b");
+
+  // Recorded /v1/resolve replies from lookEnv, plus synthetic compatibility cases.
+  const replies = require("../../testdata/denials.json");
+
+  it("keeps request and per-ref denials separate from display text", async () => {
+    const ref = "phoenix://dev/db";
+    const read = (c) => c.resolve(ref);
+    const err = await denialError(200, replies.resolve, read);
+    assert.equal(err.status, 0);
+    assert.equal(err.code, "USE_OR_ASK");
+    assert.equal(err.next_step, "use_exec");
+    assert.equal(err.detail, replies.resolve.errors[ref]);
+
+    const denied = await denialError(401, replies.unauthorized, read);
+    assert.equal(denied.status, 401);
+    for (const key of ["code", "detail", "next_step", "remediation"]) {
+      assert.equal(denied[key], replies.unauthorized[key]);
+    }
+    assert.ok(!require("node:util").inspect(denied).includes(denied.remediation));
+  });
+
+  it("preserves future codes and leaves absent steps unset", async () => {
+    const { url, close } = await createTestServer((req, res) => {
+      res.end(JSON.stringify(replies.compatibility));
+    });
+    try {
+      const client = new PhoenixClient({ server: url, token: "tok" });
+      const refs = Object.keys(replies.compatibility.errors);
+      const batch = await client.resolveBatch(refs);
+      assert.deepEqual(batch.error_codes, replies.compatibility.error_codes);
+      for (const ref of refs) {
+        await assert.rejects(client.resolve(ref), (err) => {
+          for (const key of ["code", "next_step", "remediation"]) {
+            assert.equal(err[key], batch.error_codes[ref][key]);
+          }
+          assert.equal(err.detail, batch.error_codes[ref].detail || batch.errors[ref]);
+          assert.ok(err.message.includes(batch.errors[ref]));
+          return true;
+        });
+      }
+    } finally {
+      close();
+    }
+  });
 
   it("resolve error includes the per-ref code", async () => {
     const err = await denialError(200, {

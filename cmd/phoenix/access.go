@@ -20,7 +20,7 @@ import (
 // Request-use grants on the CLI (plan section 12): an agent asks a human for
 // temporary use of exact secret paths, an approver decides, and the agent
 // uses the grant through phoenix exec. Everything here runs on the agent's
-// OWN identity (its PHOENIX_TOKEN bootstrap token): the server
+// own identity (its token or socket): the server
 // refuses session tokens for requests and grants. All text that came from
 // the server is passed through cleanServerText before it is printed.
 
@@ -31,11 +31,13 @@ var (
 
 // accessRequestView is the subset of a request's JSON the CLI prints.
 type accessRequestView struct {
-	ID                  string   `json:"id"`
-	Status              string   `json:"status"`
-	Agent               string   `json:"agent"`
-	SourceIP            string   `json:"source_ip"`
-	AuthMethod          string   `json:"auth_method"`
+	SSHSignByRequest bool   `json:"ssh_sign_by_request"`
+	ID               string `json:"id"`
+	Status           string `json:"status"`
+	Agent            string `json:"agent"`
+	SourceIP         string `json:"source_ip"`
+	AuthMethod       string `json:"auth_method"`
+	callerOrigin
 	Paths               []string `json:"paths"`
 	Action              string   `json:"action"`
 	Reason              string   `json:"reason"`
@@ -61,6 +63,7 @@ type accessRequestView struct {
 
 // grantView is the subset of a grant's JSON the CLI prints.
 type grantView struct {
+	callerOrigin
 	ID         string   `json:"id"`
 	Agent      string   `json:"agent"`
 	Paths      []string `json:"paths"`
@@ -82,12 +85,21 @@ func requireBootstrapAuth() error {
 		return err
 	}
 	if strings.HasPrefix(token, "phxs_") {
-		return fmt.Errorf("access requests and grants use the agent's own identity (bootstrap PHOENIX_TOKEN), not a phxs_ session token")
+		return fmt.Errorf("access requests and grants use the agent's own identity (bootstrap PHOENIX_TOKEN), not a phxs_ session token\n  next: %s", noLoginHint)
 	}
 	if token != "" {
 		return nil
 	}
-	return fmt.Errorf("no auth configured: set PHOENIX_TOKEN")
+	return errors.New(withHint("no auth configured: set PHOENIX_TOKEN", "  ", noLoginHint))
+}
+
+// requireRequestAuth accepts a socket for the requester's own operations.
+// Approvals and other administration still require a bootstrap token.
+func requireRequestAuth() error {
+	if usesSocket() {
+		return nil
+	}
+	return requireBootstrapAuth()
 }
 
 // apiJSON sends a request and decodes a 200/201 JSON reply into out. Any
@@ -135,7 +147,7 @@ func cmdRequest(args []string) error {
 	}
 	var paths []string
 	var reason, ttl string
-	wait := false
+	wait, action := false, "read_value"
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--reason", "-r":
@@ -152,15 +164,17 @@ func cmdRequest(args []string) error {
 			ttl = args[i]
 		case "--wait":
 			wait = true
+		case "--look":
+			action = "look"
 		default:
 			// checkArgs already refused unknown options, so this is a path.
 			paths = append(paths, strings.TrimPrefix(args[i], "phoenix://"))
 		}
 	}
 	if len(paths) == 0 || strings.TrimSpace(reason) == "" {
-		return fmt.Errorf(`usage: phoenix request <path>... --reason "why you need it" [--ttl 30m] [--wait]`)
+		return fmt.Errorf(`usage: phoenix request <path>... --reason "why you need it" [--look] [--ttl 30m] [--wait]`)
 	}
-	if err := requireBootstrapAuth(); err != nil {
+	if err := requireRequestAuth(); err != nil {
 		return err
 	}
 	key, err := keyForRequest()
@@ -171,7 +185,7 @@ func cmdRequest(args []string) error {
 		fmt.Fprintln(os.Stderr, "Note: "+key.note)
 	}
 	var rq accessRequestView
-	code, err := apiJSON("POST", "/v1/access-requests", readRequestBody(paths, reason, ttl, key), &rq)
+	code, err := apiJSON("POST", "/v1/access-requests", readRequestBody(paths, action, reason, ttl, key), &rq)
 	if err != nil {
 		return err
 	}
@@ -188,9 +202,10 @@ func cmdRequest(args []string) error {
 	return waitForDecision(rq)
 }
 
-// readRequestBody is the request to read paths, with the key it brings.
-func readRequestBody(paths []string, reason, ttl string, key askKey) map[string]any {
-	body := map[string]any{"paths": paths, "action": "read_value", "reason": reason, "ttl": ttl}
+// readRequestBody is the request for paths, with the key it brings. action is
+// "read_value" to use them, or "look" to see their values once.
+func readRequestBody(paths []string, action, reason, ttl string, key askKey) map[string]any {
+	body := map[string]any{"paths": paths, "action": action, "reason": reason, "ttl": ttl}
 	if key.public != "" {
 		body["seal_public_key"] = key.public
 	}
@@ -211,7 +226,7 @@ func cmdRequestStatus(args []string) error {
 	if len(args) != 1 || !requestIDPattern.MatchString(args[0]) {
 		return fmt.Errorf("usage: phoenix request status <req_id>")
 	}
-	if err := requireBootstrapAuth(); err != nil {
+	if err := requireRequestAuth(); err != nil {
 		return err
 	}
 	var rq accessRequestView
@@ -324,14 +339,33 @@ func localStamp(t time.Time) string {
 func requestNextHint(rq accessRequestView) string {
 	if rq.NextStep == "use_exec" && len(rq.GrantedPaths) > 0 {
 		if rq.Action == "ssh_login" {
-			if p := hintPath(strings.TrimPrefix(rq.GrantedPaths[0], "ssh/")); p != "" {
-				return "phoenix ssh " + p + " -- <command>"
+			if p := strings.TrimPrefix(rq.GrantedPaths[0], "ssh/"); sshMachinePattern.MatchString(p) && requestIDPattern.MatchString(rq.ID) {
+				if !rq.SSHSignByRequest {
+					return "this server cannot select a specific SSH approval. Update phoenix-server to log in by request id"
+				}
+				return "phoenix ssh " + p + " --request-id " + rq.ID + " -- <command>"
 			}
 			return nextStepHint("ask_user")
+		}
+		if rq.Action == "look" {
+			return lookHint(rq)
 		}
 		if p := hintPath(usablePath(rq)); p != "" {
 			return "phoenix exec --redact-output --env NAME=phoenix://" + p + " -- <command>"
 		}
+	}
+	if rq.NextStep == "request_use" { // it ran out
+		p := "<path>"
+		if len(rq.Paths) == 1 && hintPath(rq.Paths[0]) != "" {
+			p = rq.Paths[0]
+		}
+		switch rq.Action {
+		case "ssh_login":
+			return "it has ended; to ask a human again: phoenix ssh " + strings.TrimPrefix(p, "ssh/") + ` --reason "why you need it" -- '<command>'`
+		case "look":
+			return "it has ended; to ask a human for another look: phoenix request " + p + ` --look --reason "why"`
+		}
+		return denialHintForPath("GRANT_EXPIRED", "request_use", p)
 	}
 	if rq.Status == "denied" {
 		return "a human said no. Do not ask again; ask the user in chat if it is really needed"
@@ -376,7 +410,10 @@ func waitForDecisionTo(w io.Writer, rq accessRequestView) error {
 		}
 		time.Sleep(5 * time.Second)
 		var next accessRequestView
-		if _, err := apiJSON("GET", "/v1/access-requests/"+escapeSegment(id), nil, &next); err != nil {
+		if status, err := apiJSON("GET", "/v1/access-requests/"+escapeSegment(id), nil, &next); err != nil {
+			if usesSocket() && status == http.StatusNotFound {
+				return errors.New("this request is no longer available to this socket. Check phoenix whoami and ask again if needed")
+			}
 			fmt.Fprintf(os.Stderr, "  poll error: %v\n", err)
 			continue
 		}
@@ -488,6 +525,44 @@ func cmdWhoami(args []string) error {
 	return nil
 }
 
+// callerOrigin is how a caller of a machine's local service came in: its socket,
+// or the rule that recognized it. Empty for one with a token.
+type callerOrigin struct {
+	Machine string `json:"machine"`
+	Socket  string `json:"socket"`
+	Rule    string `json:"rule"`
+	UID     uint32 `json:"uid"`
+	Login   string `json:"login"`
+	Program string `json:"program"`
+	Folder  string `json:"folder"`
+}
+
+// suffix identifies it to approvers without changing bearer output.
+func (o callerOrigin) suffix() string {
+	out := ""
+	switch {
+	case o.Socket != "":
+		out = " socket=" + cleanServerText(o.Socket)
+	case o.Rule != "":
+		for _, f := range [][2]string{{"rule", o.Rule}, {"login", o.login()}, {"program", o.Program}, {"folder", o.Folder}} {
+			if f[1] != "" {
+				out += " " + f[0] + "=" + strconv.Quote(cleanServerText(f[1]))
+			}
+		}
+	default:
+		return ""
+	}
+	return out + " machine=" + cleanServerText(o.Machine)
+}
+
+// login is the login's name, or its number where it has none.
+func (o callerOrigin) login() string {
+	if o.Login == "" {
+		return strconv.FormatUint(uint64(o.UID), 10)
+	}
+	return o.Login
+}
+
 // cmdPending lists access requests waiting for a human. If the caller may
 // not see them, that is reported, not fatal.
 func cmdPending(args []string) error {
@@ -504,7 +579,7 @@ func cmdPending(args []string) error {
 		fmt.Println("  none")
 	}
 	for _, r := range reqs.Requests {
-		fmt.Printf("  %s  agent=%s %s ttl=%s expires=%s\n", cleanServerText(r.ID), cleanServerText(r.Agent),
+		fmt.Printf("  %s  agent=%s%s %s ttl=%s expires=%s\n", cleanServerText(r.ID), cleanServerText(r.Agent), r.suffix(),
 			cleanServerText(r.Action), cleanServerText(r.RequestedTTL), cleanServerText(r.ExpiresAt))
 		for _, p := range r.Paths {
 			fmt.Printf("      %s\n", cleanPath(p))
@@ -585,6 +660,9 @@ func cmdApproveAccess(args []string) error {
 	}
 	if rq.Status != "pending" {
 		return fmt.Errorf("request %s is already %s", id, cleanServerText(rq.Status))
+	}
+	if rq.Action == "look" && uses == 0 {
+		uses = 1 // the only answer the server takes
 	}
 	fmt.Fprint(os.Stderr, approvalPrompt(rq, paths, ttl, uses))
 	if !yes {
@@ -677,7 +755,18 @@ func approvalPrompt(rq accessRequestView, keep []string, ttl string, uses int64)
 	var b strings.Builder
 	fmt.Fprintf(&b, "\nAccess request %s\n", cleanServerText(rq.ID))
 	fmt.Fprintf(&b, "  Agent:   %s (%s from %s)\n", cleanServerText(rq.Agent), cleanServerText(rq.AuthMethod), cleanServerText(rq.SourceIP))
-	fmt.Fprintf(&b, "  Action:  %s\n", cleanServerText(rq.Action))
+	if rq.Socket != "" {
+		fmt.Fprintf(&b, "  Socket:  %s on %s\n", cleanServerText(rq.Socket), cleanServerText(rq.Machine))
+	}
+	if rq.Rule != "" {
+		fmt.Fprintf(&b, "  Seen as: login %s on %s, program %s in %s (rule %s)\n", cleanServerText(rq.login()), cleanServerText(rq.Machine), orDash(rq.Program), orDash(rq.Folder), cleanServerText(rq.Rule))
+		fmt.Fprintln(&b, "           Everything that rule covers can use this. "+nameTagNote)
+	}
+	if rq.Action == "look" {
+		fmt.Fprintln(&b, "  Action:  SEE the value; it then stays in the agent's conversation history")
+	} else {
+		fmt.Fprintf(&b, "  Action:  %s\n", cleanServerText(rq.Action))
+	}
 	fmt.Fprintln(&b, "  Paths:")
 	for _, p := range rq.Paths {
 		mark := "+"
@@ -757,7 +846,7 @@ func cmdGrants(args []string) error {
 		if len(args) != 2 || !grantIDPattern.MatchString(args[1]) {
 			return fmt.Errorf("usage: phoenix grants revoke <gnt_id>")
 		}
-		if err := requireBootstrapAuth(); err != nil {
+		if err := requireRequestAuth(); err != nil {
 			return err
 		}
 		if _, err := apiJSON("POST", "/v1/grants/"+escapeSegment(args[1])+"/revoke", nil, nil); err != nil {
@@ -773,12 +862,15 @@ func cmdGrants(args []string) error {
 			q.Set("include", "inactive")
 		case args[i] == "--agent" && i+1 < len(args):
 			i++
+			if usesSocket() {
+				return errors.New("a socket can only list its own grants. Run phoenix grants without --agent")
+			}
 			q.Set("agent", args[i])
 		default:
 			return fmt.Errorf("usage: phoenix grants [--all] [--agent <name>] | phoenix grants revoke <gnt_id>")
 		}
 	}
-	if err := requireBootstrapAuth(); err != nil {
+	if err := requireRequestAuth(); err != nil {
 		return err
 	}
 	path := "/v1/grants"
@@ -804,8 +896,8 @@ func cmdGrants(args []string) error {
 		if u := usesLeftText(g.MaxUses, g.UsesLeft); u != "" {
 			left = "  (" + u + ")"
 		}
-		fmt.Printf("%s  %-8s  agent=%s  %s  expires=%s  uses=%d  last=%s%s\n", cleanServerText(g.ID), cleanServerText(g.State),
-			cleanServerText(g.Agent), cleanServerText(g.Action), cleanServerText(g.ExpiresAt), g.UseCount, cleanServerText(last), left)
+		fmt.Printf("%s  %-8s  agent=%s%s  %s  expires=%s  uses=%d  last=%s%s\n", cleanServerText(g.ID), cleanServerText(g.State),
+			cleanServerText(g.Agent), g.suffix(), cleanServerText(g.Action), cleanServerText(g.ExpiresAt), g.UseCount, cleanServerText(last), left)
 		for _, p := range g.Paths {
 			fmt.Printf("    %s\n", cleanPath(p))
 		}

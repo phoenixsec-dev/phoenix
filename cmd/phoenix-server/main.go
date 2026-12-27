@@ -35,6 +35,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/machine"
 	"github.com/phoenixsec/phoenix/internal/op"
 	"github.com/phoenixsec/phoenix/internal/policy"
+	"github.com/phoenixsec/phoenix/internal/recognize"
 	"github.com/phoenixsec/phoenix/internal/session"
 	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/sshca"
@@ -62,7 +63,7 @@ func main() {
 	flag.String("passphrase", "", "Removed: use --passphrase-stdin or PHOENIX_MASTER_PASSPHRASE")
 	protectKey := flag.Bool("protect-key", false, "Add, change, or remove passphrase on existing master key")
 	hashPassword := flag.Bool("hash-password", false, "Generate a bcrypt hash for dashboard password_hash config")
-	checkConfig := flag.Bool("check-config", false, "Check the config file, the policy file and HTTPS certificate it names, then exit without starting")
+	checkConfig := flag.Bool("check-config", false, "Check the config, required data files, policy and HTTPS certificate, then exit without starting")
 	printListen := flag.Bool("print-listen", false, "Print server.listen from the config, as the server reads it, then exit (for install scripts)")
 	reissueCert := flag.Bool("reissue-cert", false, "Re-issue the server TLS certificate with new SANs")
 	passkeyCode := flag.Bool("passkey-code", false, "Print a one-time code for adding a dashboard passkey (as root or the server's own account), then exit")
@@ -195,7 +196,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("not starting: %v", err)
 	}
-	var read dataThere // what the opens below read
 
 	// Before anything is opened: opening a data file can already write to it.
 	locks, err := lockDataFiles(cfg, log.Printf)
@@ -229,11 +229,10 @@ func main() {
 		log.Printf("  Backend: 1password (vault=%s, cache=%s)", cfg.OnePassword.Vault, cacheTTL)
 
 	default: // "file"
-		s, keyProvider, storeRead, err := openFileStore(cfg, there.store, func() (string, error) { return crypto.ReadPassphrase(*passphraseStdin) })
+		s, keyProvider, err := openFileStore(cfg, func() (string, error) { return crypto.ReadPassphrase(*passphraseStdin) })
 		if err != nil {
 			log.Fatalf("%v", err)
 		}
-		read.store = storeRead
 		mk := keyProvider.MasterKey()
 		sessionSigningKey, err = session.DeriveSigningKey(mk)
 		crypto.ZeroBytes(mk)
@@ -249,8 +248,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("%v", err)
 	}
-	read.machines = machinesRead
-	if err := recheckData(cfg, read); err != nil { // before anything is written
+	if err := recheckData(cfg, machinesRead); err != nil { // before anything is written
 		log.Fatalf("not starting: %v", err)
 	}
 
@@ -301,6 +299,7 @@ func main() {
 		return settings.FeaturesWithPush(cfg, switches, shownConfig, devices.Enabled(true), devices.Enabled(false))
 	}
 	srv.SetSettings(switches, features)
+	srv.SetUseWithoutSeeing(cfg.Agents.UseWithoutSeeing)
 
 	// Initialize session identity if enabled
 	var sessionStore *session.Store
@@ -342,6 +341,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("opening grant store: %v", err)
 	}
+	srv.SetMachineStore(machines) // grant cleanup checks the live socket mappings
+	callerRules, err := openCallerRules(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv.SetCallerRules(callerRules)
 	srv.SetGrantStore(grantStore)
 	srv.SetAccessRequests(cfg.AccessRequestsSettings())
 	grantCtx, stopGrants := context.WithCancel(context.Background())
@@ -364,7 +369,6 @@ func main() {
 	logNotifyToken(cfg)
 	// Machines that run the local service. Always on: where --init did not make
 	// the file, adding the first machine does.
-	srv.SetMachineStore(machines)
 	go machines.Run(grantCtx, time.Minute)
 	if cfg.SSHCAEnabled() {
 		ca, created, err := sshca.LoadOrCreate(cfg.SSHCAKeyPath())
@@ -395,6 +399,7 @@ func main() {
 			Access:          srv,
 			Changes:         srv,
 			Machines:        machines,
+			CallerRules:     callerRules,
 			Notify:          srv,
 			Push:            devices,
 			PushDisabled:    !cfg.WebPushAllowed(),
@@ -435,42 +440,46 @@ func main() {
 }
 
 // openFileStore loads the master key, asking passphrase for one if it is
-// protected, and opens the store with it. storeThere is whether the store file
-// was there before that: then it must still be when it is read, because the wait
-// for a passphrase can be long and a file gone by then is not an empty store.
-// read is false for a store that is empty because there was no file.
-func openFileStore(cfg *config.Config, storeThere bool, passphrase func() (string, error)) (s *store.Store, provider *crypto.FileKeyProvider, read bool, err error) {
+// protected. Require the file at read time too, even after a long wait.
+func openFileStore(cfg *config.Config, passphrase func() (string, error)) (s *store.Store, provider *crypto.FileKeyProvider, err error) {
 	if p := cfg.Crypto.Provider; p != "file" && p != "" {
-		return nil, nil, false, fmt.Errorf("unknown crypto provider: %q (supported: file)", p)
+		return nil, nil, fmt.Errorf("unknown crypto provider: %q (supported: file)", p)
 	}
 	var pass string
 	key, err := crypto.LoadMasterKey(cfg.Store.MasterKey)
 	if err == crypto.ErrPassphraseRequired {
 		if pass, err = passphrase(); err != nil {
-			return nil, nil, false, fmt.Errorf("master key is passphrase-protected: %w", err)
+			return nil, nil, fmt.Errorf("master key is passphrase-protected: %w", err)
 		}
 		if key, err = crypto.LoadMasterKeyWithPassphrase(cfg.Store.MasterKey, pass); err != nil {
-			return nil, nil, false, fmt.Errorf("decrypting master key: %w", err)
+			return nil, nil, fmt.Errorf("decrypting master key: %w", err)
 		}
 	} else if err != nil {
-		return nil, nil, false, fmt.Errorf("loading master key: %w", err)
+		return nil, nil, fmt.Errorf("loading master key: %w", err)
 	}
 	if provider, err = crypto.NewFileKeyProvider(key); err != nil {
-		return nil, nil, false, fmt.Errorf("creating key provider: %w", err)
+		return nil, nil, fmt.Errorf("creating key provider: %w", err)
 	}
 	if pass != "" {
 		provider.SetPassphrase(pass)
 	}
 	s, err = store.NewExisting(cfg.Store.Path, provider)
-	read = true
-	if !storeThere && errors.Is(err, os.ErrNotExist) {
-		s, err = store.NewWithProvider(cfg.Store.Path, provider)
-		read = false
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, missingStore(cfg.Store.Path, err)
 	}
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("initializing store: %w", err)
+		return nil, nil, fmt.Errorf("initializing store: %w", err)
 	}
-	return s, provider, read, nil
+	return s, provider, nil
+}
+
+// openCallerRules opens the rules that recognize a caller by its program. No
+// file is no rules, which lets nobody in.
+func openCallerRules(cfg *config.Config) (*recognize.Store, error) {
+	if err := cfg.ValidateCallerRulesPath(); err != nil {
+		return nil, fmt.Errorf("opening caller rules: %w", err)
+	}
+	return recognize.Open(cfg.CallerRulesPath())
 }
 
 // openAccess opens the access list and the machine records, which must still be
@@ -495,20 +504,13 @@ func openAccess(cfg *config.Config, there dataThere) (a *acl.ACL, machines *mach
 	return a, machines, read, nil
 }
 
-// recheckData checks again for missing data once all of it is open, before
-// anything is written: a file that was not there is empty only if the audit log
-// still says so. The log may have come back since the first check, for example
-// during the wait for a passphrase. So may a file that was opened as empty (read
-// says which were not): the next write would take its place.
-func recheckData(cfg *config.Config, read dataThere) error {
+// recheckData checks for lost files and newly visible audit history before
+// serving. A machines file that appeared after opening empty must be read too.
+func recheckData(cfg *config.Config, machinesRead bool) error {
 	if _, err := refuseMissingData(cfg); err != nil {
 		return err
 	}
-	// Looked at after that, not in it: reading the log can take long.
-	if cfg.Backend() == "file" && !read.store && !missing(cfg.Store.Path) {
-		return fmt.Errorf("store.path: %s was not there when it was read and now is. Start again", cfg.Store.Path)
-	}
-	if !read.machines && !missing(cfg.MachineStorePath()) {
+	if !machinesRead && !missing(cfg.MachineStorePath()) {
 		return fmt.Errorf("machines file: %s was not there when it was read and now is. Start again", cfg.MachineStorePath())
 	}
 	return nil
@@ -575,7 +577,7 @@ func listenAddress(configFlag string) (string, error) {
 }
 
 // runCheckConfig is --check-config: it runs the same checks startup does on
-// the config file, the policy file, the ACL file and the HTTPS certificate,
+// the config, required data files, policy and HTTPS certificate,
 // without opening the store or binding any port, so an operator can check a
 // config (including one with removed settings) before deploying a new
 // version. Every file is checked, so one run lists every problem.
@@ -618,6 +620,9 @@ func runCheckConfig(path string) error {
 		errs = append(errs, err)
 	} else if list, _ := m.List(); len(list) > 0 {
 		fmt.Printf("machines OK: %s (%d machines)\n", cfg.MachineStorePath(), len(list))
+	}
+	if _, err := openCallerRules(cfg); err != nil {
+		errs = append(errs, err)
 	}
 	if _, err := loadHTTPSListener(cfg.HTTPSListener); err != nil {
 		errs = append(errs, err)
@@ -728,9 +733,9 @@ func refuseExisting(dir, configPath string) error {
 	}
 	paths := []string{initConfigPath(dir, configPath)}
 	// A new install must never inherit another owner's passkeys, waiting
-	// one-time code or devices that would receive its notifications.
-	for _, name := range []string{"master.key", "store.json", "acl.json", "machines.json", "policy.json", "changes.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key",
-		"dashboard-passkeys.json", "dashboard-passkey-code.json", "dashboard-push.json"} {
+	// one-time code, devices that would receive its notifications or switches.
+	for _, name := range []string{"master.key", "store.json", "acl.json", "machines.json", "caller-rules.json", "policy.json", "changes.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key",
+		"dashboard-passkeys.json", "dashboard-passkey-code.json", "dashboard-push.json", "dashboard-settings.json"} {
 		paths = append(paths, filepath.Join(dir, name))
 	}
 	for _, path := range paths {
@@ -825,6 +830,11 @@ func runInit(dir string, opts initOptions) error {
 	}); err != nil {
 		return fmt.Errorf("adding admin agent: %w", err)
 	}
+	// A person uses this one, so it may read values (use_without_seeing).
+	person := "person"
+	if _, err := a.SetLabels("admin", acl.LabelChange{Kind: &person}); err != nil {
+		return fmt.Errorf("labelling admin agent: %w", err)
+	}
 	if err := a.Save(); err != nil {
 		return fmt.Errorf("saving ACL: %w", err)
 	}
@@ -900,6 +910,12 @@ func runInit(dir string, opts initOptions) error {
 	cfg.Dashboard.PasskeyOrigin = opts.PasskeyOrigin
 	pingOn := true // the default, written out so the owner sees the setting
 	cfg.Dashboard.NotifyOnReveal = &pingOn
+	// Agents use secrets without seeing them from the first start. On the
+	// Settings page and not in the config, so it can be switched live; an
+	// upgraded install has neither and stays as it was.
+	if err := settings.Open(cfg.SettingsStorePath()).Set(settings.UseWithoutSeeing, true); err != nil {
+		return fmt.Errorf("saving settings: %w", err)
+	}
 
 	cfgData, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

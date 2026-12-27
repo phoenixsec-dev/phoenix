@@ -36,7 +36,8 @@
 <input type="hidden" name="_csrf" value="{{.CSRF}}">
 <h3 class="rq-question">{{.Question}}</h3>
 {{if .Machine}}<div class="rq-root">root login on <strong>{{.Machine}}</strong><div class="rq-sub">Once issues one certificate. It can log in until its time ends ({{.OnceWithin}}) or you revoke it.</div></div>{{end}}
-<div class="rq-who"><span>{{.Agent}} from <span class="mono">{{.SourceIP}}</span></span><span class="rq-left">asked {{localTime .AskedAt}}<span class="rq-until" data-until="{{.ExpiresAt.Unix}}">until {{localTime .ExpiresAt}}</span></span></div>
+{{if .Look}}<div class="rq-root">wants to <strong>see</strong> the value<div class="rq-sub">It then stays in the agent's conversation history, wherever that is kept. To only use a secret, an agent does not need this.</div></div>{{end}}
+<div class="rq-who"><span>{{.Agent}}{{if .Origin.Socket}} via socket <strong>{{.Origin.Socket}}</strong> on <strong>{{.Origin.Machine}}</strong>{{else if .Origin.Rule}}, seen as <strong>{{.Origin.Via}}</strong>{{with .Origin.Folder}} in <span class="mono path-full">{{.}}</span>{{end}}{{end}} from <span class="mono">{{.SourceIP}}</span></span><span class="rq-left">asked {{localTime .AskedAt}}<span class="rq-until" data-until="{{.ExpiresAt.Unix}}">until {{localTime .ExpiresAt}}</span></span></div>
 <div class="rq-reason"><span class="rq-label">Agent says (not verified)</span>{{.Reason}}</div>
 <div data-card-key>
 {{if .NewKey}}<div class="rq-key"><strong>Brings a new key.</strong> Any yes also registers it as {{.Agent}}'s key for sealed secrets: <span class="mono path-full">{{.NewKey}}</span></div><input type="hidden" name="key" value="{{.NewKey}}">{{end}}
@@ -44,7 +45,7 @@
 {{if .KeyBlocked}}<div class="rq-problem">{{.KeyBlocked}}</div>{{end}}
 </div>
 {{range .Problems}}<div class="rq-problem">{{.}}</div>{{end}}
-{{if .RequestOnly}}<div class="rq-sub">Request-only: no agent reads {{if gt (len .Paths) 1}}a secret marked so{{else}}this secret{{end}} on its own permissions. Approving here, once or for a time, is the only way in, so there is no Always.</div>{{end}}
+{{if .RequestOnly}}<div class="rq-sub">Request-only: no agent reads {{if gt (len .Paths) 1}}a secret marked so{{else}}this secret{{end}} on its own permissions. Approving here{{if not .Look}}, once or for a time,{{end}} is the only way in, so there is no Always.</div>{{end}}
 {{if not .Machine}}
 <div class="rq-paths">
 {{$many := gt (len .Paths) 1}}
@@ -52,6 +53,7 @@
 <label class="rq-path">{{if $many}}<input type="checkbox" name="path" value="{{.Path}}" checked>{{else}}<input type="hidden" name="path" value="{{.Path}}">{{end}}<span class="mono path-full">{{.Path}}</span>
 {{if .Missing}}<span class="flag flag-warn">does not exist</span>{{end}}
 {{if .Hidden}}<span class="flag flag-warn">hidden from this agent</span>{{end}}
+{{if .HiddenAll}}<span class="flag flag-warn">hidden from agents</span>{{end}}
 {{if .AlreadyAllowed}}<span class="flag flag-ttl">already allowed</span>{{end}}
 {{if .RequestOnly}}<span class="flag flag-warn">request-only</span>{{end}}
 </label>
@@ -61,21 +63,21 @@
 <div class="rq-buttons">
 <button type="submit" name="choice" value="no" formnovalidate class="btn rq-no">No</button>
 <button type="submit" name="choice" value="once" formnovalidate class="btn rq-yes">Once</button>
-<button type="submit" name="choice" value="time" formnovalidate class="btn rq-yes">{{.QuickLabel}}</button>
+{{if not .Look}}<button type="submit" name="choice" value="time" formnovalidate class="btn rq-yes">{{.QuickLabel}}</button>{{end}}
 {{if .AlwaysOK}}<button type="submit" name="choice" value="always" formnovalidate class="btn rq-always">Always</button>{{end}}
 </div>
 <details class="rq-more">
 <summary>More</summary>
-<div class="rq-limits"><label>Up to <select name="ttl" class="input input-sm">{{range .TTLs}}<option value="{{.}}" selected>{{.}}</option>{{end}}</select></label>
+{{if not .Look}}<div class="rq-limits"><label>Up to <select name="ttl" class="input input-sm">{{range .TTLs}}<option value="{{.}}" selected>{{.}}</option>{{end}}</select></label>
 <label>or <input type="number" name="uses" min="1" max="1000" placeholder="any" class="input input-sm rq-uses"> uses</label>
-<button type="submit" name="choice" value="custom" class="btn btn-sm rq-yes">Allow this</button></div>
+<button type="submit" name="choice" value="custom" class="btn btn-sm rq-yes">Allow this</button></div>{{end}}
 <label class="rq-notefield">Note with a No <input type="text" name="note" maxlength="300" class="input input-sm" placeholder="Optional, the agent sees it"></label>
 <ul class="rq-facts">
 <li>Once: {{if .Machine}}one login certificate, good for up to{{else}}one read of each secret, within{{end}} {{.OnceWithin}}.</li>
 {{if .AlwaysOK}}<li>Always: puts read access to exactly {{if gt (len .Paths) 1}}these paths{{else}}this path{{end}} on {{.Agent}}'s access list, from any machine and without the sealed-only rule, until you remove it here.</li>{{end}}
 {{if .Delivery}}<li>{{.Delivery}}</li>{{end}}
 {{range .Attest}}<li><span class="mono path-full">{{.Path}}</span> needs {{.Requirement}}: <strong>{{.Status}}</strong> (never waived)</li>{{end}}
-<li>Asked with a {{.AuthMethod}} token. Other requests in the day before: {{.RecentAsks}}, answered No: {{.RecentNos}}.</li>
+<li>{{if .Origin.Socket}}Only this socket can use the approval.{{else if .Origin.Rule}}Every program that rule {{.Origin.Rule}} covers can use the approval, for that login on that machine. If the rule goes by program or folder, that is a name tag and not a wall: whatever runs as that login can get it.{{else}}Asked with a {{.AuthMethod}} token.{{end}} Other requests in the day before: {{.RecentAsks}}, answered No: {{.RecentNos}}.</li>
 <li>Taking access back later does not recall a value already handed over.</li>
 </ul>
 </details>
@@ -109,7 +111,7 @@
 {{if .Active}}
 <div class="rq-list">
 {{range .Active}}
-<div class="rq-row"><div class="rq-row-main"><strong>{{.Agent}}</strong> <span class="mono path-full">{{.What}}</span>
+<div class="rq-row"><div class="rq-row-main"><strong>{{.Agent}}</strong>{{if .Origin.Socket}} via {{.Origin.Socket}} on {{.Origin.Machine}}{{else if .Origin.Rule}}, {{.Origin.Via}}{{end}} <span class="mono path-full">{{.What}}</span>
 <div class="rq-sub">{{if .Revoked}}<span class="text-red">revoked but maybe not saved; revoke again</span> &middot; {{end}}ends {{localTime .ExpiresAt}}<span class="rq-until" data-until="{{.ExpiresAt.Unix}}"></span> &middot; uses: {{.Uses}}{{if not .LastUsed.IsZero}} &middot; last {{localTime .LastUsed}}{{end}} &middot; by {{.By}}</div></div>
 <form method="POST" action="/dashboard/requests/grants/{{.ID}}/revoke"><input type="hidden" name="_csrf" value="{{.CSRF}}"><button type="submit" class="btn btn-sm btn-revoke">Revoke</button></form></div>
 {{end}}

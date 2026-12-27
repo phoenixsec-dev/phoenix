@@ -62,6 +62,11 @@ func serveListeners(primary *http.Server, optional *httpsListener, logf func(str
 	if err != nil {
 		return err
 	}
+	return serveBoundListeners(primary, listener, optional, logf)
+}
+
+// serveBoundListeners serves the reserved primary socket even if HTTPS cannot start.
+func serveBoundListeners(primary *http.Server, listener net.Listener, optional *httpsListener, logf func(string, ...any)) error {
 	defer listener.Close()
 
 	if optional != nil {

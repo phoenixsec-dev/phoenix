@@ -53,8 +53,13 @@ func TestRevokedGrantIsOnlyReRequestedWhenAsked(t *testing.T) {
 // Approval status must not land on stdout, which belongs to the remote command.
 func TestApprovalSummaryCanGoToAnyWriter(t *testing.T) {
 	var b strings.Builder
-	fprintRequest(&b, accessRequestView{ID: "req_1", Status: "approved", Action: "ssh_login", NextStep: "use_exec", GrantedPaths: []string{"ssh/lab1"}})
-	if !strings.Contains(b.String(), "phoenix ssh lab1 -- <command>") {
+	rq := accessRequestView{ID: testReqID, Status: "approved", Action: "ssh_login", NextStep: "use_exec", GrantedPaths: []string{"ssh/lab1"}}
+	if strings.Contains(requestNextHint(rq), "--request-id") {
+		t.Fatal("old server cannot sign by request")
+	}
+	rq.SSHSignByRequest = true
+	fprintRequest(&b, rq)
+	if !strings.Contains(b.String(), "phoenix ssh lab1 --request-id "+testReqID+" -- <command>") {
 		t.Fatalf("summary = %q", b.String())
 	}
 }
@@ -187,5 +192,34 @@ func TestSSHListIgnoresRole(t *testing.T) {
 	})
 	if got := calls.String(); got != "GET /v1/ssh/machines" || !strings.Contains(out, "approved until") {
 		t.Fatalf("calls:\n%s\nout:\n%s", got, out)
+	}
+}
+
+// TestSSHRequestOnly checks that asking never signs, polls or runs a command,
+// and that a server without request-specific signing gets no second try.
+func TestSSHRequestOnly(t *testing.T) {
+	var calls callLog
+	useMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.add(r)
+		if r.URL.Path == "/v1/ssh/request" {
+			w.Write([]byte(`{"id":"` + testReqID + `","status":"pending","paths":["ssh/lab1"],"action":"ssh_login","next_step":"wait"}`))
+			return
+		}
+		http.NotFound(w, r)
+	})
+	out, err := runCmd(t, cmdSSH, "lab1", "--request-only", "--reason", "deploy")
+	if err != nil || !strings.Contains(out, testReqID) || strings.Contains(calls.String(), "\n") {
+		t.Fatalf("request: %v, calls %s", err, calls.String())
+	}
+	if _, err := sshCertificate(sshArgs{machine: "lab1", requestID: testReqID}, "pk"); err == nil || !strings.Contains(err.Error(), "--request-id") {
+		t.Fatal("old server accepted")
+	}
+	if log := calls.String(); strings.Count(log, "\n") != 1 || !strings.Contains(log, "POST /v1/ssh/sign/"+testReqID) {
+		t.Fatalf("unexpected fallback: %s", log)
+	}
+	for _, args := range [][]string{{"lab1", "--request-only"}, {"lab1", "--request-only", "-r", "why", "--", "id"}, {"lab1", "--request-id", "bad"}, {"lab1", "--request-id", testReqID, "--ask-again"}, {"lab1", "--request-id", testReqID, "--reason", "more"}} {
+		if _, err := parseSSHArgs(args); err == nil {
+			t.Errorf("accepted %v", args)
+		}
 	}
 }

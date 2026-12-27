@@ -15,12 +15,13 @@ To run against a local dev server:
 import json
 import os
 import unittest
+from pathlib import Path
 
-from phoenix_secrets import PhoenixClient
-from phoenix_secrets.client import PhoenixError
+from phoenix_secrets import PhoenixClient, PhoenixError
 
 # Not in a test body: a failure report shows those.
 _TOKEN = "fake-token"
+_DENIALS = json.loads((Path(__file__).parents[2] / "testdata/denials.json").read_text())
 
 
 def _has_server():
@@ -118,6 +119,53 @@ class TestClientUnit(unittest.TestCase):
     def test_resolve_error_without_error_codes_unchanged(self):
         err = self._resolve_error({"values": {}, "errors": {"phoenix://a/b": "secret not found"}})
         self.assertEqual(str(err), "secret not found")
+
+    def test_resolve_denial_fields(self):
+        """Replay lookEnv's /v1/resolve replies and synthetic compatibility cases."""
+        import io
+        from unittest import mock
+        from urllib.error import HTTPError
+
+        ref = "phoenix://dev/db"
+        client = PhoenixClient(server="http://localhost")
+        with mock.patch("phoenix_secrets.client.urlopen") as send:
+            send.return_value = io.BytesIO(json.dumps(_DENIALS["resolve"]).encode())
+            with self.assertRaises(PhoenixError) as caught:
+                client.resolve(ref)
+            err = caught.exception
+            self.assertEqual((err.status, err.code, err.next_step), (0, "USE_OR_ASK", "use_exec"))
+            self.assertEqual(err.detail, _DENIALS["resolve"]["errors"][ref])
+
+            body = _DENIALS["unauthorized"]
+            send.side_effect = HTTPError("http://localhost/v1/resolve", 401, "", {},
+                                         io.BytesIO(json.dumps(body).encode()))
+            with self.assertRaises(PhoenixError) as caught:
+                client.resolve(ref)
+            err = caught.exception
+            self.assertEqual(err.status, 401)
+            for key in ("code", "detail", "next_step", "remediation"):
+                self.assertEqual(getattr(err, key), body[key])
+            self.assertNotIn(err.remediation, str(err))
+
+    def test_resolve_compatibility(self):
+        """Preserve unknown codes and leave absent steps unset."""
+        from unittest import mock
+
+        body = _DENIALS["compatibility"]
+        future, old = "phoenix://dev/future", "phoenix://dev/old"
+        client = PhoenixClient(server="http://localhost")
+        with mock.patch.object(client, "_request", return_value=body):
+            result = client.resolve_batch([future, old])
+            self.assertEqual(result["error_codes"], body["error_codes"])
+            for ref in (future, old):
+                with self.assertRaises(PhoenixError) as caught:
+                    client.resolve(ref)
+                err = caught.exception
+                denial = result["error_codes"][ref]
+                for key in ("code", "next_step", "remediation"):
+                    self.assertEqual(getattr(err, key), denial.get(key))
+                self.assertEqual(err.detail, denial.get("detail") or result["errors"][ref])
+                self.assertIn(result["errors"][ref], str(err))
 
     def test_server_text_is_sanitized(self):
         hostile = "a\x1b[2Jb\x1b]52;c;Zm9v\x07c\u202ed\u200be\nf"

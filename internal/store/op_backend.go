@@ -134,6 +134,12 @@ func (b *OPBackend) List(prefix string) ([]string, error) {
 	return b.list(prefix, nil)
 }
 
+// ListExcept is List without the items that skip names by title. Their fields
+// are never fetched, so one that can't be read does not fail the listing.
+func (b *OPBackend) ListExcept(prefix string, skip func(title string) bool) ([]string, error) {
+	return b.list(prefix, func(title string) bool { return !skip(title) })
+}
+
 // ListForPaths limits an approval lookup to the selected items while
 // sharing one item listing, even when caching is off.
 func (b *OPBackend) ListForPaths(paths []string) ([]string, error) {
@@ -142,18 +148,19 @@ func (b *OPBackend) ListForPaths(paths []string) ([]string, error) {
 		title, _, _ := strings.Cut(path, "/")
 		titles[title] = true
 	}
-	return b.list("", titles)
+	return b.list("", func(title string) bool { return titles[title] })
 }
 
-// list fetches fields only for title groups that can match the selection.
-func (b *OPBackend) list(prefix string, titles map[string]bool) ([]string, error) {
+// list fetches fields only for title groups that can match the selection. A nil
+// want takes every title.
+func (b *OPBackend) list(prefix string, want func(title string) bool) ([]string, error) {
 	idx, err := b.index()
 	if err != nil {
 		return nil, err
 	}
 	var paths []string
 	for title, group := range idx.groups {
-		if titles != nil && !titles[title] {
+		if want != nil && !want(title) {
 			continue
 		}
 		if !strings.HasPrefix(title+"/", prefix) && !strings.HasPrefix(prefix, title+"/") {

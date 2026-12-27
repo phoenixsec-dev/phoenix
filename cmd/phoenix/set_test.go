@@ -113,3 +113,32 @@ func TestMaskedPreview(t *testing.T) {
 		}
 	}
 }
+
+// TestSetProtection exercises both HTTP write methods and the server's identity check.
+func TestSetProtection(t *testing.T) {
+	s := newLookServer(t, false)
+	set := func(flags ...string) error {
+		withStdin(t, "synthetic input")
+		_, err := runCmd(t, cmdSet, append([]string{"app/new", "--value-stdin", "-d", "example"}, flags...)...)
+		return err
+	}
+	if err := set(); err != nil {
+		t.Fatal(err)
+	}
+	if err := set(); err == nil || !strings.Contains(err.Error(), "--overwrite") {
+		t.Fatal("missing replacement warning")
+	}
+	if err := set("--overwrite"); err != nil {
+		t.Fatal(err)
+	}
+	if err := set("--new", "--overwrite"); err == nil {
+		t.Fatal("accepted conflicting options")
+	}
+	s.srv.SetUseWithoutSeeing(false)
+	if err := set(); err != nil {
+		t.Fatal(err)
+	}
+	if err := set("--new"); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatal("create-only write failed to protect a secret")
+	}
+}

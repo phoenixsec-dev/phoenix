@@ -7,7 +7,7 @@ from this IP, may read this path until a clock runs out or its uses are spent,
 whichever comes first. A human can revoke it at any time. Every step is in the audit log.
 
 A grant holds no secret and no token. The agent keeps using its own identity
-(its bearer token). **Session tokens
+(its bearer token or [local service socket](local-service.md#ask-for-temporary-access)). **Session tokens
 (`phxs_`) can never request or use a grant.** No session roles are needed.
 
 Humans decide on the dashboard (`/dashboard/requests`) or, for identities
@@ -42,10 +42,10 @@ Upgraded installs have no `access_requests` block, which means **off**.
    warns at startup if nobody can approve.
 3. Restart the server. Settings are read at startup.
 
-An agent needs only its token. Its first request makes and brings its seal key;
-see [The agent's key](#the-agents-key).
+With a bearer token, the first request makes and brings a seal key.
+See [The agent's key](#the-agents-key). A socket uses the admin-registered key.
 
-Check it with `phoenix whoami` as the agent: the `Requests:` line shows
+Check it with `phoenix whoami` when using a token: the `Requests:` line shows
 `enabled=true` and whether the seal key is registered.
 
 ## Configuration
@@ -154,7 +154,7 @@ The agent's CLI commands:
 
 | Command | Does |
 |---|---|
-| `phoenix request <path>... --reason "..." [--ttl 30m] [--wait]` | File a request. `--wait` polls every 5s and exits non-zero on deny/expiry |
+| `phoenix request <path>... --reason "..." [--look] [--ttl 30m] [--wait]` | File a request. `--look`: to see the value, not only use it. `--wait` polls every 5s and exits non-zero on deny/expiry |
 | `phoenix request status <req_id>` | State plus the exact next command |
 | `phoenix whoami` | Identity, ACL rules, active grants, pending requests |
 | `phoenix grants` | Your grants |
@@ -176,6 +176,21 @@ MCP (`phoenix mcp-server`) has `phoenix_request_use`, `phoenix_request_status`
 and `phoenix_whoami`. None of them returns a secret value. The first two ask
 as the agent itself even when the MCP server runs with `PHOENIX_ROLE`.
 
+## Requests from a socket
+
+The server binds each request and grant to the hidden identity serial, the
+active machine enrolment and the exact socket mapping. Replacing any of them
+ends access, even if the names stay the same. Approvers see the machine and
+socket names. Only read requests are accepted, with Once or timed approval.
+For [sealed socket reads](local-service.md#ask-for-temporary-access) the admin
+registers the key and the workload sets `PHOENIX_SEAL_KEY`. The automatic
+key setup below applies to bearer tokens.
+
+A caller that a machine [recognizes](local-service.md#recognize-a-coding-agent) by its
+program has no socket of its own. Its requests and grants belong to the rule, the
+login's user number, the machine's enrolment and the identity. Everything that rule
+covers shares them, and the card says so. All else is as for a socket.
+
 ## The agent's key
 
 Approved values travel sealed to the agent's key (`require_sealed`). Nobody has
@@ -195,7 +210,7 @@ to set that up:
 | The agent runs | Private half |
 |---|---|
 | CLI (`phoenix request`, `phoenix exec`) | `~/.config/phoenix/keys/<agent>-seal.key`, mode `0600`, in a folder made `0700` |
-| MCP server (`phoenix mcp-server`) | The same file, for the account the MCP server runs as. It asks; `phoenix exec` under the same account and token uses the answer. The MCP tools themselves do not use it |
+| MCP server (`phoenix mcp-server`) | The same file, for the account the MCP server runs as. It asks; `phoenix exec` under the same account and token uses the answer. The MCP tools use it only to open an approved look |
 | A host whose home folder is read-only or not kept (plugin hosts, services, containers) | `PHOENIX_KEY_DIR=<folder>` moves it. Set it for the part that asks and for `phoenix exec`, to a folder that survives restarts and that only this agent can write. A folder others can write to is refused |
 | `PHOENIX_SEAL_KEY` is set | That file. Nothing is made; its public half is what a request brings |
 
@@ -358,12 +373,21 @@ path in `deny_paths`, no path whose address rule blocks the address that
 asked, TTL clamped to `max_grant_ttl`, `require_sealed` and
 `bind_source_ip`, the agent still exists, at most 10 active grants.
 
+## A look at a value
+
+Where agents [use secrets without seeing them](use-without-seeing.md), a request
+with action `look` (`phoenix request <path> --look`) asks to be shown the value. It
+is a request of its own kind: a yes to using a secret never shows it. The card says
+the agent wants to see the value and has only **No** and **Once**. Every yes, from the
+API too, is for one look; Always or a higher number of uses is refused
+(`ALWAYS_NOT_ALLOWED`). It can be asked wherever `read_value` can.
+
 ## Request-only secrets
 
 A policy rule with `request_only: true` makes a secret readable by agents only
 through a request: no standing permission reads it, `*:admin` included. The
 denial is `REQUEST_ONLY`, with `next_step: request_use` where the caller can ask
-from where it is (`ask_user` for a machine's local service, with requests off,
+from where it is (`ask_user` with requests off,
 or from an address a rule blocks), and a request is filed
 even when the agent's ACL allows `read_value` (it is never `ALREADY_ALLOWED`).
 The card says "Request-only" and has no Always button (only the dashboard ever
@@ -390,7 +414,7 @@ and a person's yes say *who* may read it. A yes cannot change the where, so:
   it.
 - To let a new machine read the path, change the rule:
   `phoenix policy add-source-ip '<pattern>' <address>`, which keeps the rest of
-  it. The refusal gives that exact command to an agent that may change rules. An agent with `policy: ask`
+  it. The refusal gives that exact command to an agent that may change rules (with only `ask`, not for a rule that names a hidden secret). An agent with `policy: ask`
   sends that to the Requests page as a permission change, where a person
   approves it; it is logged and `phoenix changes undo` takes it back. See
   [permission-changes.md](permission-changes.md).
@@ -404,8 +428,8 @@ and a person's yes say *who* may read it. A yes cannot change the where, so:
 ## Using a grant
 
 `phoenix exec --redact-output --env NAME=phoenix://<path> -- <command>` with
-the agent's own `PHOENIX_TOKEN` and [its key](#the-agents-key), from the
-same IP that asked. Exec resolves sealed, decrypts in its own process, and
+the same socket or bearer token that asked and [its key](#the-agents-key),
+from the same IP when address binding is on. Exec resolves sealed, decrypts in its own process, and
 gives the child the value but no Phoenix credentials. A plain `GET` or
 `resolve` without the registered seal key gets `SEALED_REQUIRED` while
 `require_sealed` is on.
@@ -599,10 +623,11 @@ own, and you set the sound there.
 
 ## Limits
 
-- Exact paths only, at most 10 per request, `read_value` only.
+- Exact paths only, at most 10 per request, `read_value` or `look` only.
 - 3 pending requests per agent, 50 pending in total.
 - 10 new requests per agent per hour.
-- 10-minute cooldown on a path after a human denies it.
+- 10-minute cooldown on a path after a human denies it. A No to using a secret also
+  covers a look at it; after a No to a look, asking to use it is still possible.
 - 10 active grants per agent (a further approval returns `GRANT_LIMIT`; the
   request stays pending).
 - Reason capped at 300 characters.
@@ -654,7 +679,7 @@ Each denial has a `code` and a `next_step`. Full table:
 | `SESSION_CANNOT_REQUEST` | Sent with a `phxs_` session token | Unset `PHOENIX_ROLE`; use the agent's own token |
 | `REQUESTS_DISABLED` (501) | `enabled` is false, the block is missing, or access requests are switched off on the Settings page | See [Turning it on](#turning-it-on) |
 | `REQUESTS_DEGRADED` (503) | The grants file could not be saved or was quarantined | Check disk space and permissions; see `GET /v1/status` |
-| `SEAL_KEY_NOT_REGISTERED` | `require_sealed` is on, the agent has no seal key and the request brought none | Update the phoenix CLI. If it says it could not keep a key, set `PHOENIX_KEY_DIR` |
+| `SEAL_KEY_NOT_REGISTERED` | `require_sealed` is on, the agent has no seal key and the request brought none | For sockets, ask the admin to register a key and set `PHOENIX_SEAL_KEY`. For tokens, update the CLI or set `PHOENIX_KEY_DIR` if it could not keep a key |
 | `SEAL_KEY_EXISTS` | The agent has a different seal key | Use the file it has (`PHOENIX_SEAL_KEY`). Lost: an admin runs `phoenix keypair generate <agent> --force` |
 | `SEAL_KEY_CONFLICT` | A request with another key from the same token is waiting | Wait for its answer. Two machines sharing a token need the same key file |
 | `SEAL_KEY_NOT_SHOWN` | The answer did not see the new key, or that another one was refused | Reload the page, or update the phoenix CLI |
@@ -667,7 +692,7 @@ Each denial has a `code` and a `next_step`. Full table:
 | `SEALED_REQUIRED` | A grant-backed read without the registered seal key | Use `phoenix exec --redact-output`, as the account that asked; exec says what is missing |
 | `ATTESTATION_REQUIRED` | The path's policy (`source_ip`, ...) was not met | A grant never waives this; meet the policy |
 | `GRANT_EXPIRED` | The grant ran out of time or uses | Request again if still needed |
-| `CREDENTIAL_CHANGED` | The agent's token was replaced after it asked | The agent asks again with its new token |
+| `CREDENTIAL_CHANGED` | The token, identity, machine enrolment or socket mapping changed | Check `phoenix whoami` and ask again using the current credential |
 | `ACL_WRITE_FAILED` | An Always could not be saved; nothing changed | Fix the disk, answer again |
 | `GRANT_REVOKED` | A human revoked it | Ask the user before requesting again |
 | `GRANT_LIMIT` | The agent has 10 active grants | Revoke some, then approve again |
@@ -693,7 +718,7 @@ except `GET /v1/whoami`, which answers for a session too, showing its scope and 
 
 | Method + path | Does |
 |---|---|
-| `POST /v1/access-requests` | `{"paths":[...],"action":"read_value","reason":"...","ttl":"30m"}` -> `201` new, `200` identical one already pending (same paths, action and address). Optional `seal_public_key`: the agent's key, registered by a yes when it has none. The answer has `new_seal_key_fingerprint` when a yes will do that |
+| `POST /v1/access-requests` | `{"paths":[...],"action":"read_value","reason":"...","ttl":"30m"}` (or `"action":"look"`) -> `201` new, `200` identical one already pending (same paths, action and address). Optional `seal_public_key`: the agent's key, registered by a yes when it has none. The answer has `new_seal_key_fingerprint` when a yes will do that |
 | `GET /v1/access-requests[?status=pending]` | Your own requests |
 | `GET /v1/access-requests/{id}` | One of yours (anything else is `404`), with `next_step` and `message` |
 | `GET /v1/grants[?include=inactive]` | Your own grants |

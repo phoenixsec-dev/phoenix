@@ -318,13 +318,17 @@ func TestResume(t *testing.T) {
 	x.write(x.p.staged(), m)
 	x.status, x.e.patient = "awaiting_confirm", 50*time.Millisecond
 	str := machine.ConfirmationString(enrID, machine.Fingerprint(crypto.HashToken(m.Key)))
-	if err := x.enrol(codeA); err == nil || len(x.hashes) != 0 || !strings.Contains(x.out.String(), str) || x.staged() == nil {
+	err := x.enrol(codeA)
+	// A timed-out poll can still reach the handler after enrol returns.
+	x.mu.Lock()
+	if err == nil || len(x.hashes) != 0 || !strings.Contains(x.out.String(), str) || x.staged() == nil {
 		t.Errorf("still waiting: %v, %v", err, x.events)
 	}
 	// The server does not know it: the redemption may never have arrived.
 	x.status = ""
+	x.mu.Unlock()
 	x.e.patient = 5 * time.Second
-	err := x.enrol(codeA)
+	err = x.enrol(codeA)
 	if err == nil || len(x.hashes) != 1 || x.hashes[0] != crypto.HashToken(m.Key) {
 		t.Errorf("unknown: %v, %d redeemed", err, len(x.hashes))
 	}

@@ -164,7 +164,8 @@ func TestConfigAllowsPageSwitchesWithin(t *testing.T) {
 	names := map[Switch]string{LiveChanges: "Changes by agents apply at once", SelfWidenLive: "Agents give themselves more at once", PermissionAlerts: "Permission change alerts",
 		Reveal: "Show and copy secrets", FindSecrets: "Find secrets", ChangeSecrets: "Add and change secrets",
 		Requests: "Access requests", Always: "Always as an answer", CLIApprovers: "Answering from the command line",
-		SealedOnly: "Sealed delivery only", SameMachine: "Same machine only",
+		UseWithoutSeeing: "Agents use secrets without seeing them",
+		SealedOnly:       "Sealed delivery only", SameMachine: "Same machine only",
 		RequestAlerts: "Request alerts", RevealAlerts: "Look alerts", ChangeAlerts: "Settings alerts", AlertNames: "Secret names in request alerts", AlertLink: "Link in alerts",
 		Sessions: "Agent sessions and roles", SSHLogins: "SSH logins", LocalService: "Local service", TrustProxies: "Reverse proxies",
 		PasskeyFallback: "Password instead of a passkey"}
@@ -189,7 +190,7 @@ func TestConfigAllowsPageSwitchesWithin(t *testing.T) {
 			t.Errorf("%s, switched: %+v", name, moved)
 		}
 		// Without the config there is nothing to switch, whatever is saved.
-		if _, ok := Features(loadConfig(t, `{}`), st, "").Find(sw); ok && sw != LocalService && sw != LiveChanges && sw != SealedOnly && sw != SameMachine {
+		if _, ok := Features(loadConfig(t, `{}`), st, "").Find(sw); ok && sw != LocalService && sw != LiveChanges && sw != SealedOnly && sw != SameMachine && sw != UseWithoutSeeing {
 			t.Errorf("%s can be switched without the config", sw)
 		}
 	}

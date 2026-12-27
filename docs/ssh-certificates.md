@@ -35,6 +35,20 @@ phoenix ssh build-1 -- sudo -n systemctl status something
 #   dashboard -> Requests -> Revoke
 ```
 
+To keep working while the person decides, ask without a command.
+
+```bash
+phoenix ssh build-1 --request-only --reason "install the firewall rules"
+phoenix request status req_...
+phoenix ssh build-1 --request-id req_... -- 'sudo -n ./install.sh'
+```
+
+Use the printed request id in both later commands. Asking returns at once,
+reusing a pending request or active approval without issuing a certificate.
+The login uses only that request's approval, even if another is available.
+If it fails, check the status, token and IP. Both flags need a server that
+supports them. The usual command still waits for approval.
+
 It uses the [request-use grant flow](access-requests.md): the same request
 limits, TTL choices, audit log and notifications. The agent must use its own
 identity (bearer token, not a `phxs_` session). A login is a grant with its own
@@ -65,6 +79,8 @@ that agent is approved for.
 
 After a revoke, `phoenix ssh` stops and says to ask the human. It will not file a
 new request by itself. If the human agrees, run it again with `--ask-again`.
+Keep that flag on retries of `--request-only` until the new request is approved,
+or check the pending request by id with `phoenix request status`.
 
 ## Server setup
 

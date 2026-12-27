@@ -148,12 +148,13 @@ type usageDelta struct {
 // Store holds requests and grants. Create one with Open; all methods are
 // safe for concurrent use.
 type Store struct {
-	opts  Options
-	fs    FS
-	sink  AuditSink
-	now   func() time.Time
-	logf  func(string, ...any)
-	exist func(string) bool
+	socketCurrent func(Origin, string, string) bool
+	opts          Options
+	fs            FS
+	sink          AuditSink
+	now           func() time.Time
+	logf          func(string, ...any)
+	exist         func(string) bool
 
 	mu         sync.Mutex // serializes every transition and Tick
 	auditDirty bool       // audit_pending shrank in memory; next save clears it on disk
@@ -497,14 +498,15 @@ func (s *Store) degradedByWrite() bool {
 // CreateInput is what the API passes to Create. Agent, SourceIP, AuthMethod
 // and CredentialFP come from authentication, never from the request body.
 type CreateInput struct {
+	Origin
 	Agent        string
 	Paths        []string
 	Action       string
 	Reason       string
 	TTL          time.Duration // 0 = DefaultGrantTTL; clamped to [1m, MaxGrantTTL]
 	SourceIP     string
-	AuthMethod   string // AuthBearer (the only method left)
-	CredentialFP string // BearerFingerprint(hash) of the agent's token
+	AuthMethod   string // AuthBearer or AuthSocket
+	CredentialFP string // token fingerprint or socket binding
 	Labels       Labels // the agent's
 	IssueFP      string // which issue of that token; tells A from A given out again after B
 	SealKey      string // the public key sent with the request; "" = none
@@ -530,6 +532,10 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 		return Request{}, false, newErr(CodeInvalidRequest, "agent is required")
 	}
 	switch in.AuthMethod {
+	case AuthSocket:
+		if !SocketMayAsk(in.Action) || in.SealKey != "" {
+			return Request{}, false, newErr(CodeInvalidRequest, "a socket can only ask to read values with its existing key")
+		}
 	case AuthBearer:
 		if in.CredentialFP == "" {
 			return Request{}, false, newErr(CodeInvalidRequest, "credential fingerprint is required")
@@ -537,7 +543,7 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 	default:
 		return Request{}, false, newErr(CodeInvalidRequest, "requests need the agent's own bearer token")
 	}
-	if in.Action != ActionReadValue && in.Action != ActionSSHLogin {
+	if in.Action != ActionReadValue && in.Action != ActionLook && in.Action != ActionSSHLogin {
 		return Request{}, false, newErr(CodeActionNotGrantable, "only %s can be requested", ActionReadValue)
 	}
 	paths, err := NormalizePaths(in.Paths)
@@ -568,6 +574,9 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 	if !s.exist(in.Agent) {
 		return Request{}, false, newErr(CodeUnknownAgent, "agent no longer exists")
 	}
+	if in.AuthMethod == AuthSocket && !s.live(in.Origin, in.Agent, in.CredentialFP) {
+		return Request{}, false, socketChanged()
+	}
 	if in.Current != nil && !in.Current() {
 		// Replaced while this call was waiting here. Below it would take the
 		// new token's requests for stale ones.
@@ -584,8 +593,8 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 	}
 	var cooldownUntil time.Time
 	for _, r := range cur.Requests {
-		pending := r.Status == StatusPending && now.Before(r.ExpiresAt)
-		if pending && r.Agent == in.Agent && !r.sameToken(in.CredentialFP, in.IssueFP) {
+		pending := r.Status == StatusPending && now.Before(r.ExpiresAt) && !s.socketEnded(r)
+		if pending && r.Agent == in.Agent && r.AuthMethod == AuthBearer && s.staleBearer(r, in) {
 			// Made with a token the agent no longer has. It can never be
 			// approved, so it must not answer or crowd out the new one.
 			stale = append(stale, r)
@@ -597,7 +606,9 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 		if r.Agent != in.Agent {
 			continue
 		}
-		if pending {
+		if pending && (r.AuthMethod != in.AuthMethod || r.AuthMethod == AuthSocket && r.CredentialFP != in.CredentialFP) {
+			agentPending = append(agentPending, r)
+		} else if pending {
 			identical := r.Action == in.Action && r.SourceIP == in.SourceIP && slices.Equal(r.Paths, paths)
 			if keyConflict(r, in, paths) {
 				otherKey = append(otherKey, r)
@@ -615,7 +626,10 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 		if now.Before(r.CreatedAt.Add(time.Hour)) {
 			recent = append(recent, r)
 		}
-		if r.Status == StatusDenied && r.Action == in.Action && overlaps(r.Paths, paths) {
+		// A no to using a secret is also a no to seeing it. Not the other way
+		// round: asking only to use it is what a refused look should lead to.
+		sameAsk := r.Action == in.Action || (r.Action == ActionReadValue && in.Action == ActionLook)
+		if r.Status == StatusDenied && sameAsk && overlaps(r.Paths, paths) {
 			if until := r.DecidedAt.Add(DenyCooldown); now.Before(until) && until.After(cooldownUntil) {
 				cooldownUntil = until
 			}
@@ -657,7 +671,7 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 	}
 
 	r := &Request{
-		ID: newID("req_"), Agent: in.Agent, Paths: paths, Action: in.Action, Reason: reason,
+		Origin: in.Origin, ID: newID("req_"), Agent: in.Agent, Paths: paths, Action: in.Action, Reason: reason,
 		RequestedTTL: ttl, SourceIP: in.SourceIP, AuthMethod: in.AuthMethod, CredentialFP: in.CredentialFP, IssueFP: in.IssueFP,
 		Status: StatusPending, CreatedAt: now, ExpiresAt: now.Add(s.opts.RequestTTL), SealKey: newKey, OfferedKey: in.SealKey,
 	}
@@ -679,6 +693,10 @@ func (s *Store) Create(in CreateInput) (Request, bool, error) {
 	ev := s.newEvent(EventRequestCreated, PhaseCommitted, r.Agent, r.Agent, r.SourceIP).by(in.Labels)
 	ev.RequestID, ev.Paths, ev.Action = r.ID, paths, r.Action
 	ev.Detail = map[string]string{"requested_ttl": ttl.String(), "auth_method": r.AuthMethod}
+	if r.AuthMethod == AuthSocket {
+		ev.ActorHost = r.Machine
+		maps.Copy(ev.Detail, r.Origin.detail())
+	}
 	if r.SealKey != "" {
 		ev.Detail["seal_public_key"] = r.SealKey
 	}
@@ -731,7 +749,7 @@ func (s *Store) NoteOtherKey(in CreateInput) {
 	var waiting []*Request
 	for _, r := range s.snapshot().Requests {
 		if r.Status == StatusPending && now.Before(r.ExpiresAt) && r.Agent == in.Agent &&
-			r.sameToken(in.CredentialFP, in.IssueFP) && keyConflict(r, in, paths) {
+			r.AuthMethod == in.AuthMethod && r.sameToken(in.CredentialFP, in.IssueFP) && keyConflict(r, in, paths) {
 			waiting = append(waiting, r)
 		}
 	}
@@ -883,15 +901,15 @@ func (s *Store) Approve(in ApproveInput) (Request, Grant, error) {
 	if !s.exist(r.Agent) {
 		return Request{}, Grant{}, newErr(CodeUnknownAgent, "requesting agent no longer exists")
 	}
-	if s.opts.TokenCurrent != nil && !s.opts.TokenCurrent(*r) {
-		return Request{}, Grant{}, newErr(CodeCredentialChanged, "this agent's token was replaced after it asked; it has to ask again")
+	if err := s.checkCredential(r); err != nil {
+		return Request{}, Grant{}, err
 	}
 	if err := s.otherKeyShown(r, in.OtherKeySeen); err != nil {
 		return Request{}, Grant{}, err
 	}
 	active := 0
 	for _, g := range cur.Grants {
-		if g.Agent == r.Agent && g.State(now) == GrantActive {
+		if g.Agent == r.Agent && g.State(now) == GrantActive && !s.grantEnded(g) {
 			active++
 		}
 	}
@@ -900,7 +918,7 @@ func (s *Store) Approve(in ApproveInput) (Request, Grant, error) {
 	}
 
 	g := &Grant{
-		ID: newID("gnt_"), RequestID: r.ID, Agent: r.Agent, Paths: paths, Action: r.Action,
+		Origin: r.Origin, ID: newID("gnt_"), RequestID: r.ID, Agent: r.Agent, Paths: paths, Action: r.Action,
 		SealedOnly: in.SealedOnly, AuthMethod: r.AuthMethod, CredentialFP: r.CredentialFP, IssueFP: r.IssueFP,
 		CreatedAt: now, ExpiresAt: now.Add(ttl), ApprovedBy: in.Approver, MaxUses: in.MaxUses,
 	}
@@ -927,8 +945,7 @@ func (s *Store) Approve(in ApproveInput) (Request, Grant, error) {
 		// Asked again after the attempt line, which may wait on the disk: a
 		// token replaced meanwhile gets nothing (commitStaged's Stage checks
 		// the same, at the same point).
-		if s.opts.TokenCurrent != nil && !s.opts.TokenCurrent(*r) {
-			err = newErr(CodeCredentialChanged, "this agent's token was replaced after it asked; it has to ask again")
+		if err = s.checkCredential(r); err != nil {
 			s.appendFailed(ev, opApprove, err)
 		} else {
 			err = s.commitAudited(next, opApprove, ev)
@@ -1013,7 +1030,7 @@ func (s *Store) Deny(in DenyInput) (Request, error) {
 	if r.Status == StatusDenied && r.Note == note {
 		return r.clone(now), nil
 	}
-	if st := r.clone(now).Status; st != StatusPending {
+	if st := s.requestView(r, now).Status; st != StatusPending {
 		return Request{}, newErr(CodeNotPending, "request is %s", st)
 	}
 	nr := *r
@@ -1042,6 +1059,7 @@ type RevokeInput struct {
 	// anyone else is reported as NOT_FOUND (no existence oracle). Approvers
 	// leave it false; the API decides who counts as an approver.
 	OwnerOnly bool
+	Owner     Caller
 	Labels    Labels // of By
 }
 
@@ -1058,7 +1076,7 @@ func (s *Store) Revoke(in RevokeInput) (Grant, error) {
 	now := s.now()
 	cur := s.snapshot()
 	g, ok := cur.Grants[in.GrantID]
-	if !ok || (in.OwnerOnly && g.Agent != in.By) {
+	if !ok || (in.OwnerOnly && (g.Agent != in.By || !in.Owner.Owns(g.AuthMethod, g.CredentialFP) || s.grantEnded(g))) {
 		return Grant{}, newErr(CodeNotFound, "grant not found")
 	}
 	if s.writesRefused() {
@@ -1083,6 +1101,11 @@ func (s *Store) Revoke(in RevokeInput) (Grant, error) {
 	next.Grants[g.ID] = &ng
 	ev := s.newEvent(EventGrantRevoked, PhaseCommitted, g.Agent, in.By, in.IP).by(in.Labels)
 	ev.RequestID, ev.GrantID, ev.Paths, ev.Action = g.RequestID, g.ID, g.Paths, g.Action
+	if in.OwnerOnly && g.AuthMethod == AuthSocket {
+		// Who revokes, not who asked: a rule can cover more than one program.
+		ev.ActorHost = in.Owner.Machine
+		ev.Detail = in.Owner.Origin.detail()
+	}
 	err := s.commitRevoke(next, opRevoke, ev, []Event{ev})
 	return s.grantView(&ng), err
 }
@@ -1169,9 +1192,10 @@ func (s *Store) DeleteAgentBy(agent, by, ip string, labels Labels, removeACL fun
 // Caller is the authenticated identity on a data request. The API fills it
 // from authInfo; session callers must never reach Match.
 type Caller struct {
+	Origin
 	Agent        string
 	SourceIP     string
-	AuthMethod   string // AuthBearer
+	AuthMethod   string // AuthBearer or AuthSocket
 	CredentialFP string // same format as CreateInput.CredentialFP
 	IssueFP      string // same format as CreateInput.IssueFP
 	// Current reports whether that token is still the agent's. Spend asks it
@@ -1198,7 +1222,13 @@ type MatchResult struct {
 // transition swaps in new state (never during file or audit I/O). Any revoke
 // acknowledged before that point is therefore seen (review R1 G2).
 func (s *Store) Match(c Caller, path, action string) MatchResult {
-	if c.Agent == "" || !s.exist(c.Agent) {
+	return s.MatchRequest(c, path, action, "")
+}
+
+// MatchRequest restricts Match to the given approval before choosing among
+// overlapping grants. An empty ID keeps the usual choice.
+func (s *Store) MatchRequest(c Caller, path, action, requestID string) MatchResult {
+	if c.Agent == "" || !s.exist(c.Agent) || c.AuthMethod == AuthSocket && !s.live(c.Origin, c.Agent, c.CredentialFP) {
 		return MatchResult{}
 	}
 	s.pubMu.RLock()
@@ -1221,7 +1251,10 @@ func (s *Store) Match(c Caller, path, action string) MatchResult {
 		}
 	}
 	for _, g := range cur.Grants {
-		if g.Agent != c.Agent || !g.covers(path, action) {
+		if requestID != "" && g.RequestID != requestID {
+			continue
+		}
+		if g.Agent != c.Agent || !g.covers(path, action) || !c.Owns(g.AuthMethod, g.CredentialFP) {
 			continue
 		}
 		switch g.State(now) {
@@ -1272,6 +1305,8 @@ func credentialMatches(g *Grant, c Caller) bool {
 		return false
 	}
 	switch g.AuthMethod {
+	case AuthSocket:
+		return SocketMayAsk(g.Action) && c.Owns(g.AuthMethod, g.CredentialFP)
 	case AuthBearer:
 		return g.CredentialFP != "" && (g.IssueFP == "" || c.IssueFP == g.IssueFP) &&
 			subtle.ConstantTimeCompare([]byte(c.CredentialFP), []byte(g.CredentialFP)) == 1
@@ -1329,7 +1364,7 @@ func (s *Store) GetRequest(id string) (Request, bool) {
 	if !ok {
 		return Request{}, false
 	}
-	return r.clone(s.now()), true
+	return s.requestView(r, s.now()), true
 }
 
 // ListRequests returns requests, oldest first. agent "" means all agents;
@@ -1341,7 +1376,7 @@ func (s *Store) ListRequests(agent string, status Status) []Request {
 		if agent != "" && r.Agent != agent {
 			continue
 		}
-		c := r.clone(now)
+		c := s.requestView(r, now)
 		if status != "" && c.Status != status {
 			continue
 		}
@@ -1357,7 +1392,7 @@ func (s *Store) GetGrant(id string) (Grant, bool) {
 	if !ok {
 		return Grant{}, false
 	}
-	return s.grantView(g), true
+	return s.currentGrant(g), true
 }
 
 // ListGrants returns grants, oldest first. agent "" means all agents; only
@@ -1369,10 +1404,11 @@ func (s *Store) ListGrants(agent string, includeInactive bool) []Grant {
 		if agent != "" && g.Agent != agent {
 			continue
 		}
-		if !includeInactive && g.State(now) != GrantActive {
+		v := s.currentGrant(g)
+		if !includeInactive && v.State(now) != GrantActive {
 			continue
 		}
-		out = append(out, s.grantView(g))
+		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool { return byAge(out[i].CreatedAt, out[j].CreatedAt, out[i].ID, out[j].ID) })
 	return out
@@ -1405,23 +1441,33 @@ func (s *Store) Tick() {
 	changed := false
 
 	for id, r := range cur.Requests {
-		if r.Status == StatusPending && !now.Before(r.ExpiresAt) {
+		gone := r.Status == StatusPending && s.socketCurrent != nil && s.socketEnded(r)
+		if r.Status == StatusPending && (!now.Before(r.ExpiresAt) || gone) {
 			nr := *r
 			nr.Status = StatusExpired
 			next.Requests[id] = &nr
 			ev := s.newEvent(EventRequestExpired, PhaseCommitted, r.Agent, "system", "")
 			ev.RequestID, ev.Paths, ev.Action = r.ID, r.Paths, r.Action
+			if gone {
+				ev.Detail = map[string]string{"cause": "socket_changed"}
+				nr.DecidedAt, nr.Note = now, socketExpiryNote
+			}
 			next.AuditPending = append(next.AuditPending, ev)
 			changed = true
 		}
 	}
 	for id, g := range cur.Grants {
-		if g.State(now) == GrantExpired && !g.ExpiryRecorded {
+		gone := g.State(now) == GrantActive && s.socketCurrent != nil && s.grantEnded(g)
+		if gone || g.State(now) == GrantExpired && !g.ExpiryRecorded {
 			ng := *g
 			ng.ExpiryRecorded = true
 			next.Grants[id] = &ng
 			ev := s.newEvent(EventGrantExpired, PhaseCommitted, g.Agent, "system", "")
 			ev.RequestID, ev.GrantID, ev.Paths, ev.Action = g.RequestID, g.ID, g.Paths, g.Action
+			if gone {
+				ev.Detail = map[string]string{"cause": "socket_changed"}
+				ng.ExpiresAt = now
+			}
 			next.AuditPending = append(next.AuditPending, ev)
 			changed = true
 		}

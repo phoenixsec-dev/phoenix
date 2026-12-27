@@ -122,7 +122,7 @@ func cmdDescribe(args []string) error {
 			return fmt.Errorf("this Phoenix server is too old for phoenix describe; update phoenix-server")
 		}
 		resp.Body = io.NopCloser(strings.NewReader(string(respBody)))
-		return handleErrorForPath(resp, path)
+		return handleWriteError(resp)
 	}
 	var result struct {
 		Changed []string `json:"changed"`

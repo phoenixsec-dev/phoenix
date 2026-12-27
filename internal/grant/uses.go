@@ -39,7 +39,7 @@ func (s *Store) Spend(c Caller, action string, items []SpendItem, allOrNone bool
 	if !s.exist(c.Agent) {
 		return refuse(newErr(CodeUnknownAgent, "agent no longer exists"))
 	}
-	if c.Current != nil && !c.Current() {
+	if c.Current != nil && !c.Current() || c.AuthMethod == AuthSocket && !s.live(c.Origin, c.Agent, c.CredentialFP) {
 		// Replaced while this call was reading the secret or waiting here.
 		return refuse(&Error{Code: CodeGrantEnded, Msg: ReasonGrantExpired})
 	}

@@ -28,6 +28,24 @@ including nested paths. At a terminal, `phoenix agent create` without
 others may be able to read. `-t <token>` still works, but
 then the token is in shell history and in the process list for every user to read.
 
+### What a new agent sees
+
+Without `--acl`, a new agent gets `*:list`: it sees the name, description, tags,
+username and link of every secret, and reads no value. It can then ask for what
+it needs ([Access Requests](access-requests.md)). With `--acl` it gets exactly
+the rules you write; add `*:list` to them if it should see the other names too.
+
+```bash
+phoenix agent create helper                          # sees names, reads nothing
+phoenix agent create helper --acl "*:list;helper/**:read_value"
+phoenix agent create helper --acl none               # sees nothing
+phoenix agent permissions helper add "*:list"        # the same view for an agent you already have
+```
+
+`*:list` is about secrets only: it does not open the audit log, the status, the
+agents or the rules. To keep one secret's name from agents, see
+[hidden secrets](policy-and-attestation.md#hidden-secrets).
+
 ### ACL path patterns
 
 ACL paths are glob patterns matched against secret paths:
@@ -52,7 +70,9 @@ namespaces ([Session Identity](session-identity.md)).
 `phoenix agent create <name> --no-token` makes an identity that no token logs in
 as. It is used through a socket of a machine that runs Phoenix's
 [local service](local-service.md)
-(`phoenix machine allow`). `phoenix agent set-token` and `remove-token` give an
+(`phoenix machine allow`), or by an agent that such a machine
+[recognizes](local-service.md#recognize-a-coding-agent) by its login and program
+(`phoenix machine recognize`). `phoenix agent set-token` and `remove-token` give an
 identity a token or take it away, except for
 [protected API approvers](access-requests.md#protecting-api-approvers). Its access list, labels and sockets stay;
 sessions made with an older token end, and taking the token away also ends the
@@ -103,9 +123,13 @@ phoenix agent show deployer
 phoenix whoami                 # an agent sees its own
 ```
 
-- **The words are yours.** Phoenix has no list of allowed values. Up to 64
+- **The words are yours.** Phoenix has no list of allowed values (`person` and
+  `service` have the meaning above). Up to 64
   characters, no control or invisible characters.
-- **They grant nothing.** Access is the permissions, as before. Setting them
+- **They grant nothing.** Access is the permissions, as before. One of them matters
+  for how a value is handed over: where [agents use secrets without seeing
+  them](use-without-seeing.md), every identity whose `kind` is not `person` or
+  `service` counts as an agent. Setting them
   needs admin, and changes neither the token nor any session.
 - **Only an admin sets them.** Nothing a caller sends (header, query or body) can
   change what is recorded about it.
@@ -152,7 +176,7 @@ bound to a named role.
 ```bash
 export PHOENIX_TOKEN="bootstrap-token"
 export PHOENIX_ROLE="dev"
-phoenix get dev/api-key  # auto-mints session, then reads secret
+phoenix exec --env KEY=phoenix://dev/api-key -- ./deploy.sh  # auto-mints session, then runs it
 ```
 
 Session tokens use a `phxs_` prefix and are scoped to specific namespaces and

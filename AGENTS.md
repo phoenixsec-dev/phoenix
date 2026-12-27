@@ -28,7 +28,7 @@ staticcheck ./...   # CI pins v0.7.0; see .github/workflows/ci.yml
 - **A removed setting, flag or command is never silently ignored.** The server refuses
   to start, or the CLI says why it went and what to use instead.
 - **Agents learn Phoenix only from what ships with it:** `phoenix-skill/SKILL.md`, the
-  MCP and plugin tool descriptions, and the suggested snippet. If your change affects
+  MCP and plugin tool descriptions, and the snippet in `docs/agents.md`. If your change affects
   what an agent should do, update those in the same change.
 - **Docs travel with the code.** Update `docs/` and add a line under `## Unreleased`
   in `RELEASE_NOTES.md` for anything a user would notice. If that heading is not

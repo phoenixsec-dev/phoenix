@@ -44,7 +44,7 @@ Phoenix is built for the people actually running agents today — self-hosted, h
 
 - **Context-safe delivery** — secrets stay out of agent prompts, tool output, and logs
 - **Encrypted storage** — AES-256-GCM envelope encryption with per-namespace keys
-- **Per-agent access control** — each agent only sees the paths it needs
+- **Per-agent access control** — each agent only reads the paths you allow; by default it sees names and descriptions, so it knows what to ask for
 - **Sealed responses** — end-to-end encrypted delivery per agent, even on shared hosts
 - **Attestation and policy** — per-path requirements like IP binding and sealed delivery
 - **Audit trail** — every access, denial, and resolution attempt is logged (secret values are never written to the log)
@@ -56,7 +56,7 @@ Phoenix is built for the people actually running agents today — self-hosted, h
 
 Two binaries (`phoenix` client + `phoenix-server`) and, for Linux machines that want it, `phoenix-local`. Single codebase, no external runtime dependencies.
 
-**Sealed responses** mean one agent cannot read another agent's secrets, even on the same machine. The server encrypts each response to a specific agent's key pair, so intercepting the response is useless without the matching private key. In MCP mode, tool output contains opaque tokens instead of plaintext — the raw value never enters the model's context. Under the hood this is X25519 key agreement with per-response encryption. See [Sealed Responses](docs/sealed-responses.md).
+**Sealed responses** mean one agent cannot read another agent's secrets, even on the same machine. The server encrypts each response to a specific agent's key pair, so intercepting the response is useless without the matching private key. In MCP mode, tool output contains opaque tokens instead of plaintext — the raw value stays out of the model's context unless a person approves a look at it, or a rule lets the agent open the token (`allow_unseal`). Under the hood this is X25519 key agreement with per-response encryption. See [Sealed Responses](docs/sealed-responses.md).
 
 Because "just trust the model stack with your secrets" is not a serious security plan.
 
@@ -149,6 +149,12 @@ phoenix exec --env API_KEY=phoenix://myapp/api-key -- sh -c 'echo "API_KEY has $
 Answer agents' requests at `http://127.0.0.1:9090/dashboard/`, signed in with the
 dashboard password.
 
+### Then tell your agents
+
+With either setup, an agent uses Phoenix only if it knows about it.
+[Teach your agents Phoenix](docs/agents.md) has five lines to paste into any agent's
+instructions, and the skill to install.
+
 Prefer Docker? See [Quickstart](docs/quickstart.md) for the two-minute
 Docker path (`docker run ... --init /data --https`, then `docker exec`).
 
@@ -182,6 +188,8 @@ For the full first-run walkthrough, see [Getting Started](docs/getting-started.m
 | Operator dashboard (browser UI) | [Dashboard](docs/dashboard.md) |
 | Per-path policy and attestation | [Policy and Attestation](docs/policy-and-attestation.md) |
 | Changing permissions and rules without a restart | [Permission Changes](docs/permission-changes.md) |
+| Tell your agents about Phoenix: snippet and skill | [Teach Your Agents](docs/agents.md) |
+| Agents use secrets without seeing them | [Use Without Seeing](docs/use-without-seeing.md) |
 | Sealed responses and multi-agent | [Sealed Responses](docs/sealed-responses.md) / [Multi-Agent Setup](docs/multi-agent-setup.md) |
 | MCP, SDKs, OpenClaw, API | [Integrations](docs/integrations.md) |
 | Key rotation and emergency access | [Key Management](docs/key-management.md) |

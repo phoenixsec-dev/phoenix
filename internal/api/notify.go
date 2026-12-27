@@ -143,9 +143,12 @@ func notifyMessage(cfg config.AccessRequestsSettings, rq grant.Request, link str
 		noun = "secret"
 	}
 	var b strings.Builder
-	if rq.Action == grant.ActionSSHLogin {
+	switch rq.Action {
+	case grant.ActionSSHLogin:
 		fmt.Fprintf(&b, "%s asks for a root login on a machine.\n", rq.Agent)
-	} else {
+	case grant.ActionLook:
+		fmt.Fprintf(&b, "%s asks to see the value of %d %s.\n", rq.Agent, len(rq.Paths), noun)
+	default:
 		fmt.Fprintf(&b, "%s asks for %s on %d %s.\n", rq.Agent, rq.Action, len(rq.Paths), noun)
 	}
 	if cfg.NotifyIncludePaths {

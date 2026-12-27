@@ -16,9 +16,10 @@ import (
 	"strings"
 
 	"github.com/phoenixsec/phoenix/internal/audit"
+	"github.com/phoenixsec/phoenix/internal/grant"
 	"github.com/phoenixsec/phoenix/internal/localops"
 	"github.com/phoenixsec/phoenix/internal/machine"
-
+	"github.com/phoenixsec/phoenix/internal/recognize"
 	"github.com/phoenixsec/phoenix/internal/settings"
 )
 
@@ -38,11 +39,13 @@ const (
 	maxCallerFacts    = 256
 )
 
-// callerFacts is what the local service says about a caller. uid is only for
-// the log.
+// callerFacts is what the local service says about a caller. For one on a named
+// socket uid is only for the log. For one on the common socket Seen holds what
+// the rules judge, and there is no name.
 type callerFacts struct {
 	Socket string
 	UID    uint32
+	Seen   *recognize.Facts
 }
 
 type machineInfoKey struct{}
@@ -182,22 +185,34 @@ func (s *Server) serveMachine(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusBadRequest, CodeCallerFactsInvalid, "the caller facts are not valid")
 		return
 	}
-	md["socket"], md["uid"] = f.Socket, strconv.FormatUint(uint64(f.UID), 10)
-	// 8. Which identity the socket is.
-	so, ok := m.Sockets[f.Socket]
-	if !ok {
-		refuse(http.StatusForbidden, CodeNotRecognized, "this caller is not recognized")
-		return
+	// 8. Which identity the socket is, or the caller on the common one.
+	var so machine.Socket
+	origin, binding := grant.Origin{Machine: m.Name, Socket: f.Socket}, ""
+	if f.Seen != nil {
+		d, no := s.recognizeCaller(m, *f.Seen, md)
+		if no != nil {
+			refuse(no.status, no.code, no.detail)
+			return
+		}
+		so = machine.Socket{Identity: d.Rule.Identity, Serial: d.Rule.Serial}
+		origin, binding = ruleOrigin(m, *f.Seen, d), d.Rule.Binding(m, f.UID)
+	} else {
+		md["socket"], md["uid"] = f.Socket, strconv.FormatUint(uint64(f.UID), 10)
+		if so, ok = m.Sockets[f.Socket]; !ok {
+			refuse(http.StatusForbidden, CodeNotRecognized, "this caller is not recognized")
+			return
+		}
+		binding = m.Binding(f.Socket)
 	}
 	// 9. Still that very identity.
 	agent, err := s.acl.IdentityBySerial(so.Identity, so.Serial)
 	if err != nil {
-		refuse(http.StatusForbidden, CodeIdentityChanged, "the identity this socket was allowed as is gone or was replaced")
+		refuse(http.StatusForbidden, CodeIdentityChanged, "the identity this caller was allowed as is gone or was replaced")
 		return
 	}
 	// 10. The auth result, for the handlers and for every audit line.
 	info := &authInfo{
-		Agent: so.Identity, Serial: so.Serial, UsedMachine: true, Machine: m, Socket: f.Socket, Facts: f,
+		Agent: so.Identity, Serial: so.Serial, UsedMachine: true, Machine: m, Socket: f.Socket, Facts: f, Origin: origin, Binding: binding,
 		Labels: agent.Labels,
 		Caller: audit.Caller{Who: agent.Who, Authority: agent.Authority, Host: m.Name, Attested: true},
 	}
@@ -209,7 +224,14 @@ func (s *Server) serveMachine(w http.ResponseWriter, r *http.Request) {
 		s.afterMachineAuth()
 	}
 	// 11.
-	s.mux.ServeHTTP(w, r.WithContext(contextWithMachine(r, info)))
+	r = r.WithContext(contextWithMachine(r, info))
+	// A future, more specific mux route below /metadata/ must never gain
+	// machine access just because its path is also a valid secret name.
+	if op.ID == localops.Metadata {
+		s.handleSecretMetadata(w, r)
+		return
+	}
+	s.mux.ServeHTTP(w, r)
 }
 
 // machineAllowed checks the limiter for machine credentials, which is separate
@@ -239,14 +261,21 @@ func (s *Server) writeMachineConfig(w http.ResponseWriter, m machine.Machine, st
 		jsonOK(w, map[string]any{"status": "awaiting_confirm", "name": m.Name})
 		return
 	}
-	jsonOK(w, map[string]any{"status": "active", "name": m.Name, "sockets": sortedSockets(m)})
+	c := map[string]any{"status": "active", "name": m.Name, "sockets": sortedSockets(m)}
+	if len(s.callerRules.For(m.ID)) > 0 {
+		c["recognize"] = true // callers on the common socket can be somebody
+	}
+	jsonOK(w, c)
 }
 
 var factsHeaderRE = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // parseCallerFacts reads the facts header strictly: every field present,
-// nothing else.
+// nothing else. There are two kinds, with a version of their own.
 func parseCallerFacts(h string) (callerFacts, error) {
+	if seen, err := recognize.ParseFacts(h); err == nil {
+		return callerFacts{UID: seen.UID, Seen: &seen}, nil
+	}
 	if h == "" || len(h) > maxCallerFacts || !factsHeaderRE.MatchString(h) {
 		return callerFacts{}, errors.New("missing, too long or not base64url")
 	}

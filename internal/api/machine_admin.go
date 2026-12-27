@@ -11,6 +11,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/audit"
 	"github.com/phoenixsec/phoenix/internal/machine"
+	"github.com/phoenixsec/phoenix/internal/recognize"
 )
 
 // Managing machines, and the one call a machine makes without a key: redeeming
@@ -31,6 +32,8 @@ func (s *Server) machineRoutes() {
 	s.mux.HandleFunc("PUT /v1/machines/{name}/addresses", s.handleMachineAddresses)
 	s.mux.HandleFunc("PUT /v1/machines/{name}/sockets/{socket}", s.handleMachineAllow)
 	s.mux.HandleFunc("DELETE /v1/machines/{name}/sockets/{socket}", s.handleMachineDisallow)
+	s.mux.HandleFunc("POST /v1/machines/{name}/rules", s.handleRuleAdd)
+	s.mux.HandleFunc("DELETE /v1/machines/{name}/rules/{id}", s.handleRuleForget)
 }
 
 // machineStatus maps a store error to its HTTP status.
@@ -96,8 +99,13 @@ var machineRemedy = map[string]string{
 	CodeMachineNotConfirmed:         "an admin runs phoenix machine confirm",
 	CodeMachineAddress:              "an admin runs phoenix machine addresses",
 	CodeCallerFactsInvalid:          "update phoenix-local",
-	CodeNotRecognized:               "an admin runs phoenix machine allow",
-	CodeIdentityChanged:             "an admin runs phoenix machine allow again",
+	CodeNotRecognized:               "an admin runs phoenix machine allow, or phoenix machine recognize",
+	CodeCallerUnclear:               "start the agent again, directly and with its installed program",
+	CodeAgentInAgent:                "start the agent by itself, not from another one",
+	recognize.CodeRuleInvalid:       "correct the rule and send it again",
+	recognize.CodeRuleExists:        "check phoenix machine list",
+	recognize.CodeRuleNotFound:      "check phoenix machine list",
+	CodeIdentityChanged:             "check phoenix whoami before asking again. If the identity was replaced, an admin runs phoenix machine allow again, or for a rule phoenix machine forget and recognize",
 	CodeIdentityNotFound:            "check phoenix agent list",
 }
 
@@ -256,7 +264,7 @@ func (s *Server) machineView(m machine.Listed) map[string]any {
 		"id": m.ID, "name": m.Name, "hostname": m.Hostname, "status": m.Status(),
 		"fingerprint": "", "pending_fingerprint": "",
 		"address_lock": m.AddressLock, "allowed_addresses": m.AllowedAddresses,
-		"sockets": sockets, "last_seen": nil,
+		"sockets": sockets, "rules": s.machineRules(m.ID), "last_seen": nil,
 	}
 	if m.Active != nil {
 		v["fingerprint"] = m.Active.Fingerprint
@@ -289,7 +297,7 @@ func (s *Server) handleMachineList(w http.ResponseWriter, r *http.Request) {
 	for _, m := range list {
 		views = append(views, s.machineView(m))
 	}
-	jsonOK(w, map[string]any{"storage_warning": warning, "machines": views})
+	jsonOK(w, map[string]any{"storage_warning": warning || s.callerRules.Warning(), "machines": views})
 }
 
 // handleMachineConfirm: POST /v1/machines/{name}/confirm.
@@ -340,6 +348,9 @@ func (s *Server) handleMachineRemove(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeMachineError(w, err)
 		return
+	}
+	if err := s.callerRules.Drop(id); err != nil { // they count for nothing now
+		log.Printf("machines: the rules of the removed machine %s stay in the file: %v", id, errors.Join(err, errors.Unwrap(err)))
 	}
 	s.auditMachine(r, actor, "machine.remove", name, map[string]string{"machine": id})
 	machineOK(w, http.StatusOK, map[string]any{"removed": name, "id": id}, warned)
@@ -434,23 +445,4 @@ func (s *Server) handleMachineDisallow(w http.ResponseWriter, r *http.Request) {
 	}
 	s.auditMachine(r, actor, "machine.disallow", name, map[string]string{"socket": socket})
 	machineOK(w, http.StatusOK, map[string]any{"machine": name, "socket": socket, "removed": true}, warned)
-}
-
-// machineWhoami is GET /v1/whoami for a caller on a machine's socket.
-func (s *Server) machineWhoami(w http.ResponseWriter, r *http.Request, info *authInfo) {
-	a, err := s.acl.IdentityBySerial(info.Agent, info.Serial)
-	if err != nil {
-		s.auditDenied(r, info, "whoami", "", clientIP(r), reasonIdentityChanged)
-		writeIdentityChanged(w)
-		return
-	}
-	jsonOK(w, map[string]any{
-		"agent": info.Agent, "auth_method": "local-service",
-		"machine": info.Machine.Name, "socket": info.Socket,
-		"who": info.Caller.Who, "authority": info.Caller.Authority, "attested": info.Caller.Attested,
-		"acl":             aclRules(a),
-		"access_requests": map[string]any{"enabled": false},
-		"grants":          []any{}, "pending_requests": []any{},
-		"note": "requests and grants are not available through the local service yet",
-	})
 }

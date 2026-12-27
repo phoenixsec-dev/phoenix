@@ -132,6 +132,10 @@ phoenix emergency get myapp/db-password --data-dir /data/phoenix
 
 For automation, use `--confirm` to skip the interactive prompt.
 
+If `store.json` is missing, the error names the file. Check `--data-dir` and
+the disk mount. “Secret not found” means the store opened but the requested
+path was absent.
+
 Emergency mode:
 - reads `store.json` and `master.key` directly from disk
 - supports a single secret only

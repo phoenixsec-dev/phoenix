@@ -32,6 +32,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -109,7 +110,7 @@ type mcpCallToolParams struct {
 var mcpBaseTools = []mcpTool{
 	{
 		Name:        "phoenix_resolve",
-		Description: "Resolve one or more phoenix:// secret references to their values. References are opaque URIs like phoenix://namespace/secret-name. Returns the resolved values for each reference.",
+		Description: "Show the values behind phoenix:// references (sealed tokens, where a seal key is set). Rarely what you need: to use a secret, run phoenix exec in a shell, and only if using it is impossible, ask for one look with phoenix_request_use and look: true, which shows the value itself.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -124,7 +125,7 @@ var mcpBaseTools = []mcpTool{
 	},
 	{
 		Name:        "phoenix_get",
-		Description: "Get a single secret value by its path (e.g. 'namespace/secret-name').",
+		Description: "Show one secret's value by its path (a sealed token, where a seal key is set). Rarely what you need: to use a secret, run phoenix exec in a shell, and only if using it is impossible, ask for one look with phoenix_request_use and look: true, which shows the value itself.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -137,14 +138,32 @@ var mcpBaseTools = []mcpTool{
 		}`),
 	},
 	{
+		Name:        "phoenix_generate",
+		Description: "Make a new random password or key and store it; you get its path back, never the value. Use this instead of making one up yourself, then use the secret with phoenix exec in a shell.",
+		InputSchema: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"path": {"type": "string", "description": "Where to store it (e.g. 'myapp/db-password')"},
+				"description": {"type": "string", "description": "What it is for, so people and agents can find it"},
+				"length": {"type": "integer", "description": "Characters (default 24, or 64 for hex)"},
+				"characters": {"type": "string", "enum": ["safe", "alnum", "symbols", "hex"], "description": "safe (default): letters, digits, - and _. alnum: letters and digits. symbols: also punctuation. hex: 0-9a-f"},
+				"overwrite": {"type": "boolean", "description": "Replace the secret if it exists. The old value is lost"},
+				"tags": {"type": "array", "items": {"type": "string"}},
+				"username": {"type": "string", "description": "The login it goes with (not secret)"},
+				"url": {"type": "string", "description": "The page it is for (not secret)"}
+			},
+			"required": ["path"]
+		}`),
+	},
+	{
 		Name:        "phoenix_list",
-		Description: "List the secrets you can see, each with its description, tags, and the username and link (web page) that go with it, to find the one you need. With 1Password, use the listed path exactly for reads and requests. Never returns values.",
+		Description: "Find a secret: the paths you can see, with what each is for, never a value. Then use it in a shell, piped in and never in a program's arguments: phoenix exec --redact-output --env 'NAME=phoenix://<path>' -- sh -c 'printf \"Authorization: Bearer %s\" \"$NAME\" | curl -sS -H @- <url>'; if a refusal says to request it, use phoenix_request_use.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"prefix": {
 					"type": "string",
-					"description": "Optional folder to list, e.g. 'myapp/' ('myapp' and 'myapp/*' mean the same; other wildcards are refused; if ? or [ is part of the folder's name, end it with /). Omit to list all accessible secrets."
+					"description": "Optional folder to list, e.g. 'myapp/' ('myapp' and 'myapp/*' mean the same; other wildcards are refused; if ? or [ is part of the folder's name, end it with /). Omit it to list everything you can see. A secret that is missing may be hidden from you: ask the user for its exact path."
 				},
 				"tag": {
 					"type": "string",
@@ -158,7 +177,7 @@ var mcpBaseTools = []mcpTool{
 var mcpSessionTools = []mcpTool{
 	{
 		Name:        "phoenix_session_list",
-		Description: "List active Phoenix sessions. Returns session IDs, roles, agents, and expiry times. Agents see their own sessions; admins see all.",
+		Description: "List active Phoenix sessions with their role and expiry: your own, or all if you are an admin. Only needed to find the id of one to end with phoenix_session_revoke.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {}
@@ -166,7 +185,7 @@ var mcpSessionTools = []mcpTool{
 	},
 	{
 		Name:        "phoenix_session_revoke",
-		Description: "Revoke a Phoenix session by its ID. The session token becomes invalid immediately.",
+		Description: "End a Phoenix session at once, by its id from phoenix_session_list. Only when the user asks for it: whatever uses that session loses its access.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -187,12 +206,13 @@ var mcpSessionTools = []mcpTool{
 var mcpAccessTools = []mcpTool{
 	{
 		Name:        "phoenix_request_use",
-		Description: "Ask a human for temporary use of exact secret paths you were denied (next step request_use, also code REQUEST_ONLY: a secret only an approved request reads, whatever your permissions). A human answers in the Phoenix dashboard: no, once (one use), a time like 15 minutes, or always (never for a request-only secret). Check the answer with phoenix_request_status. After a no, do not ask again: ask the user in chat. Approved secrets are used through phoenix exec, not returned here. No setup is needed first: if this agent has no seal key, the request makes one on this machine and a yes registers it. Runs on the agent's own identity, also when this server uses a role.",
+		Description: "Ask a person to let you use secrets, by their exact paths, when a refusal says to request them. Tell the user what you asked for, then check with phoenix_request_status; after a no, don't ask again.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"paths": {"type": "array", "items": {"type": "string"}, "description": "Exact secret paths, e.g. ['infra/b2/app-key'] (max 10, no wildcards)"},
 				"reason": {"type": "string", "description": "Why you need it, shown to the human as unverified (max 300 characters)"},
+				"look": {"type": "boolean", "description": "Ask to SEE the values once instead of using them; they will then be in this conversation. Only when using them is impossible"},
 				"ttl": {"type": "string", "description": "Optional grant length like '30m' (default 1h; the human may shorten it)"}
 			},
 			"required": ["paths", "reason"]
@@ -200,7 +220,7 @@ var mcpAccessTools = []mcpTool{
 	},
 	{
 		Name:        "phoenix_request_status",
-		Description: "Check an access request (req_...) made with phoenix_request_use: pending, approved, denied or expired, how far an approval goes (\"one use left\", \"until 14:32\", \"always\"), and what to do next. With one use left, get the command right first: a failed run still spends it.",
+		Description: "See whether a person answered your request (req_...), how far a yes goes, and the command to run next. Check when the user says they answered, or every few minutes.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -211,14 +231,14 @@ var mcpAccessTools = []mcpTool{
 	},
 	{
 		Name:        "phoenix_whoami",
-		Description: "Show which Phoenix identity this server uses (with the who, authority and kind an admin recorded for it, and whether Phoenix attested the caller), its ACL rules, active grants and pending access requests. For root or an SSH login on another machine, this server may sign one with a human's approval: run `phoenix ssh --list` in a shell to see which machines.",
+		Description: "Show who you are to Phoenix, which paths you may read or write, and your open requests and approvals (not in a role session). Use it to find where phoenix_generate may store a secret; for a login on another machine, run phoenix ssh --list in a shell.",
 		InputSchema: json.RawMessage(`{"type": "object", "properties": {}}`),
 	},
 }
 
 var mcpUnsealTool = mcpTool{
 	Name:        "phoenix_unseal",
-	Description: "Decrypt a sealed secret value. The decrypted value will be visible in this conversation. Only works when allow_unseal policy is set for the secret's path.",
+	Description: "Show the value inside a PHOENIX_SEALED: token, where a rule allows it and agents may see values here; the value then stays in this conversation. To use a secret, run phoenix exec in a shell instead.",
 	InputSchema: json.RawMessage(`{
 		"type": "object",
 		"properties": {
@@ -340,6 +360,8 @@ func mcpDispatchTool(name string, args json.RawMessage, logger *log.Logger) (str
 		return mcpToolResolve(args, logger)
 	case "phoenix_get":
 		return mcpToolGet(args, logger)
+	case "phoenix_generate":
+		return mcpToolGenerate(args, logger)
 	case "phoenix_list":
 		return mcpToolList(args, logger)
 	case "phoenix_unseal":
@@ -393,7 +415,7 @@ func mcpToolResolve(args json.RawMessage, logger *log.Logger) (string, bool) {
 
 	resp, err := apiRequestWithHeaders("POST", "/v1/resolve", strings.NewReader(string(body)), hdrs)
 	if err != nil {
-		return fmt.Sprintf("Request failed: %v", err), true
+		return mcpErr(fmt.Errorf("request failed: %w", err))
 	}
 	defer resp.Body.Close()
 
@@ -412,19 +434,23 @@ func mcpToolResolve(args json.RawMessage, logger *log.Logger) (string, bool) {
 		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 			return fmt.Sprintf("Failed to decode response: %v", err), true
 		}
+		looks := map[string]string{} // approved by a human: shown, not sealed
+		addApprovedLooks(params.Refs, looks, result.Errors, result.ErrorCodes)
 
-		if len(result.SealedValues) == 0 && len(result.Errors) > 0 {
+		if len(result.SealedValues)+len(looks) == 0 && len(result.Errors) > 0 {
 			var msgs []string
 			for ref, errMsg := range result.Errors {
 				msgs = append(msgs, fmt.Sprintf("%s: %s", displayRef(ref), formatRefError(ref, errMsg, result.ErrorCodes)))
 			}
-			return strings.Join(msgs, "\n"), true
+			return strings.Join(msgs, "\n") + mcpWays(result.Errors, result.ErrorCodes), true
 		}
 
 		var lines []string
 		hasErrors := len(result.Errors) > 0
 		for _, ref := range params.Refs {
-			if raw, ok := result.SealedValues[ref]; ok {
+			if value, ok := looks[ref]; ok {
+				lines = append(lines, fmt.Sprintf("%s = %s", ref, value))
+			} else if raw, ok := result.SealedValues[ref]; ok {
 				if envMap, ok := raw.(map[string]interface{}); ok {
 					if envRef, _ := envMap["ref"].(string); envRef != ref {
 						lines = append(lines, fmt.Sprintf("%s: ERROR: sealed envelope ref mismatch (envelope has %q)", ref, envRef))
@@ -444,7 +470,7 @@ func mcpToolResolve(args json.RawMessage, logger *log.Logger) (string, bool) {
 		}
 
 		logger.Printf("resolved %d/%d refs (sealed)", len(result.SealedValues), len(params.Refs))
-		return strings.Join(lines, "\n"), hasErrors
+		return strings.Join(lines, "\n") + mcpWays(result.Errors, result.ErrorCodes), hasErrors
 	}
 
 	// Plaintext mode
@@ -456,13 +482,17 @@ func mcpToolResolve(args json.RawMessage, logger *log.Logger) (string, bool) {
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return fmt.Sprintf("Failed to decode response: %v", err), true
 	}
+	if result.Values == nil {
+		result.Values = map[string]string{}
+	}
+	addApprovedLooks(params.Refs, result.Values, result.Errors, result.ErrorCodes)
 
 	if len(result.Values) == 0 && len(result.Errors) > 0 {
 		var msgs []string
 		for ref, errMsg := range result.Errors {
 			msgs = append(msgs, fmt.Sprintf("%s: %s", displayRef(ref), formatRefError(ref, errMsg, result.ErrorCodes)))
 		}
-		return strings.Join(msgs, "\n"), true
+		return strings.Join(msgs, "\n") + mcpWays(result.Errors, result.ErrorCodes), true
 	}
 
 	var lines []string
@@ -476,7 +506,7 @@ func mcpToolResolve(args json.RawMessage, logger *log.Logger) (string, bool) {
 
 	logger.Printf("resolved %d/%d refs", len(result.Values), len(params.Refs))
 	hasErrors := len(result.Errors) > 0
-	return strings.Join(lines, "\n"), hasErrors
+	return strings.Join(lines, "\n") + mcpWays(result.Errors, result.ErrorCodes), hasErrors
 }
 
 // mcpToolGet handles the phoenix_get tool.
@@ -500,12 +530,20 @@ func mcpToolGet(args json.RawMessage, logger *log.Logger) (string, bool) {
 
 	resp, err := apiRequestWithHeaders("GET", "/v1/secrets/"+escapeName(params.Path), nil, hdrs)
 	if err != nil {
-		return fmt.Sprintf("Request failed: %v", err), true
+		return mcpErr(fmt.Errorf("request failed: %w", err))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(resp.Body)
+		if d, _ := parseServerDenial(body); mayHaveLook(d.Code, d.lookInfo) {
+			if value, ok, err := approvedLook(params.Path); err != nil {
+				return fmt.Sprintf("%s: %v", params.Path, err), true
+			} else if ok {
+				logger.Printf("get %s (a look a human approved)", params.Path)
+				return value, false
+			}
+		}
 		return fmt.Sprintf("%s: %s", params.Path, mcpFormatDenialForPath(body, resp.StatusCode, params.Path)), true
 	}
 
@@ -566,7 +604,7 @@ func mcpToolList(args json.RawMessage, logger *log.Logger) (string, bool) {
 	}
 	resp, err := apiRequest("GET", path, nil)
 	if err != nil {
-		return fmt.Sprintf("Request failed: %v", err), true
+		return mcpErr(fmt.Errorf("request failed: %w", err))
 	}
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(resp.Body)
@@ -588,7 +626,7 @@ func mcpToolList(args json.RawMessage, logger *log.Logger) (string, bool) {
 		return fmt.Sprintf("Failed to decode response: %v", err), true
 	}
 	if len(result.Secrets) == 0 {
-		return "No secrets found", false
+		return noSecretsSeen, false
 	}
 
 	logger.Printf("listed %d secrets", len(result.Secrets))
@@ -617,7 +655,7 @@ func mcpToolList(args json.RawMessage, logger *log.Logger) (string, bool) {
 func mcpToolListPaths(prefix string, logger *log.Logger) (string, bool) {
 	resp, err := apiRequest("GET", "/v1/secrets/"+escapeName(prefix), nil)
 	if err != nil {
-		return fmt.Sprintf("Request failed: %v", err), true
+		return mcpErr(fmt.Errorf("request failed: %w", err))
 	}
 	defer resp.Body.Close()
 
@@ -634,7 +672,7 @@ func mcpToolListPaths(prefix string, logger *log.Logger) (string, bool) {
 	}
 
 	if len(result.Paths) == 0 {
-		return "No secrets found", false
+		return noSecretsSeen, false
 	}
 
 	logger.Printf("listed %d secrets", len(result.Paths))
@@ -676,10 +714,10 @@ func mcpToolUnseal(args json.RawMessage, logger *log.Logger) (string, bool) {
 	// Check allow_unseal via server policy (authoritative source)
 	allowed, err := mcpCheckAllowUnseal(env.Path)
 	if err != nil {
-		return fmt.Sprintf("Policy check failed: %v", err), true
+		return mcpErr(fmt.Errorf("policy check failed: %w", err))
 	}
 	if !allowed {
-		return "Unseal denied: allow_unseal is not set for this path", true
+		return "Unseal denied: allow_unseal is not set for this path, or agents on this server use secrets without seeing them. Use it with phoenix exec, or ask for one look with phoenix_request_use and look: true", true
 	}
 
 	payload, err := crypto.OpenSealedEnvelope(&env, mcpSealPrivKey)
@@ -701,7 +739,7 @@ func mcpCheckAllowUnseal(path string) (bool, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		return false, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return false, handleError(resp)
 	}
 
 	var result struct {
@@ -731,6 +769,31 @@ func sessionRenewalLoop(logger *log.Logger) {
 	}
 }
 
+// mcpWay is the line that says which tool asks a person, for an agent that has
+// these tools and maybe no shell. "" when asking is not the next step. It goes by
+// the denial's code and step, never by text that a path or a note could imitate.
+func mcpWay(code, step string, look lookInfo) string {
+	switch {
+	case code == "USE_OR_ASK" && look.LookRequestable:
+		return "\nwith MCP: phoenix_request_use with look: true asks for one look"
+	case knownDenialCodes[code] && step == "request_use":
+		return "\nwith MCP: phoenix_request_use asks for it"
+	}
+	return ""
+}
+
+// mcpWays is mcpWay for the refs of a resolve that were refused, each line once.
+func mcpWays(errs map[string]string, codes map[string]refDenial) string {
+	var ways []string
+	for ref, d := range codes {
+		if way := mcpWay(d.Code, d.NextStep, d.lookInfo); errs[ref] != "" && !slices.Contains(ways, way) {
+			ways = append(ways, way)
+		}
+	}
+	slices.Sort(ways)
+	return strings.Join(ways, "")
+}
+
 // mcpFormatDenial parses a structured denial response body and returns
 // a formatted error string for the agent.
 func mcpFormatDenial(body []byte, statusCode int) string {
@@ -742,19 +805,19 @@ func mcpFormatDenial(body []byte, statusCode int) string {
 func mcpFormatDenialForPath(body []byte, statusCode int, path string) string {
 	denial, ok := parseServerDenial(body)
 	if ok {
-		return formatDenialForPath(denial, "", path)
+		return formatDenialForPath(denial, "", path) + mcpWay(denial.Code, denial.NextStep, denial.lookInfo)
 	}
 	if denial.Error != "" {
-		return cleanServerText(denial.Error)
+		return withHint(cleanServerText(denial.Error), "", statusHint(statusCode))
 	}
-	return fmt.Sprintf("HTTP %d", statusCode)
+	return withHint(fmt.Sprintf("HTTP %d", statusCode), "", statusHint(statusCode))
 }
 
 // mcpToolSessionList handles the phoenix_session_list tool.
 func mcpToolSessionList(args json.RawMessage, logger *log.Logger) (string, bool) {
 	resp, err := apiRequest("GET", "/v1/sessions", nil)
 	if err != nil {
-		return fmt.Sprintf("Request failed: %v", err), true
+		return mcpErr(fmt.Errorf("request failed: %w", err))
 	}
 	defer resp.Body.Close()
 
@@ -804,7 +867,7 @@ func mcpToolSessionRevoke(args json.RawMessage, logger *log.Logger) (string, boo
 
 	resp, err := apiRequest("POST", "/v1/sessions/"+escapeSegment(params.SessionID)+"/revoke", strings.NewReader("{}"))
 	if err != nil {
-		return fmt.Sprintf("Request failed: %v", err), true
+		return mcpErr(fmt.Errorf("request failed: %w", err))
 	}
 	defer resp.Body.Close()
 
@@ -823,6 +886,7 @@ func mcpToolRequestUse(args json.RawMessage, logger *log.Logger) (string, bool) 
 		Paths  []string `json:"paths"`
 		Reason string   `json:"reason"`
 		TTL    string   `json:"ttl"`
+		Look   bool     `json:"look"`
 	}
 	if err := json.Unmarshal(args, &params); err != nil {
 		return fmt.Sprintf("Invalid arguments: %v", err), true
@@ -837,10 +901,14 @@ func mcpToolRequestUse(args json.RawMessage, logger *log.Logger) (string, bool) 
 	if err != nil {
 		return err.Error(), true
 	}
-	body, _ := json.Marshal(readRequestBody(params.Paths, params.Reason, params.TTL, key))
+	action := "read_value"
+	if params.Look {
+		action = "look"
+	}
+	body, _ := json.Marshal(readRequestBody(params.Paths, action, params.Reason, params.TTL, key))
 	resp, err := ownIdentityRequest("POST", "/v1/access-requests", body, nil)
 	if err != nil {
-		return fmt.Sprintf("Request failed: %v", err), true
+		return mcpErr(fmt.Errorf("request failed: %w", err))
 	}
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(resp.Body)
@@ -875,7 +943,7 @@ func mcpToolRequestStatus(args json.RawMessage, logger *log.Logger) (string, boo
 	}
 	resp, err := ownIdentityRequest("GET", "/v1/access-requests/"+escapeSegment(params.RequestID), nil, nil)
 	if err != nil {
-		return fmt.Sprintf("Request failed: %v", err), true
+		return mcpErr(fmt.Errorf("request failed: %w", err))
 	}
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(resp.Body)
@@ -925,7 +993,16 @@ func mcpRequestText(rq accessRequestView) string {
 		lines = append(lines, "note: "+cleanServerText(rq.Note))
 	}
 	lines = append(lines, "next: "+requestNextHint(rq))
-	return strings.Join(lines, "\n")
+	text := strings.Join(lines, "\n")
+	switch {
+	case rq.Action == "look" && rq.NextStep == "use_exec":
+		text += "\nwith MCP: phoenix_get"
+	case rq.Action == "look" && rq.NextStep == "request_use":
+		text += mcpWay("USE_OR_ASK", rq.NextStep, lookInfo{LookRequestable: true})
+	case rq.Action != "ssh_login":
+		text += mcpWay("GRANT_EXPIRED", rq.NextStep, lookInfo{})
+	}
+	return text
 }
 
 // mcpToolWhoami handles phoenix_whoami: the caller's identity and access
@@ -933,7 +1010,7 @@ func mcpRequestText(rq accessRequestView) string {
 func mcpToolWhoami(args json.RawMessage, logger *log.Logger) (string, bool) {
 	resp, err := apiRequest("GET", "/v1/whoami", nil)
 	if err != nil {
-		return fmt.Sprintf("Request failed: %v", err), true
+		return mcpErr(fmt.Errorf("request failed: %w", err))
 	}
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(resp.Body)

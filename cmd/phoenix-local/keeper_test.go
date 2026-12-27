@@ -1026,7 +1026,7 @@ func TestActiveNeedsSockets(t *testing.T) {
 // waited for, nothing endless read.
 func TestHostileStateFolder(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "cache")
-	if err := writeSocketCache(outside, testID, []string{"stolen"}); err != nil {
+	if err := writeSocketCache(outside, testID, []string{"stolen"}, false); err != nil {
 		t.Fatal(err)
 	}
 	for name, do := range map[string]func(r *rig){

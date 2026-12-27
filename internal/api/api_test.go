@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,7 @@ func setupTestServer(t *testing.T) (*Server, string) {
 			"reader": {
 				Name:      "reader",
 				TokenHash: crypto.HashToken("reader-token"),
+				Labels:    acl.Labels{Kind: "service"},
 				Permissions: []acl.Permission{
 					{Path: "test/*", Actions: []acl.Action{acl.ActionList, acl.ActionReadValue}},
 				},
@@ -1752,7 +1754,8 @@ func TestAttestationAuditsDenial(t *testing.T) {
 	}
 }
 
-func TestAttestationListModeHidesProtectedPaths(t *testing.T) {
+// A rule about where a value may be read from does not hide the name.
+func TestAttestationListModeShowsProtectedPaths(t *testing.T) {
 	srv, adminToken := setupTestServer(t)
 
 	// Seed secrets in two namespaces
@@ -1796,20 +1799,8 @@ func TestAttestationListModeHidesProtectedPaths(t *testing.T) {
 	}
 	json.NewDecoder(w.Body).Decode(&resp)
 
-	// open/key1 should be visible, locked/key2 should be hidden by attestation
-	for _, p := range resp.Paths {
-		if strings.HasPrefix(p, "locked/") {
-			t.Fatalf("locked/ paths should be hidden by attestation, but found %q in list: %v", p, resp.Paths)
-		}
-	}
-	foundOpen := false
-	for _, p := range resp.Paths {
-		if p == "open/key1" {
-			foundOpen = true
-		}
-	}
-	if !foundOpen {
-		t.Fatalf("expected open/key1 in list, got: %v", resp.Paths)
+	if !slices.Equal(resp.Paths, []string{"locked/key2", "open/key1"}) {
+		t.Fatalf("both names should list, got: %v", resp.Paths)
 	}
 }
 

@@ -137,32 +137,38 @@ func writeDurable(path string, data []byte, uid, gid int, ops fsutil.AtomicOps) 
 type socketCache struct {
 	MachineID string   `json:"machine_id"`
 	Sockets   []string `json:"sockets"`
+	Recognize bool     `json:"recognize,omitempty"` // the common socket was served too
 }
 
 // readSocketCache returns the cached names for this machine ("" takes any
 // machine's) and whose they are. A cache that is missing, damaged or another
 // machine's is empty; note says which.
 func readSocketCache(path, machineID string) (names []string, id, note string) {
+	c, note := readCache(path, machineID)
+	return c.Sockets, c.MachineID, note
+}
+
+// readCache is the whole of it.
+func readCache(path, machineID string) (c socketCache, note string) {
 	data, err := readSmall(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, "", "no saved socket list"
+		return c, "no saved socket list"
 	}
-	var c socketCache
 	if err != nil || json.Unmarshal(data, &c) != nil {
-		return nil, "", "the saved socket list cannot be read"
+		return socketCache{}, "the saved socket list cannot be read"
 	}
 	if machineID != "" && c.MachineID != machineID {
-		return nil, "", "the saved socket list is another machine's"
+		return socketCache{}, "the saved socket list is another machine's"
 	}
-	return c.Sockets, c.MachineID, ""
+	return c, ""
 }
 
 // writeSocketCache saves the names for this machine.
-func writeSocketCache(path, machineID string, names []string) error {
+func writeSocketCache(path, machineID string, names []string, recognize bool) error {
 	if names == nil {
 		names = []string{}
 	}
-	data, err := json.Marshal(socketCache{MachineID: machineID, Sockets: names})
+	data, err := json.Marshal(socketCache{MachineID: machineID, Sockets: names, Recognize: recognize})
 	if err != nil {
 		return err
 	}

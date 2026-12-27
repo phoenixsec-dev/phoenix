@@ -58,6 +58,7 @@ for HOW in bytes files; do
   opts=size=1m; [[ "$HOW" == bytes ]] || opts=size=8m,nr_inodes=40
   mount -t tmpfs -o "$opts" tmpfs "$D"
   "$PHOENIX_SERVER_BIN" --init "$D" >"$RUN_DIR/init.out" </dev/null
+  rm "$D/dashboard-settings.json" # agents read here to check something else, as in init_scenario
   ADMIN_TOKEN="$(token_from_init "$RUN_DIR/init.out")"; PASSWORD="$(password_from_init "$RUN_DIR/init.out")"
   PHOENIX_SERVER="http://127.0.0.1:$(free_port)"; export PHOENIX_SERVER
   https_port="$(free_port)"; HTTPS_URL="https://127.0.0.1:$https_port"; HTTPS_CA="$D/ca.crt"

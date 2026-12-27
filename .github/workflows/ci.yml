@@ -92,11 +92,17 @@ jobs:
         with:
           go-version: "1.25"
 
+      # Ubuntu keeps ordinary logins from making private mount namespaces. Two attacks
+      # in scenario 36 need one, or they never start and prove nothing.
+      - name: Let scenario 36 make private namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: End-to-end scenarios
         run: ./tests/e2e/run-all.sh --skip 09,12,26,31 --no-skips
 
   # Scenario 31: scripts/install-server.sh as root with systemd, the previous
-  # release upgraded to this one. It adds logins and a service to the machine,
+  # release upgraded to this one. Scenario 36: scripts/install-local.sh and
+  # recognizing programs of other logins. They add logins and a service to the machine,
   # which is fine here: a GitHub runner is a VM thrown away after the job.
   # About a minute.
   e2e-install:
@@ -113,11 +119,16 @@ jobs:
         with:
           go-version: "1.25"
 
-      - name: Single-machine install, as root
+      # Ubuntu keeps ordinary logins from making private mount namespaces. Two attacks
+      # in scenario 36 need one, or they never start and prove nothing.
+      - name: Let scenario 36 make private namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Installs, as root
         run: |
           sudo git config --global --add safe.directory "$GITHUB_WORKSPACE"
           sudo env PHOENIX_E2E_ALLOW_ROOT=1 GO_BIN="$(command -v go)" \
-            ./tests/e2e/run-all.sh --scenarios 31 --no-skips
+            ./tests/e2e/run-all.sh --scenarios 31,36 --no-skips
 
   # Builds the release Docker image for both platforms without pushing, so
   # a broken Dockerfile shows up on the PR instead of at release time.

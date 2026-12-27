@@ -26,8 +26,12 @@ import (
 	"github.com/phoenixsec/phoenix/internal/store"
 )
 
-// ActionReadValue is the only grantable action on secrets in v1.
+// ActionReadValue lets the agent use a secret.
 const ActionReadValue = "read_value"
+
+// ActionLook shows the agent a secret's value, once. Its own action, so a yes to
+// using a secret is never a yes to seeing it.
+const ActionLook = "look"
 
 // ActionSSHLogin is a grant to log in to a machine, on the path "ssh/<machine>".
 // It is its own action so a grant to read a secret can never become a login, and
@@ -38,6 +42,7 @@ const ActionSSHLogin = "ssh_login"
 // ("phxs_" tokens) can never create or use a grant.
 const (
 	AuthBearer = "bearer"
+	AuthSocket = "local-service"
 )
 
 // Fixed limits from the plan (section 5 and the abuse limits table).
@@ -88,6 +93,7 @@ const (
 // Request is an agent's ask for temporary use of exact paths. Values returned
 // by the Store are copies; changing them does not change the store.
 type Request struct {
+	Origin
 	ID           string        `json:"id"`
 	Agent        string        `json:"agent"`
 	Paths        []string      `json:"paths"`
@@ -129,6 +135,7 @@ type Request struct {
 //
 // Uses are counted per path: "once" on two secrets lets each be read one time.
 type Grant struct {
+	Origin
 	ID             string    `json:"id"`
 	RequestID      string    `json:"request_id"`
 	Agent          string    `json:"agent"`
@@ -225,6 +232,10 @@ func (g *Grant) endedAt() time.Time {
 	}
 	return g.ExpiresAt
 }
+
+// OpensSecrets reports whether the grant hands out secret values, to use or to
+// see, as opposed to a login.
+func (g *Grant) OpensSecrets() bool { return g.Action == ActionReadValue || g.Action == ActionLook }
 
 // covers reports whether the grant names this exact path and action.
 func (g *Grant) covers(path, action string) bool {

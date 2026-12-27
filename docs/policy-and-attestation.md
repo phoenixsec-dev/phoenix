@@ -4,7 +4,11 @@ Phoenix evaluates policy per path, on top of the ACL. Different secrets can
 require different proof. Every check is one the server can make itself:
 where the request came from (`source_ip`), how the value is delivered
 (`require_sealed`), and whether only an approved request may read it
-(`request_only`).
+(`request_only`). One more setting, `hidden`, is not about reading: it keeps a
+secret's name out of agents' lists.
+
+The checks guard the value. They do not hide the name: an agent with `list` on
+the path sees the secret and its description, and a refused read says why.
 
 ## Example: graduated security
 
@@ -66,8 +70,8 @@ The name says what it does: the only way an agent reads it is a request.
   `*:read_value` and not `*:admin`; nor do role sessions, a machine's local
   service, or an Always answer. They get `REQUEST_ONLY`, the same from `GET
   /v1/secrets`, resolve, `phoenix exec`, MCP and the SDKs. `next_step` is
-  `request_use` where the caller can ask from where it is, else `ask_user` (a
-  machine's local service, access requests off, or an address rule blocking it).
+  `request_use` where the caller can ask from where it is, else `ask_user` (access
+  requests off or an address rule blocking it).
 - **A grant reads it,** and still passes the rule's other checks
   (`source_ip`, `require_sealed`). A request is filed even though the ACL
   allows `read_value`. The request card says "Request-only" and offers no
@@ -116,6 +120,55 @@ phoenix policy set cloud/root-token --request-only --reason "too powerful to hol
 `--source-ip` or `--require-sealed` it already has (`phoenix policy show
 cloud/root-token` lists them).
 
+## Hidden secrets
+
+An agent can only ask for a secret it knows about, so names and descriptions are
+visible to every agent with `list` on the path. When a name itself says too
+much, hide it:
+
+```bash
+phoenix policy set personal/clinic-login --hidden --reason "the name is private"
+phoenix policy set "personal/**" --hidden          # everything below personal/
+```
+
+In the policy file that is `"personal/**": { "hidden": true }`; MCP:
+`phoenix_policy_rule` with `hidden: true`. It is an ordinary
+[rule change](permission-changes.md): in force at once, no restart, in the audit
+log, and undone with `phoenix changes undo`. `policy set` replaces the whole rule
+on that pattern, so repeat its other limits. Like every rule it needs a policy
+file (`policy.path`): `--init` sets one up; an older install without one adds that
+line and restarts once.
+
+- **What it does.** The secret is left out of every list, tag search and count
+  an agent gets (CLI, API, MCP), whatever its permissions, `*:admin` included.
+  `phoenix info` answers as if it did not exist. `phoenix export` skips it,
+  because it works from the list.
+- **What it does not do.** It limits no read, write or request. An agent that
+  knows the exact path reads it if its permissions allow, or asks with `phoenix
+  request`, and a person approves as usual.
+- **People see it.** The dashboard lists it, marked "hidden from agents", and so
+  does the card of a request for it.
+- **Any matching rule counts,** as for `request_only`: a narrower rule without
+  the flag does not show the secret again, and a rule that only says `hidden`
+  leaves a wider rule's `source_ip` and `require_sealed` in force.
+- **Records can name it too.** Rules, access lists, changes, the status and the
+  audit log show it to an identity with `admin` on that area (`policy`,
+  `agents`, `status`, `audit`), which needs the full picture to run it. One with
+  only `list` or `ask` there gets the entry left out or `(hidden)` in its place,
+  and `phoenix policy rules` and `policy show` say that there may be more.
+- **An agent still sees what it was given or asked for by name:** its own access
+  list, session scope, requests, grants and log lines. To hide a name from an
+  agent, don't write that name into its access.
+
+Its limits: a refused read says the same as for a path with no secret, but an
+agent that may write or delete at a path can find out that something is there
+(for example, `phoenix set --new` refuses an existing path),
+and one with `ask` on `policy` or `agents` can by asking to change the rule or
+the access on that exact path (a person sees the question). With 1Password, hide
+the whole item (`item/*`): when 1Password can't return an item, listing its
+folder fails, which tells that an item with that title is there. Hiding is not access control: to keep a value
+safe, don't give `read_value` on it.
+
 ## Removed policy fields
 
 A policy file that still uses a removed field fails to load, with one line
@@ -145,6 +198,10 @@ Sealed responses add per-path controls such as:
 Use them when you want agents to receive encrypted responses by default and avoid
 plaintext MCP/tool output except where explicitly allowed.
 
+On a `require_sealed` path, writes and deletes also need the public seal key.
+The CLI and `phoenix_generate` send it automatically. API clients send
+`X-Phoenix-Seal-Key` as for reads. Use TLS for the write body.
+
 See [Sealed Responses](sealed-responses.md) for rollout details.
 
 ## When a rule refuses a read
@@ -152,7 +209,8 @@ See [Sealed Responses](sealed-responses.md) for rollout details.
 The denial names the kind of rule (`source_address`, `sealed_only`) and, for an
 address rule, the caller's own address, never the allowed ones. A caller that
 may change rules (`admin` or `ask` on `policy`) is also told the command that
-lets its address in:
+lets its address in (with only `ask`, not for a rule that names a
+[hidden secret](#hidden-secrets)):
 
 ```bash
 phoenix policy add-source-ip 'production/*' 192.0.2.44 --reason "new build box"

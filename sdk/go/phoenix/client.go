@@ -27,6 +27,8 @@ type Error struct {
 	Status      int
 	Code        string // structured denial code (e.g., SCOPE_EXCEEDED, ACTION_DENIED)
 	Remediation string // server-supplied text; untrusted, not included in Error()
+	Detail      string // raw denial detail, or the per-ref message
+	NextStep    string // server suggestion, if supplied
 }
 
 // Error formats the error for display. Server text is cleaned (control and
@@ -36,6 +38,9 @@ type Error struct {
 func (e *Error) Error() string {
 	msg := cleanServerText(e.Message)
 	if code := cleanCode(e.Code); code != "" {
+		if e.Status == 0 {
+			return fmt.Sprintf("phoenix: [%s]: %s", code, msg)
+		}
 		return fmt.Sprintf("phoenix: HTTP %d [%s]: %s", e.Status, code, msg)
 	}
 	if e.Status > 0 {
@@ -76,10 +81,42 @@ func cleanCode(code string) string {
 	return code
 }
 
+// Denial holds the server's untrusted fields. For per-reference failures
+// the server normally sends the detail separately in ResolveResult.Errors.
+type Denial struct {
+	Code        string `json:"code"`
+	Detail      string `json:"detail,omitempty"`
+	NextStep    string `json:"next_step,omitempty"`
+	Remediation string `json:"remediation,omitempty"`
+}
+
+// UnmarshalJSON treats optional denial fields as best effort. A field with
+// the wrong type must not cost callers the successful values in a batch.
+func (d *Denial) UnmarshalJSON(data []byte) error {
+	type fields Denial
+	var decoded fields
+	err := json.Unmarshal(data, &decoded)
+	if _, badType := err.(*json.UnmarshalTypeError); err != nil && !badType {
+		return err
+	}
+	*d = Denial(decoded)
+	return nil
+}
+
+// asError keeps the existing message and status alongside the raw denial.
+func (d Denial) asError(message string, status int) *Error {
+	if d.Detail == "" {
+		d.Detail = message
+	}
+	return &Error{Message: message, Status: status, Code: d.Code, Detail: d.Detail,
+		NextStep: d.NextStep, Remediation: d.Remediation}
+}
+
 // ResolveResult contains the result of a batch resolve call.
 type ResolveResult struct {
-	Values map[string]string `json:"values"`
-	Errors map[string]string `json:"errors,omitempty"`
+	Values     map[string]string `json:"values"`
+	Errors     map[string]string `json:"errors,omitempty"`
+	ErrorCodes map[string]Denial `json:"error_codes,omitempty"`
 }
 
 // SealedEnvelope is the wire format for a sealed secret value.
@@ -286,7 +323,7 @@ func (c *Client) Resolve(ref string) (string, error) {
 		return "", err
 	}
 	if errMsg, ok := result.Errors[ref]; ok {
-		return "", &Error{Message: errMsg}
+		return "", result.ErrorCodes[ref].asError(errMsg, 0)
 	}
 	val, ok := result.Values[ref]
 	if !ok {
@@ -310,17 +347,13 @@ func (c *Client) ResolveBatch(refs []string) (*ResolveResult, error) {
 		// falling back to plaintext values if server doesn't seal.
 		var raw struct {
 			SealedValues map[string]json.RawMessage `json:"sealed_values"`
-			Values       map[string]string          `json:"values"`
-			Errors       map[string]string          `json:"errors,omitempty"`
+			ResolveResult
 		}
 		if err := c.doRequest("POST", "/v1/resolve", body, &raw); err != nil {
 			return nil, err
 		}
 		if len(raw.SealedValues) > 0 {
-			result := &ResolveResult{
-				Values: make(map[string]string, len(raw.SealedValues)),
-				Errors: raw.Errors,
-			}
+			raw.Values = make(map[string]string, len(raw.SealedValues))
 			for ref, envJSON := range raw.SealedValues {
 				var env SealedEnvelope
 				if err := json.Unmarshal(envJSON, &env); err != nil {
@@ -333,12 +366,10 @@ func (c *Client) ResolveBatch(refs []string) (*ResolveResult, error) {
 				if err != nil {
 					return nil, &Error{Message: fmt.Sprintf("decrypting %s: %v", ref, err)}
 				}
-				result.Values[ref] = val
+				raw.Values[ref] = val
 			}
-			return result, nil
 		}
-		// Fallback: server returned plaintext values
-		return &ResolveResult{Values: raw.Values, Errors: raw.Errors}, nil
+		return &raw.ResolveResult, nil
 	}
 
 	var result ResolveResult
@@ -473,22 +504,15 @@ func (c *Client) doRequest(method, path string, body interface{}, out interface{
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		var structured struct {
-			Error       string `json:"error"`
-			Code        string `json:"code"`
-			Detail      string `json:"detail"`
-			Remediation string `json:"remediation"`
+		var denial Denial
+		if json.Unmarshal(respBody, &denial) == nil && denial.Code != "" {
+			return denial.asError(denial.Detail, resp.StatusCode)
 		}
-		if json.Unmarshal(respBody, &structured) == nil && structured.Code != "" {
-			return &Error{
-				Message:     structured.Detail,
-				Status:      resp.StatusCode,
-				Code:        structured.Code,
-				Remediation: structured.Remediation,
-			}
+		var plain struct {
+			Error string `json:"error"`
 		}
-		if json.Unmarshal(respBody, &structured) == nil && structured.Error != "" {
-			return &Error{Message: structured.Error, Status: resp.StatusCode}
+		if json.Unmarshal(respBody, &plain) == nil && plain.Error != "" {
+			return &Error{Message: plain.Error, Status: resp.StatusCode}
 		}
 		return &Error{Message: fmt.Sprintf("HTTP %d", resp.StatusCode), Status: resp.StatusCode}
 	}

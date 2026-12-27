@@ -599,7 +599,7 @@ func TestIdentitySwappedDuringRequest(t *testing.T) {
 		}
 		e.srv.afterMachineAuth = once(e.swap)
 		a := e.resolve("test/a", "other/b")
-		if e.want(a, 200, ""); a.refCode("test/a") != CodeIdentityChanged || a.refCode("other/b") != CodeIdentityChanged || strings.Contains(a.body, "-value") {
+		if a.code != 403 || a.denial() != CodeIdentityChanged || strings.Contains(a.body, "-value") {
 			t.Errorf("resolve %v", a)
 		}
 		e.allow("nas", "app", "app")
@@ -629,7 +629,7 @@ func TestIdentitySwappedDuringRequest(t *testing.T) {
 			}
 		}
 		a = e.resolve("test/a", "other/b", "test/c")
-		if a.refCode("test/a") != "" || a.refCode("other/b") != CodeIdentityChanged || a.refCode("test/c") != CodeIdentityChanged || strings.Contains(a.body, "third-value") {
+		if a.code != 403 || a.denial() != CodeIdentityChanged || strings.Contains(a.body, "-value") {
 			t.Errorf("mixed %v", a)
 		}
 	})
@@ -713,15 +713,16 @@ func TestHandlersForMachineCaller(t *testing.T) {
 	body := refsBody("test/a", "other/b", "test/missing")
 	for _, dry := range []string{"", "?dry_run=true"} {
 		m := e.send("POST", "/v1/resolve"+dry, e.headers(appFacts), body)
-		if matches != 0 {
-			t.Error("a machine caller reached the grants")
+		if matches != 1 {
+			t.Error("expected one socket grant lookup")
 		}
+		matches = 0
 		tok := e.send("POST", "/v1/resolve"+dry, token, body)
 		if matches != 1 {
 			t.Errorf("a token caller matched %d times", matches)
 		}
 		matches = 0
-		want := strings.ReplaceAll(tok.body, NextRequestUse, NextAskUser)
+		want := tok.body
 		if m.code != 200 || m.body != want || !strings.Contains(tok.body, NextRequestUse) {
 			t.Errorf("%q: machine %v and token %v answers differ", dry, m, tok)
 		}
@@ -752,9 +753,9 @@ func TestHandlersForMachineCaller(t *testing.T) {
 		"agent": "twin", "auth_method": "local-service", "machine": "nas", "socket": "twin",
 		"who": "", "authority": "", "attested": true,
 		"acl":             []any{map[string]any{"path": "test/*", "actions": []any{"read_value"}}},
-		"access_requests": map[string]any{"enabled": false},
-		"grants":          []any{}, "pending_requests": []any{},
-		"note": "requests and grants are not available through the local service yet",
+		"access_requests": map[string]any{"enabled": true, "sealed_required": false, "seal_key_registered": false, "seal_key_fingerprint": "", "grantable_actions": []any{"read_value"}},
+		"host":            "nas", "source_ip": localAddr, "kind": "", "formerly": nil,
+		"grants": []any{}, "pending_requests": []any{},
 	}
 	if !reflect.DeepEqual(a.json(), want) {
 		t.Errorf("whoami %v", a)
@@ -836,21 +837,27 @@ func TestMachineCallerSecondLock(t *testing.T) {
 	if got := e.srv.approvedAccess(info, "test/a", localAddr).Reason; got != "acl" {
 		t.Errorf("approved access: %q", got)
 	}
-	if got := e.srv.loginEnded(info); got != "" {
+	if got := e.srv.loginEnded(info); got != reasonIdentityChanged {
 		t.Errorf("loginEnded: %q", got)
 	}
 }
 
 // T-OPS-3 to 5, A-CR-2, A-CR-7: with a valid key, every route there is answers
-// "not available", except the three.
+// "not available", except the explicit allowlist.
 func TestMachineKeyReachesOnlyListedRoutes(t *testing.T) {
-	allowed := []string{"POST /v1/resolve", "GET /v1/whoami"}
+	allowed := []string{"POST /v1/resolve", "POST /v1/resolve-look", "GET /v1/whoami", "GET /v1/metadata/", "POST /v1/access-requests", "GET /v1/access-requests/{id}", "GET /v1/grants", "POST /v1/grants/{id}/revoke"}
 	eachProto(t, func(t *testing.T, e *machineEnv) {
+		// The same for a caller on a socket and for one that a rule recognizes.
+		e.openRules()
+		e.rule(`{"login":"dev","identity":"app"}`, 201)
+		callers := map[string]http.Header{"socket": e.headers(appFacts), "rule": e.by(1001, "dev")}
 		refuse := func(method, target string) {
 			t.Helper()
-			a := e.send(method, target, e.headers(appFacts), "")
-			if a.code != 403 || (method != "HEAD" && a.denial() != CodeOperationNotAvailable) || a.hdr.Get(machineDenialHeader) == "" {
-				t.Errorf("%s %s: %v", method, target, a)
+			for who, h := range callers {
+				a := e.send(method, target, h, "")
+				if a.code != 403 || (method != "HEAD" && a.denial() != CodeOperationNotAvailable) || a.hdr.Get(machineDenialHeader) == "" {
+					t.Errorf("%s %s by %s: %v", method, target, who, a)
+				}
 			}
 		}
 		inventory := func() {
@@ -889,14 +896,14 @@ func TestMachineKeyReachesOnlyListedRoutes(t *testing.T) {
 		settings()
 		e.srv.sessions = sessions
 
-		// Independent of what the mux knows: every entry of operations.json.
+		// Check forbidden operations and spelling variants independently of the mux.
 		for _, c := range []string{
-			"GET /v1/metadata/a", "PATCH /v1/metadata/a", "POST /v1/session/mint", "POST /v1/session/renew", "GET /v1/sessions", "GET /v1/sessions/x",
+			"GET /v1/metadata/a?agent=x", "PATCH /v1/metadata/a", "POST /v1/session/mint", "POST /v1/session/renew", "GET /v1/sessions", "GET /v1/sessions/x",
 			"POST /v1/agents", "GET /v1/agents", "DELETE /v1/agents/x", "POST /v1/keypair", "POST /v1/rotate-master", "GET /v1/audit", "GET /v1/status",
-			"POST /v1/access-requests", "GET /v1/access-requests", "GET /v1/access-requests/x", "POST /v1/access-requests/x/approve", "POST /v1/access-requests/x/deny",
-			"GET /v1/grants", "POST /v1/grants/x/revoke", "POST /v1/ssh/sign", "GET /v1/ssh/machines", "GET /v1/ssh/ca", "GET /v1/ssh/window/h/g", "GET /v1/health", "GET /dashboard",
+			"POST /v1/access-requests/", "GET /v1/access-requests", "GET /v1/access-requests/x", "POST /v1/access-requests/x/approve", "POST /v1/access-requests/x/deny",
+			"GET /v1/grants?agent=x", "POST /v1/grants/x/revoke", "POST /v1/ssh/sign", "POST /v1/ssh/sign/req_x", "POST /v1/ssh/request", "POST /v1/ssh/request?ask_again=true", "GET /v1/ssh/machines", "GET /v1/ssh/ca", "GET /v1/ssh/window/h/g", "GET /v1/health", "GET /dashboard",
 			"POST /v1/resolve-approved", "GET /v1/machines", "DELETE /v1/machines/nas", "POST /v1/machines/nas/confirm", "PUT /v1/machines/nas/addresses",
-			"PUT /v1/machines/nas/sockets/x", "DELETE /v1/machines/nas/sockets/x",
+			"PUT /v1/machines/nas/sockets/x", "DELETE /v1/machines/nas/sockets/x", "POST /v1/machines/nas/rules", "DELETE /v1/machines/nas/rules/0a0b0c0d",
 			"HEAD /v1/whoami", "GET /v1/whoami/", "GET /v1/whoami?x=1", "GET //v1/whoami", "POST /v1/resolve/", "OPTIONS /v1/whoami",
 			"POST /v1/resolve?dry_run=true&x=1", "POST /v1/resolve?dry_run=false", "POST /v1/resolve?", "GET /", "GET /dashboard/",
 			"GET /v1/secrets/a", "PUT /v1/secrets/a", "DELETE /v1/secrets/a", "GET /v1/policy/check?path=a&check=allow_unseal",
@@ -968,7 +975,7 @@ func TestMachineAdminRights(t *testing.T) {
 		{"POST", "/v1/machines", `{"name":"x"}`}, {"POST", "/v1/machines", `{"name":"nas","again":true}`}, {"GET", "/v1/machines", ""},
 		{"POST", "/v1/machines/nas/confirm", `{}`}, {"DELETE", "/v1/machines/nas?id=" + e.id, ""},
 		{"PUT", "/v1/machines/nas/addresses", `{"any":true}`}, {"PUT", "/v1/machines/nas/sockets/x", `{"identity":"admin"}`},
-		{"DELETE", "/v1/machines/nas/sockets/app", ""},
+		{"DELETE", "/v1/machines/nas/sockets/app", ""}, {"POST", "/v1/machines/nas/rules", `{}`}, {"DELETE", "/v1/machines/nas/rules/0a0b0c0d", ""},
 	} {
 		for name, h := range map[string]http.Header{
 			"nobody": {}, "machines only": {"Authorization": {"Bearer m-token"}}, "agents only": {"Authorization": {"Bearer a-token"}},

@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"unicode"
@@ -20,6 +23,7 @@ type refDenial struct {
 	Code     string `json:"code"`
 	NextStep string `json:"next_step"`
 	ruleInfo
+	lookInfo
 }
 
 // ruleInfo is what a policy denial says about the rule that was not met
@@ -84,9 +88,48 @@ var nextStepHints = map[string]string{
 	"request_use":    `request temporary use from a human: phoenix request <path> --reason "why you need it"`,
 	"wait":           "a human decision is pending; tell the user what you asked for, then check again when they say they answered, or in a few minutes",
 	"use_exec":       "use phoenix exec --redact-output --env NAME=phoenix://<path> -- <command>; it requests and decrypts sealed values for you and hides them in the output",
-	"remint_session": "mint a new session, or one whose role covers this path and action",
+	"remint_session": "this session has ended or its role does not cover this; run the command once more, and if it says the same, ask the user or Phoenix operator",
 	"ask_user":       "ask the user or Phoenix operator; this cannot be fixed by retrying",
-	"none":           "check the reference; retrying will not help",
+	"none":           "fix what it names; trying the same again will not help",
+}
+
+// What to say where the next_step says too little, or none came back.
+const (
+	alreadyAllowedHint = "no request is needed: use it with phoenix exec --redact-output --env NAME=phoenix://<path> -- <command>. If phoenix exec was refused too, ask the user or Phoenix operator to check the role this agent runs with"
+	wrongPathHint      = "check the path (phoenix list shows the ones you can see); trying the same again will not help"
+	unknownLoginHint   = "Phoenix does not accept this login. Ask the user or Phoenix operator to check the PHOENIX_TOKEN this agent runs with; no token belongs in chat, and never use another identity's"
+	noLoginHint        = "ask the user or Phoenix operator to set this agent's own PHOENIX_TOKEN where it runs; no token belongs in chat, and never use another identity's"
+	unreachableHint    = "Phoenix can't be reached from here. Tell the user; retrying at once will not help"
+	sandboxHint        = "tell the user, who decides; don't look for a way around the sandbox. The choices, and what each one opens: docs/local-service.md, \"Inside a coding agent's sandbox\""
+)
+
+// statusHint is the hint for a refusal without a denial code, "" when there is
+// none to give.
+func statusHint(status int) string {
+	switch status {
+	case http.StatusUnauthorized:
+		return unknownLoginHint
+	case http.StatusForbidden:
+		return nextStepHints["ask_user"]
+	}
+	return ""
+}
+
+// withHint adds a "next:" line prefixed by indent to msg, if there is a hint.
+func withHint(msg, indent, hint string) string {
+	if hint == "" {
+		return msg
+	}
+	return msg + "\n" + indent + "next: " + hint
+}
+
+// errorText is err in words, with what to do when the server did not answer.
+func errorText(err error, indent string) string {
+	hint := ""
+	if errors.As(err, new(*url.Error)) {
+		hint = unreachableHint
+	}
+	return withHint(err.Error(), indent, hint)
 }
 
 // nextStepHint returns the hint for a next_step. Unknown or missing values
@@ -117,6 +160,9 @@ func hintPath(p string) string {
 // request_use: phoenix request infra/b2/app-key --reason "...".
 func denialHintForPath(code, step, path string) string {
 	hint := denialHint(code, step)
+	if code == "NOT_FOUND" && step == "none" && path != "" {
+		return wrongPathHint
+	}
 	if p := hintPath(path); p != "" && hint == nextStepHints["request_use"] {
 		hint = strings.Replace(hint, "<path>", p, 1)
 	}
@@ -136,6 +182,7 @@ var knownDenialCodes = map[string]bool{
 	// Request-use grants.
 	"GRANT_EXPIRED": true, "GRANT_REVOKED": true, "NOT_REQUESTABLE": true, "ADDRESS_NOT_ALLOWED": true, "SSH_GRANT_REQUIRED": true,
 	"REQUEST_ONLY":           true,
+	"USE_OR_ASK":             true,
 	"SESSION_CANNOT_REQUEST": true, "REQUESTS_DISABLED": true, "REQUESTS_DEGRADED": true,
 	"ALREADY_ALLOWED": true, "SEAL_KEY_NOT_REGISTERED": true, "APPROVER_REQUIRED": true,
 	"INVALID_REQUEST": true, "ACTION_NOT_GRANTABLE": true, "SELF_APPROVAL": true,
@@ -148,6 +195,7 @@ var knownDenialCodes = map[string]bool{
 	// Machines.
 	"MACHINE_TLS_REQUIRED": true, "MACHINE_REQUEST_INVALID": true, "CALLER_FACTS_INVALID": true, "MACHINE_UNKNOWN": true,
 	"MACHINE_NOT_CONFIRMED": true, "MACHINE_ADDRESS": true, "NOT_RECOGNIZED": true, "IDENTITY_CHANGED": true,
+	"CALLER_UNCLEAR": true, "AGENT_IN_AGENT": true, "RULE_INVALID": true, "RULE_EXISTS": true, "RULE_NOT_FOUND": true,
 	"OPERATION_NOT_AVAILABLE": true, "MACHINE_RATE_LIMITED": true, "ENROL_CODE_INVALID": true, "ENROL_CODE_USED": true,
 	"ENROL_FINGERPRINT_MISMATCH": true, "ENROL_NOT_PENDING": true, "ENROL_ADDRESS_NEW": true, "MACHINE_EXISTS": true,
 	"MACHINE_ID_MISMATCH": true, "MACHINE_NOT_FOUND": true, "IDENTITY_NOT_FOUND": true, "SAVE_FAILED": true,
@@ -159,6 +207,9 @@ var knownDenialCodes = map[string]bool{
 func denialHint(code, step string) string {
 	if !knownDenialCodes[code] {
 		return nextStepHints["ask_user"]
+	}
+	if code == "ALREADY_ALLOWED" && step == "none" {
+		return alreadyAllowedHint
 	}
 	return nextStepHint(step)
 }
@@ -173,6 +224,7 @@ type serverDenial struct {
 	Detail   string `json:"detail"`
 	NextStep string `json:"next_step"`
 	ruleInfo
+	lookInfo
 }
 
 // parseServerDenial decodes body and reports whether it is a structured
@@ -206,7 +258,7 @@ func formatDenialForPath(d serverDenial, indent, path string) string {
 	for _, line := range ruleHint(d.ruleInfo) {
 		msg += "\n" + indent + line
 	}
-	return fmt.Sprintf("%s\n%snext: %s", msg, indent, denialHintForPath(d.Code, d.NextStep, path))
+	return fmt.Sprintf("%s\n%snext: %s", msg, indent, d.hint(d.Code, d.NextStep, path))
 }
 
 // displayRef cleans a ref taken from a server response map key before it
@@ -280,7 +332,7 @@ func formatRefError(ref, msg string, codes map[string]refDenial) string {
 	if code := cleanCode(d.Code); code != "" {
 		msg = fmt.Sprintf("[%s] %s", code, msg)
 	}
-	msg = fmt.Sprintf("%s (next: %s)", msg, denialHintForPath(d.Code, d.NextStep, ref))
+	msg = fmt.Sprintf("%s (next: %s)", msg, d.hint(d.Code, d.NextStep, ref))
 	// Each rule line on its own, so a command in it can be copied whole.
 	for _, line := range ruleHint(d.ruleInfo) {
 		msg += "\n  " + line

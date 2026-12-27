@@ -200,9 +200,9 @@ fi
 	}
 }
 
-// importOneItem runs a --skip-existing import of one fake item, DB, with the
+// importOneItem runs an import of one fake item, DB, with the
 // fields username and password, against handler. It returns the error.
-func importOneItem(t *testing.T, handler http.HandlerFunc) error {
+func importOneItem(t *testing.T, skipExisting bool, handler http.HandlerFunc) error {
 	t.Helper()
 	fakeOP := writeFakeOP(t, `
 echo '{"id":"i1","title":"DB","category":"LOGIN","vault":{"id":"v1"},"fields":[
@@ -216,7 +216,7 @@ echo '{"id":"i1","title":"DB","category":"LOGIN","vault":{"id":"v1"},"fields":[
 	var err error
 	withMockServer(t, handler, func() {
 		captureStdout(t, func() {
-			captureStderr(t, func() { err = import1Password("Vault", "DB", "myapp/", false, true) })
+			captureStderr(t, func() { err = import1Password("Vault", "DB", "myapp/", false, skipExisting) })
 		})
 	})
 	return err
@@ -226,7 +226,7 @@ echo '{"id":"i1","title":"DB","category":"LOGIN","vault":{"id":"v1"},"fields":[
 // not read it. The server decides, in one create-only write.
 func TestImport1PasswordSkipExistingNeverOverwrites(t *testing.T) {
 	secrets := map[string]string{"myapp/db/username": "kept"}
-	err := importOneItem(t, func(w http.ResponseWriter, r *http.Request) {
+	err := importOneItem(t, true, func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/v1/secrets/")
 		var req struct{ Value string }
 		json.NewDecoder(r.Body).Decode(&req)
@@ -257,7 +257,7 @@ func TestImport1PasswordSkipExistingNeverOverwrites(t *testing.T) {
 // An older server has no create-only write. The import stops; it never falls
 // back to a write that could overwrite.
 func TestImport1PasswordSkipExistingOldServer(t *testing.T) {
-	err := importOneItem(t, func(w http.ResponseWriter, r *http.Request) {
+	err := importOneItem(t, true, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case "POST":
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
@@ -320,5 +320,27 @@ func TestImportEnvRefusesOptionsItLacks(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestImportReportsConflict checks that scripts see a refused replacement
+// even when another item in the same batch succeeds.
+func TestImportReportsConflict(t *testing.T) {
+	s := newLookServer(t, false)
+	env := filepath.Join(t.TempDir(), "app.env")
+	if err := os.WriteFile(env, []byte("ONE=synthetic\nTHREE=synthetic\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCmd(t, cmdImport, env, "-p", "app/"); err == nil || !strings.Contains(err.Error(), "--overwrite") {
+		t.Errorf("missing conflict guidance: %v", err)
+	}
+	if err := importOneItem(t, false, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusConflict) }); err == nil || !strings.Contains(err.Error(), "--overwrite") {
+		t.Errorf("missing 1Password conflict guidance: %v", err)
+	}
+	if got, err := s.backend.Get("app/one"); err != nil || got.Value != "synthetic-one" {
+		t.Fatal("replaced existing value")
+	}
+	if _, err := s.backend.Get("app/three"); err != nil {
+		t.Fatal("skipped new path")
 	}
 }

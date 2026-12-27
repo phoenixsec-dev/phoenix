@@ -26,6 +26,8 @@ type paths struct {
 	machine string // machine.json
 	state   string // the state folder
 	strict  bool   // check who owns the system paths
+	common  string // the folder of the common socket
+	look    string // the socket of the part that looks at processes
 }
 
 func (p paths) staged() string    { return p.machine + ".new" }

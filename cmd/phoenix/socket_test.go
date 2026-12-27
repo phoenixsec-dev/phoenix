@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -143,7 +144,7 @@ func drops(w http.ResponseWriter, _ *http.Request) {
 // execX runs one reference through exec, checking the value without showing it.
 var execX = []string{"exec", "--env", "X=phoenix://app/x", "--", "sh", "-c", `test "$X" = dummy`}
 
-const bare = "no auth configured: set PHOENIX_TOKEN (and optionally PHOENIX_ROLE)"
+const bare = "no auth configured: set PHOENIX_TOKEN (and optionally PHOENIX_ROLE)\n  next: " + noLoginHint
 
 // T-C-1: which mode a run is in.
 func TestAuthMode(t *testing.T) {
@@ -283,17 +284,18 @@ func TestNoPlaintextWarning(t *testing.T) {
 // all commands there are, so a new one is refused too.
 func TestSocketRefusesCommands(t *testing.T) {
 	f := newService(t, resolves)
-	works := []string{"exec", "resolve", "verify", "openclaw-exec-provider", "whoami", "version", "help", "policy show", "policy test", "emergency get"}
+	works := []string{"list", "info", "request", "request status", "grants", "grants revoke", "exec", "resolve", "verify", "openclaw-exec-provider", "whoami", "skill", "version", "help", "policy show", "policy test", "emergency get"}
 	parents := []string{"agent", "policy", "emergency", "sessions", "keypair", "machine"}
 	env := filepath.Join(t.TempDir(), "x.env")
 	os.WriteFile(env, []byte("A=b\n"), 0600)
 	rq := "req_" + strings.Repeat("a1", 16)
 	args := map[string]string{
-		"get": "app/x", "set": "app/x --value-stdin", "delete": "app/x", "info": "app/x", "describe": "app/x -d y", "export": "app/ -f env", "import": env + " -p app/",
+		"get": "app/x", "generate": "app/x", "set": "app/x --value-stdin", "delete": "app/x", "describe": "app/x -d y", "export": "app/ -f env", "import": env + " -p app/",
 		"agent create": "x --no-token --acl app/*:list", "agent set": "x --who y", "agent show": "x", "agent delete": "x", "agent set-token": "x --token-stdin", "agent remove-token": "x",
 		"machine add": "nas", "machine confirm": "nas e-f", "machine remove": "nas", "machine addresses": "nas any", "machine allow": "nas --socket a --as b", "machine disallow": "nas --socket a",
-		"sessions info": "x", "sessions revoke": "x", "keypair generate": "x", "keypair show": "x", "request": "app/x --reason y", "request status": rq,
-		"approve": rq + " --yes", "deny": rq, "grants revoke": "gnt_" + rq[4:], "ssh": "nas",
+		"machine recognize": "nas --login dev --as b", "machine forget": "nas --rule 0a0b0c0d",
+		"sessions info": "x", "sessions revoke": "x", "keypair generate": "x", "keypair show": "x",
+		"approve": rq + " --yes", "deny": rq, "ssh": "nas",
 		"agent permissions": "x add app/*:list", "policy set": "app/* --require-sealed", "policy remove": "app/*", "policy add-source-ip": "app/* 192.0.2.1",
 		"changes status": "chr_x", "changes undo": "chg_x", "reload": "acl",
 	}
@@ -304,7 +306,7 @@ func TestSocketRefusesCommands(t *testing.T) {
 		}
 		n++
 		argv := append(strings.Fields(name), strings.Fields(args[name])...)
-		want := "error: `phoenix " + name + "` is not available through the local Phoenix service yet. Use `phoenix exec`, or a token (PHOENIX_TOKEN).\n"
+		want := "error: `phoenix " + name + "` is not available through the local Phoenix service yet. Use a secret with `phoenix exec`; for anything else ask the user or Phoenix operator.\n"
 		for _, env := range [][]string{{"PHOENIX_AUTH=socket", "PHOENIX_TOKEN=phxs_fake"}, {"PHOENIX_AUTH=socket", "PHOENIX_TOKEN=fake-token"}, {}} {
 			if r := runCLI(t, append(env, "PHOENIX_SOCKET="+f.path), argv...); r.exit != 2 || r.errOut != want || r.out != "" {
 				t.Errorf("%s: exit %d %q %q", name, r.exit, r.errOut, r.out)
@@ -313,7 +315,7 @@ func TestSocketRefusesCommands(t *testing.T) {
 	}
 	// policy show works through a socket only with --file; live it needs a token.
 	if r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "policy", "show", "app/x"); r.exit != 2 ||
-		r.errOut != "error: `phoenix policy show` is not available through the local Phoenix service yet. Use `phoenix exec`, or a token (PHOENIX_TOKEN).\n" {
+		r.errOut != "error: `phoenix policy show` is not available through the local Phoenix service yet. Use a secret with `phoenix exec`; for anything else ask the user or Phoenix operator.\n" {
 		t.Errorf("live policy show through a socket: exit %d %q", r.exit, r.errOut)
 	}
 	for _, args := range [][]string{{"ssh"}, {"ssh", "--list"}} {
@@ -336,6 +338,41 @@ func TestSocketRefusesCommands(t *testing.T) {
 }
 
 const notThere = "error: Phoenix's local service isn't answering on this machine ("
+
+// A command deadline that wins just before a dial means nothing was sent.
+func TestSocketDeadlineBeforeDial(t *testing.T) {
+	f := newService(t, resolves)
+	ctx, cancel := context.WithDeadline(context.Background(), time.Time{})
+	defer cancel()
+	_, err := sendOverSocket(ctx, f.path, "POST", "/v1/resolve", nil, true, nil)
+	var cli *cliError
+	if !errors.As(err, &cli) || cli.exit != 69 || !strings.Contains(cli.text, "Nothing was sent.") || len(f.seen()) != 0 {
+		t.Fatalf("deadline before dial: %v, %d requests", err, len(f.seen()))
+	}
+}
+
+// A sandbox around the CLI is not the service being down, and is never something
+// to be turned off or got around.
+func TestSocketNotPermitted(t *testing.T) {
+	for _, call := range []string{"socket", "connect"} { // sandboxes stop either one
+		err := notDialed("/run/x.sock", &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError(call, syscall.EPERM)})
+		var cli *cliError
+		if !errors.As(err, &cli) || cli.exit != 69 || strings.Contains(cli.text, "isn't answering") ||
+			!strings.Contains(cli.text, "(/run/x.sock: operation not permitted). Most likely it runs in a sandbox") || !strings.Contains(cli.text, "Nothing was sent.\n  next: tell the user") {
+			t.Errorf("%s: %v", call, err)
+		}
+	}
+	// The section it sends people to is there.
+	if !strings.Contains(sandboxHint, "docs/local-service.md, \"Inside a coding agent's sandbox\"") ||
+		!strings.Contains(readDoc(t, "../../docs/local-service.md"), "\n### Inside a coding agent's sandbox\n") {
+		t.Error("the section on sandboxes has another name")
+	}
+	// File permissions are another matter.
+	err := notDialed("/run/x.sock", &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.EACCES)})
+	if want := "Phoenix's local service isn't answering on this machine (/run/x.sock: permission denied). Nothing was sent."; err.Error() != want {
+		t.Errorf("no permission: %v", err)
+	}
+}
 
 // T-C-6: waiting for the service.
 func TestSocketWait(t *testing.T) {
@@ -387,15 +424,10 @@ func TestSocketRetries(t *testing.T) {
 		requests int
 		says     string
 	}{
-		"no answer once": {[]http.HandlerFunc{lost, resolves}, "", 0, 2, ""},
+		"no answer once": {[]http.HandlerFunc{lost, resolves}, "", 1, 1, answerLost},
 		"busy once":      {[]http.HandlerFunc{busy, resolves}, "", 0, 2, ""},
-		"dropped twice":  {[]http.HandlerFunc{drops, drops, resolves}, "", 0, 3, ""},
-		"no answer":      {[]http.HandlerFunc{lost}, "", 1, 3, "error: No answer. Try again.\n"},
 		"busy":           {[]http.HandlerFunc{busy}, "", 1, 3, "error: Busy. Try again.\n"},
-		"mixed":          {[]http.HandlerFunc{lost, drops, busy, resolves}, "", 1, 3, "error: Busy. Try again.\n"},
-		"dropped":        {[]http.HandlerFunc{drops}, "", 1, 3, "error: " + noAnswer + "\n"},
-		"short budget":   {[]http.HandlerFunc{lost}, "1", 1, 2, "error: No answer. Try again.\n"},
-		"no budget":      {[]http.HandlerFunc{lost, resolves}, "0", 1, 1, "error: No answer. Try again.\n"},
+		"dropped":        {[]http.HandlerFunc{drops}, "", 1, 1, answerLost},
 		"not recognized": {[]http.HandlerFunc{says(403, "NOT_RECOGNIZED", "Not recognized. (ref a1b2c3d4)")}, "", 1, 1, "error: Not recognized. (ref a1b2c3d4)\n"},
 		"not set up":     {[]http.HandlerFunc{says(503, "NOT_SET_UP", "Not set up. (ref a1b2c3d4)")}, "", 1, 1, "error: Not set up. (ref a1b2c3d4)\n"},
 		"not available":  {[]http.HandlerFunc{says(403, "OPERATION_NOT_AVAILABLE", "Not yet.")}, "", 1, 1, "error: Not yet.\n"},
@@ -557,18 +589,128 @@ func TestSocketCommands(t *testing.T) {
 	}
 }
 
+// What an agent sees of these refusals is the sentence, not the code, so the
+// guide's table has to name words of it. The server's side is in
+// internal/api/recognize_test.go.
+func TestGuideNamesWhatIsSaid(t *testing.T) {
+	guide := readDoc(t, "../../phoenix-skill/SKILL.md")
+	for words, body := range map[string]string{
+		"Phoenix can't tell": `{"code":"CALLER_UNCLEAR","detail":"Phoenix can't tell what codex is. Nothing was read."}`,
+		"was started by":     `{"code":"AGENT_IN_AGENT","detail":"Codex was started by Claude Code. Nothing was read."}`,
+	} {
+		f := newService(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(403); io.WriteString(w, body) })
+		r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "whoami")
+		if r.exit != 1 || !strings.Contains(r.errOut, words) || !strings.Contains(guide, "| `"+words+"`") {
+			t.Errorf("%q: exit %d, %q", words, r.exit, r.errOut)
+		}
+	}
+}
+
+// For a caller without a socket of its own whoami shows what it was recognized by.
+func TestWhoamiRecognized(t *testing.T) {
+	f := newService(t, func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"agent":"coder","machine":"box","rule":"0a0b0c0d","uid":1001,"login":"dev","program":"Codex","folder":"/srv/app","authority":"","acl":[]}`)
+	})
+	want := "auth:      local service\nmachine:   box\nlogin:     dev\nprogram:   Codex\nfolder:    /srv/app\nrule:      0a0b0c0d\nidentity:  coder\n           " + nameTagNote + "\n"
+	if r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "whoami"); r.exit != 0 || r.out != want {
+		t.Errorf("exit %d %q", r.exit, r.out)
+	}
+}
+
 // T-E-5: phoenix audit shows which machine and socket a read came in on, for
 // callers Phoenix checked itself only.
 func TestAuditShowsSocket(t *testing.T) {
 	for text, want := range map[string]string{
-		`{"host":"nas","attested":true,"metadata":{"machine":"mch_0123456789ab","socket":"app"}}`:   `  who=-  host="nas"  authority=-  attested=yes  machine="mch_0123456789ab"  socket="app"`,
-		`{"host":"nas","attested":true,"metadata":{"uid":"7"}}`:                                     `  who=-  host="nas"  authority=-  attested=yes`,
-		`{"attested":false,"metadata":{"machine":"mch_0123456789ab","socket":"app"}}`:               `  who=-  host=-  authority=-  attested=no`,
-		`{"attested":true,"metadata":{"machine":"mch_0123456789ab\u001b[2J","socket":"a\u0007pp"}}`: `  who=-  host=-  authority=-  attested=yes  machine="mch_0123456789ab[2J"  socket="app"`,
+		`{"host":"nas","attested":true,"metadata":{"machine":"mch_0123456789ab","socket":"app"}}`:                                                                                                               `  who=-  host="nas"  authority=-  attested=yes  machine="mch_0123456789ab"  socket="app"`,
+		`{"host":"nas","attested":true,"metadata":{"machine":"mch_0123456789ab","uid":"1001","login":"dev","program":"codex","folder":"/srv/a b","match":"program-file","rule":"0a0b0c0d","list_version":"1"}}`: `  who=-  host="nas"  authority=-  attested=yes  machine="mch_0123456789ab"  login="dev"  program="codex"  folder="/srv/a b"  match="program-file"  rule="0a0b0c0d"  list_version="1"`,
+		`{"attested":true,"metadata":{"machine":"m","login":"dev","rule":"0a0b0c0d"}}`:                                                                                                                          `  who=-  host=-  authority=-  attested=yes  machine="m"  login="dev"  rule="0a0b0c0d"`,
+		`{"host":"nas","attested":true,"metadata":{"uid":"7"}}`:                                                                                                                                                 `  who=-  host="nas"  authority=-  attested=yes`,
+		`{"attested":false,"metadata":{"machine":"mch_0123456789ab","socket":"app"}}`:                                                                                                                           `  who=-  host=-  authority=-  attested=no`,
+		`{"attested":true,"metadata":{"machine":"mch_0123456789ab\u001b[2J","socket":"a\u0007pp"}}`:                                                                                                             `  who=-  host=-  authority=-  attested=yes  machine="mch_0123456789ab[2J"  socket="app"`,
 	} {
 		var c auditCaller
 		if err := json.Unmarshal([]byte(text), &c); err != nil || c.suffix() != want {
 			t.Errorf("%s: %q %v", text, c.suffix(), err)
 		}
+	}
+}
+
+// TestSocketRequestCommands uses an isolated socket and unusable token settings.
+// The request cannot propose a key, even with PHOENIX_SEAL_KEY configured.
+func TestSocketRequestCommands(t *testing.T) {
+	id := "req_" + strings.Repeat("b", 32)
+	grantID := "gnt_" + strings.Repeat("c", 32)
+	for _, c := range []struct{ cmd, path, reply string }{
+		{"list app --names", "/v1/metadata/app/", `{"secrets":[{"path":"app/x"}]}`},
+		{"list --tag blue", "/v1/metadata/?tag=blue", `{"secrets":[]}`},
+		{"info app/x", "/v1/metadata/app/x", `{"path":"app/x"}`},
+		{"request app/x --reason job", "/v1/access-requests", `{"id":"` + id + `","status":"pending"}`},
+		{"request status " + id, "/v1/access-requests/" + id, `{"status":"pending"}`},
+		{"grants --all", "/v1/grants?include=inactive", `{"grants":[]}`},
+		{"grants revoke " + grantID, "/v1/grants/" + grantID + "/revoke", "{}"},
+	} {
+		f := newService(t, func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if r.RequestURI != c.path || r.Header.Get("Authorization") != "" || bytes.Contains(body, []byte("seal_public_key")) {
+				t.Errorf("unexpected socket request for %s", c.cmd)
+			}
+			io.WriteString(w, c.reply)
+		})
+		env := []string{"PHOENIX_AUTH=socket", "PHOENIX_SOCKET=" + f.path, "PHOENIX_ROLE=worker", "PHOENIX_TOKEN=phxs_fake", "PHOENIX_CA_CERT=/nonexistent", "PHOENIX_SERVER=invalid"}
+		if strings.HasPrefix(c.cmd, "request") {
+			env = append(env, "PHOENIX_SEAL_KEY=/nonexistent")
+		}
+		if r := runCLI(t, env, strings.Fields(c.cmd)...); r.exit != 0 || len(f.seen()) != 1 {
+			t.Errorf("%s exited %d, sent %d", c.cmd, r.exit, len(f.seen()))
+		}
+	}
+}
+
+// TestSocketLostRequest ensures a lost reply never submits a second request.
+func TestSocketLostRequest(t *testing.T) {
+	f := newService(t, drops)
+	r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "request", "app/x", "--reason", "job")
+	if r.exit != 1 || !strings.Contains(r.errOut, answerLost) || len(f.seen()) != 1 {
+		t.Fatal("ambiguous request retried or unreported")
+	}
+}
+
+// TestSocketSafeRetry keeps retries for reads that cannot consume a use.
+func TestSocketSafeRetry(t *testing.T) {
+	f := newService(t, says(504, "NO_ANSWER", "Try again."), func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"agent":"app","machine":"box","socket":"jobs"}`)
+	})
+	r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "whoami")
+	if r.exit != 0 || len(f.seen()) != 2 {
+		t.Fatal("whoami did not retry once")
+	}
+}
+
+// TestSocketLook: phoenix resolve over a socket fetches an approved look by
+// itself, and says how to ask when there is none.
+func TestSocketLook(t *testing.T) {
+	refused := func(field string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			io.WriteString(w, `{"values":{},"errors":{"phoenix://app/x":"no"},"error_codes":{"phoenix://app/x":{"code":"USE_OR_ASK","next_step":"use_exec","`+field+`":true}}}`)
+		}
+	}
+	f := newService(t, refused("look_approved"), resolves)
+	r := runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "resolve", "phoenix://app/x")
+	if seen := f.seen(); r.exit != 0 || r.out != "dummy" || len(seen) != 2 || seen[1].URL.Path != "/v1/resolve-look" {
+		t.Fatalf("exit %d, %d requests, %q", r.exit, len(seen), r.errOut)
+	}
+	f = newService(t, refused("look_requestable"))
+	r = runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "resolve", "phoenix://app/x")
+	if r.exit != 1 || r.out != "" || !strings.Contains(r.errOut, "phoenix request app/x --look") || len(f.seen()) != 1 {
+		t.Fatalf("exit %d, %q", r.exit, r.errOut)
+	}
+	// The answer to a request names a command this caller has.
+	id := "req_" + strings.Repeat("b", 32)
+	f = newService(t, func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"id":"`+id+`","status":"approved","action":"look","next_step":"use_exec","paths":["app/x"],"granted_paths":["app/x"]}`)
+	})
+	r = runCLI(t, []string{"PHOENIX_SOCKET=" + f.path}, "request", "status", id)
+	if r.exit != 0 || !strings.Contains(r.out, "phoenix resolve phoenix://app/x") || strings.Contains(r.out, "phoenix get") {
+		t.Fatalf("exit %d, %q", r.exit, r.out)
 	}
 }

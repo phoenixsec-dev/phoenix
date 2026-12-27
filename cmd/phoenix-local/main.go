@@ -1,8 +1,8 @@
 //go:build linux
 
 // Command phoenix-local is Phoenix's per-machine service. It holds one key for
-// this machine and passes a few read-only requests from local sockets on to the
-// Phoenix server, saying which socket each came in on.
+// this machine and passes a few requests from local sockets on to the Phoenix
+// server, saying which socket each came in on, or what program asked.
 package main
 
 import (
@@ -34,6 +34,8 @@ const usageText = `phoenix-local: Phoenix's service on this machine
   phoenix-local enroll --finish
                               Put a confirmed, staged enrolment in place (root)
   phoenix-local run           The service; systemd starts it
+  phoenix-local look          The part that sees which program a caller is, and
+                              can do nothing else; systemd starts it
   phoenix-local status        What this machine is and how its sockets are (root)
   phoenix-local doctor        The start-up checks, without starting (root)
   phoenix-local version
@@ -68,7 +70,10 @@ func command(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.BoolVar(&p.strict, "strict-paths", true, "")
 	var server, ca string
 	var codeStdin, finish, noReload bool
+	fs.StringVar(&p.common, "common-dir", commonFolder, "")
+	fs.StringVar(&p.look, "look-socket", lookSocket, "")
 	var poll time.Duration
+	var service, servicePID int
 	switch name {
 	case "enroll":
 		fs.StringVar(&server, "server", "", "")
@@ -78,6 +83,10 @@ func command(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fs.BoolVar(&noReload, "no-reload", false, "")
 	case "run":
 		fs.DurationVar(&poll, "poll-interval", 0, "")
+	case "look":
+		fs.IntVar(&service, "service-uid", 0, "")
+	case "check-recognizing":
+		fs.IntVar(&servicePID, "service-pid", 0, "")
 	case "status", "doctor":
 	case "version", "--version":
 		fmt.Fprintf(stdout, "phoenix-local %s\n", version.Version)
@@ -101,7 +110,7 @@ func command(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	err := error(nil)
-	if name != "run" {
+	if name != "run" && name != "look" && name != "check-recognizing" {
 		err = needRoot(p)
 	}
 	switch {
@@ -110,6 +119,10 @@ func command(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = cmdEnroll(p, systemAccounts, serviceOwners, server, ca, codeStdin, finish, noReload, stdin, stdout)
 	case name == "run":
 		err = cmdRun(p, poll, stderr)
+	case name == "look":
+		err = cmdLook(service)
+	case name == "check-recognizing":
+		err = cmdCheckRecognizing(p, servicePID, stdout)
 	case name == "status":
 		err = cmdStatus(p, serviceOwners, stdout)
 	case name == "doctor":
@@ -231,6 +244,7 @@ func cmdRun(p paths, poll time.Duration, stderr io.Writer) error {
 func cmdDoctor(p paths, a accounts, lookup func() (owners, error), binary string, stdout io.Writer) error {
 	var checks []check
 	uid := os.Geteuid()
+	var who owners
 	if p.strict {
 		checks = append(checks, check{"the group " + serviceName, checkGroup(a)})
 		o, err := lookup()
@@ -238,7 +252,7 @@ func cmdDoctor(p paths, a accounts, lookup func() (owners, error), binary string
 		if err != nil {
 			return printChecks(checks, stdout)
 		}
-		uid = o.serviceUID
+		uid, who = o.serviceUID, o
 		checks = append(checks, startChecks(p, o, binary)...)
 		checks = append(checks, check{"the staged machine file " + p.staged(), checkKeyFile(p.staged(), o)})
 		for _, path := range []string{p.machine, p.staged()} {
@@ -276,7 +290,11 @@ func cmdDoctor(p paths, a accounts, lookup func() (owners, error), binary string
 	if len(checks) == 0 {
 		fmt.Fprintln(stdout, "ok: nothing to check yet")
 	}
-	return printChecks(checks, stdout)
+	err := printChecks(checks, stdout)
+	if p.look != "" {
+		doctorRecognizing(p, who, stdout)
+	}
+	return err
 }
 
 // folderProblem says why a socket cannot be served, or "". A folder that is not
@@ -338,6 +356,9 @@ func cmdStatus(p paths, lookup func() (owners, error), stdout io.Writer) error {
 		if stagedCfg.state == configActive {
 			fmt.Fprintln(stdout, "the staged enrolment is confirmed and may be in use; 'phoenix-local enroll --finish' makes it permanent")
 		}
+	}
+	if liveCfg.recognize || stagedCfg.recognize {
+		fmt.Fprintf(stdout, "common socket %s: %s\n", p.sock(common), socketStatus(p, common))
 	}
 	// What the service last served is what it saved; add what it should serve.
 	names, _, _ := readSocketCache(p.cache(), "")

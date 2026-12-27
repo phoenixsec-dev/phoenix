@@ -63,7 +63,7 @@ func (s *Store) ApproveAlways(in AlwaysInput) (Request, error) {
 	if err != nil {
 		return Request{}, err
 	}
-	if s.opts.Always == nil || r.Action != ActionReadValue {
+	if s.opts.Always == nil || r.AuthMethod == AuthSocket || r.Action != ActionReadValue {
 		return Request{}, newErr(CodeAlwaysNotAllowed, "this request cannot be allowed always")
 	}
 	now := s.now()

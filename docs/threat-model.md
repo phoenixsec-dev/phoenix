@@ -97,16 +97,24 @@ say. So the setup decides what each boundary is:
 | `phoenix-server --init ~/.phoenix` run as the agents' own login | **Label.** The agents' login owns the key and the store | Label |
 | Docker on the agents' machine | **Label** when the agents' login can use Docker (Docker is root), or has the container's user number (1000 by default, often the first login). Docker alone isn't a wall | As above |
 | Phoenix on a separate machine (binaries or Docker), agents with no login there | **Wall.** Agents reach it only over the network, with their token | Label under one login; wall under separate logins |
+| Agents [recognized by program and folder](local-service.md#recognize-a-coding-agent) under one login | As for where Phoenix runs | **Label.** Any of them can start another's program in its folder |
+| Agents under separate logins, each recognized by its login | As for where Phoenix runs | **Wall** between the logins, not against root |
 | Agents under separate logins or in containers, using the [local service](local-service.md) sockets | As for where Phoenix runs | **Wall** for different user numbers (see [Local service](#local-service)) |
 
 Whatever the setup, the admin token and the dashboard password are walls only as
 long as no agent can read them: keep them out of files, shells and environments
 the agents share.
 
+**[Use without seeing](use-without-seeing.md) is a label too.** The server decides from
+the recorded identity, but it cannot tell `phoenix exec` from an agent that sends what
+exec sends: the value passes through a process the agent started. It keeps values out
+of transcripts by accident; an agent that means to see a secret it may use can.
+
 ## Threats Phoenix addresses
 
 - **Prompt-injection-induced secret exfiltration**
   Reference-first workflows (`phoenix://` + policy-gated resolution) reduce plaintext exposure in config/prompt paths.
+  On new installs agents are refused plaintext unless a person approves one look (a guard against accidents, see above).
 - **Unauthorized cross-agent access**
   Per-agent ACL path rules enforce least privilege.
 - **On-wire credential and secret interception**
@@ -298,6 +306,17 @@ needed the removed client certificates (`require_mtls`, `cert_fingerprint`,
 `deny_bearer`, `require_signed`), or were unused (`require_nonce`,
 `time_window`) were removed; a policy file that still has one fails to load.
 
+## Names and descriptions
+
+By default a new agent can list every secret's name, description, tags, username
+and link, so that it can ask for the right one. That tells a compromised agent
+what exists and what is worth asking for. A value still takes `read_value` or a
+person's yes. Never put anything secret in those fields. Where the names
+themselves are sensitive, create the agent with `--acl none` or narrower rules,
+or [hide](policy-and-attestation.md#hidden-secrets) the secret. Hiding covers
+what agents can list, search and count; it is not a barrier to an agent that
+already knows the path.
+
 ## Request-use grants
 
 An agent that is denied a secret can ask a human for temporary use of exact
@@ -336,13 +355,19 @@ allowed on that machine, and marks such reads `attested: true`.
 | Threat | Mitigation | Residual risk |
 |--------|-----------|---------------|
 | A caller claims to be somebody else | The service uses nothing the caller says about itself. Its `Authorization` and identity headers are dropped, and the socket decides | Anything that can use a socket is that identity, and can read all it may read |
-| Something keepable is made through a socket | Two reads only (resolve, whoami), refused both by the service and by the server before the key is looked at. No session, grant, list or write | A value that was read can be kept |
+| A caller tries to keep access | Both ends allow only metadata, whoami, resolve, temporary read requests, status and the socket’s own grants and revocations. No token, session, SSH, Always or administrative operations | A delivered value can be kept |
+| Another socket uses an approval | Requests and grants bind to the identity serial, machine enrolment and socket mapping. Replacing any one ends access. The server rechecks on each call | Processes sharing the socket also share its approvals and use counts |
+| The service intercepts a response | Sealed values require the identity’s admin-registered key. Only the workload needs the private file | The service sees unsealed values and can spend uses by replaying the public header |
 | Same user number on the host | Sockets are in a folder closed to other logins | `/proc/<pid>/root/` of a process reaches its socket for a login with the same number. Run socket holders as root inside the container or as a number no login has; units that share a login are not separated |
 | Machine key stolen | Mode 0640, root and the service only, and the group is checked to be empty. HTTPS only, from the address it enrolled from unless an admin set others (`phoenix machine addresses`), refused at the next request after `machine remove` | Root, or who reads a backup, can act as every socket of that machine from an allowed address. NAT and proxies share an address |
 | Wrong machine confirmed | One-time code (10 minutes), and the admin types what the machine's own screen shows; a new address stops the confirm | An admin who takes the string from somewhere else than the screen |
-| The service itself is broken into | It runs under its own login with no special permissions, and cannot change its key, settings or program | It can act as every socket of that machine |
+| The service itself is broken into | It runs under its own login with no special permissions, and cannot change its key, settings or program | It can act as every socket and every recognized caller of that machine |
 | A name is used again | The server ties a socket to one identity, not to its name: deleting and re-making an identity needs a new `allow` | A folder still mounted by an old container opens as the name's new identity |
-| Flooding | 16 requests at once, 8 per user number, never queued. Wrong machine keys have a limiter of their own | One socket holder can slow the others on its machine |
+| A program poses as an agent: by its name, a fake file in a private mount namespace, a file started through `/proc/<pid>/root`, or a replaced file | The running file's path counts, never a name. It must be on one of the machine's own mounts, still be there, and see the machine's normal files. Anything unclear is a refusal | On a shared login it can start the real program in the right folder, or put a file where the list looks. A match by an interpreter's command line proves less, and is labelled so |
+| An agent gets another's access by starting it | The caller's whole line of parents is looked at, and different identities in it are refused | Once the other is no longer its child (it was started by a daemon, by `cron` or through `sudo`, or what started it has ended), nothing connects the two |
+| A process number is used again, or the caller ends in the middle | Processes are followed by handles from the kernel. The caller must still run before the request is sent and before it is answered | Whoever it gave its open connection to can read an answer while it runs |
+| The part that may look at other logins' processes (`phoenix-local-look`) is broken into | It has a login of its own, no key and no network. It answers only the service, with paths, and takes from itself every system call that opens a file, reads memory, traces, connects or starts anything | It can find out which program each process runs and its folder. Of any path it can name, also in a container, it can tell whether it exists, its size, owner and times, and where a link leads. It cannot list folders or read contents |
+| Flooding | 16 requests at once, 8 per user number, never queued. The common socket has places of its own, 4 per user number. A login that the server refused 20 times there waits, with one more try every 3 seconds, so it cannot fill the audit log. Numbers without a login name share one count. Wrong machine keys have a limiter of their own | One socket holder can slow the others on its machine |
 
 ## Sealed responses
 

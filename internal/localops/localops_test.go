@@ -24,6 +24,8 @@ func TestMatch(t *testing.T) {
 		"POST /v1/resolve?":                          "",
 		"POST /v1/resolve/":                          "",
 		"POST /v1/resolve-approved":                  "",
+		"POST /v1/resolve-look":                      Resolve,
+		"POST /v1/resolve-look?dry_run=true":         "",
 		"POST /v1/Resolve":                           "",
 		"POST /v1//resolve":                          "",
 		"POST http://x/v1/resolve":                   "",
@@ -77,5 +79,29 @@ func TestTableMatchesOperationsFile(t *testing.T) {
 	}
 	if len(want) == 0 || !reflect.DeepEqual(got, want) {
 		t.Errorf("table %v, file %v", got, want)
+	}
+}
+
+// TestSocketArguments checks that only canonical metadata, status and grant targets pass.
+func TestSocketArguments(t *testing.T) {
+	id := strings.Repeat("a", 32)
+	for _, target := range []string{"/v1/metadata/", "/v1/metadata/a/b%3Fc", "/v1/metadata/a/?tag=one+two", "/v1/access-requests/req_" + id, "/v1/grants?include=inactive"} {
+		if _, ok := Match("GET", target); !ok {
+			t.Errorf("refused %q", target)
+		}
+	}
+	for _, target := range []string{"/v1/metadata/a/b%5Cc", "/v1/metadata/a//b", "/v1/metadata/a/../agents", "/v1/metadata/%2E%2E", "/v1/metadata/a%2Fb", "/v1/metadata/%61", "/v1/metadata/?", "/v1/metadata/?tag=x&tag=y", "/v1/metadata/?tag=", "/v1/metadata/a?tag=x", "/v1/grants?agent=a", "/v1/access-requests/req_" + id + "/approve", "/v1/access-requests/req_" + id + "?x=1"} {
+		if _, ok := Match("GET", target); ok {
+			t.Errorf("accepted %q", target)
+		}
+	}
+}
+
+// A lost answer to a read that can spend an approval is never asked again.
+func TestMayChange(t *testing.T) {
+	for target, want := range map[string]bool{"/v1/resolve": true, "/v1/resolve-look": true, "/v1/resolve?dry_run=true": false} {
+		if op, ok := Match("POST", target); !ok || op.MayChange(target) != want {
+			t.Errorf("%s: %v, want %v", target, op.MayChange(target), want)
+		}
 	}
 }

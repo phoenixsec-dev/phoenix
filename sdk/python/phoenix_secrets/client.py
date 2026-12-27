@@ -52,9 +52,15 @@ def _denial_message(code, text) -> str:
 class PhoenixError(Exception):
     """Raised when a Phoenix API call fails."""
 
-    def __init__(self, message: str, status: int = 0):
+    def __init__(self, message: str, status: int = 0, *, denial: Optional[dict] = None):
+        """Keep untrusted denial fields separate from the display message."""
         super().__init__(message)
         self.status = status
+        fields = {k: v for k, v in (denial or {}).items() if isinstance(v, str)}
+        self.code: Optional[str] = fields.get("code")
+        self.detail: Optional[str] = fields.get("detail")
+        self.next_step: Optional[str] = fields.get("next_step")
+        self.remediation: Optional[str] = fields.get("remediation")
 
 
 class PhoenixClient:
@@ -143,8 +149,9 @@ class PhoenixClient:
                 else:
                     msg = _clean_server_text(err_body.get("error", f"HTTP {e.code}"))
             except (json.JSONDecodeError, AttributeError):
+                err_body = None
                 msg = f"HTTP {e.code}"
-            raise PhoenixError(msg, status=e.code) from None
+            raise PhoenixError(msg, status=e.code, denial=err_body) from None
         except URLError as e:
             raise PhoenixError(f"server unreachable: {e.reason}") from None
 
@@ -176,8 +183,10 @@ class PhoenixClient:
         if ref in result.get("errors", {}):
             # Newer servers add a per-ref code in error_codes; older ones do not.
             denial = (result.get("error_codes") or {}).get(ref)
-            code = denial.get("code") if isinstance(denial, dict) else None
-            raise PhoenixError(_denial_message(code, result["errors"][ref]))
+            message = result["errors"][ref]
+            fields = dict(denial) if isinstance(denial, dict) else {}
+            fields["detail"] = fields.get("detail") or message
+            raise PhoenixError(_denial_message(fields.get("code"), message), denial=fields)
         return result["values"][ref]
 
     def resolve_batch(self, refs: list[str]) -> dict:
@@ -189,8 +198,9 @@ class PhoenixClient:
             refs: List of phoenix:// references.
 
         Returns:
-            Dict with ``values`` (ref → secret) and optionally ``errors``
-            (ref → error message) keys.
+            Dict with ``values`` (ref → secret), optionally ``errors`` (ref →
+            message) and ``error_codes`` (ref → denial fields such as
+            ``code`` and ``next_step``).
 
         Raises:
             PhoenixError: If the API call itself fails (auth, network, etc.).
@@ -248,8 +258,8 @@ class PhoenixClient:
             refs: List of phoenix:// references.
 
         Returns:
-            Dict with ``values`` (ref → ``"ok"``) and optionally ``errors``
-            (ref → error message) keys.
+            Dict with ``values`` (ref → ``"ok"``) and the same optional
+            ``errors`` and ``error_codes`` maps as ``resolve_batch``.
 
         Raises:
             PhoenixError: If the API call itself fails.

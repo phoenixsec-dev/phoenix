@@ -30,13 +30,15 @@ type machineView struct {
 		Identity   string `json:"identity"`
 		IdentityOK bool   `json:"identity_ok"`
 	} `json:"sockets"`
-	LastSeen *string `json:"last_seen"`
+	Rules    []callerRule `json:"rules"`
+	LastSeen *string      `json:"last_seen"`
 }
 
 // machineCommands are the subcommands of phoenix machine.
 var machineCommands = map[string]func([]string) error{
 	"add": cmdMachineAdd, "list": cmdMachineList, "confirm": cmdMachineConfirm, "remove": cmdMachineRemove,
 	"addresses": cmdMachineAddresses, "allow": cmdMachineAllow, "disallow": cmdMachineDisallow,
+	"recognize": cmdMachineRecognize, "forget": cmdMachineForget,
 }
 
 // cmdMachine runs one phoenix machine subcommand.
@@ -123,7 +125,7 @@ func cmdMachineList(args []string) error {
 		return err
 	}
 	if res.StorageWarning {
-		printMachineWarning("the last change to the machines file was not confirmed by the disk; check this list after any power cut")
+		printMachineWarning("the last change to the machines file or the caller rules file was not confirmed by the disk; check this list after any power cut")
 	}
 	if len(res.Machines) == 0 {
 		fmt.Println("No machines.")
@@ -171,6 +173,21 @@ func printMachine(m machineView) {
 			note = "   (this identity was removed or re-made: run phoenix machine allow again)"
 		}
 		fmt.Printf("Socket:    %s -> %s%s\n", cleanServerText(s.Name), cleanPath(s.Identity), note)
+	}
+	tags := false
+	for _, r := range m.Rules {
+		note := ""
+		if !r.IdentityOK {
+			note = "   (this identity was removed or re-made: forget this rule and make it again)"
+		}
+		fmt.Printf("Rule:      %s  %s -> %s%s\n", cleanServerText(r.ID), r.text(), cleanPath(r.Identity), note)
+		tags = tags || r.NameTag
+	}
+	if len(m.Rules) > 1 {
+		fmt.Println("           Rules are read from the top; the first that applies counts.")
+	}
+	if tags {
+		fmt.Println("           " + nameTagNote)
 	}
 }
 
@@ -275,6 +292,87 @@ func cmdMachineAllow(args []string) error {
 	printMachineWarning(res.Warning)
 	fmt.Printf("socket %s on %s is now %s\n", opts["--socket"], pos[0], opts["--as"])
 	fmt.Println("The machine makes the socket within 35 seconds. Wait for it in 'phoenix-local status' there before starting what uses it.")
+	return nil
+}
+
+// nameTagNote is what a program or a folder in a rule is worth.
+const nameTagNote = "A program or folder is a name tag, not a wall: whatever runs as that login can get the identity."
+
+// callerRule is one rule as the server lists it.
+type callerRule struct {
+	ID         string   `json:"id"`
+	Login      string   `json:"login"`
+	Program    string   `json:"program"`
+	Folders    []string `json:"folders"`
+	Unit       string   `json:"unit"`
+	Identity   string   `json:"identity"`
+	IdentityOK bool     `json:"identity_ok"`
+	NameTag    bool     `json:"name_tag"`
+}
+
+// text is a rule's conditions on one line.
+func (r callerRule) text() string {
+	out := "login " + cleanServerText(r.Login)
+	if r.Program != "" {
+		out += ", program " + cleanPath(r.Program)
+	}
+	if len(r.Folders) > 0 {
+		out += ", in " + cleanList(r.Folders, " or ")
+	}
+	if r.Unit != "" {
+		out += ", unit " + cleanServerText(r.Unit)
+	}
+	return out
+}
+
+// cmdMachineRecognize makes a rule that recognizes callers without a socket of
+// their own.
+func cmdMachineRecognize(args []string) error {
+	pos, opts, err := machineArgs("machine recognize", args, 1)
+	if err != nil {
+		return err
+	}
+	if opts["--login"] == "" || opts["--as"] == "" {
+		return errors.New("usage: " + cmdSpecs["machine recognize"].usage)
+	}
+	folders := []string{}
+	for i, a := range args {
+		if a == "--folder" && i+1 < len(args) {
+			folders = append(folders, args[i+1])
+		}
+	}
+	var res struct {
+		Rule    callerRule `json:"rule"`
+		Warning string
+	}
+	if _, err := apiJSON("POST", machineURL(pos[0], "rules"), map[string]any{"login": opts["--login"], "program": opts["--program"], "folders": folders,
+		"unit": opts["--unit"], "before": opts["--before"], "identity": opts["--as"]}, &res); err != nil {
+		return err
+	}
+	printMachineWarning(res.Warning)
+	fmt.Printf("rule %s on %s: %s is now %s\n", cleanServerText(res.Rule.ID), pos[0], res.Rule.text(), cleanPath(res.Rule.Identity))
+	if res.Rule.NameTag {
+		fmt.Println(nameTagNote + " For a wall give each agent a login of its own.")
+	}
+	fmt.Println("It counts from the next request. A machine's first rule takes up to 35 seconds; 'phoenix-local doctor' there says whether it can recognize programs.")
+	return nil
+}
+
+// cmdMachineForget takes a rule away.
+func cmdMachineForget(args []string) error {
+	pos, opts, err := machineArgs("machine forget", args, 1)
+	if err != nil {
+		return err
+	}
+	if opts["--rule"] == "" {
+		return errors.New("usage: " + cmdSpecs["machine forget"].usage)
+	}
+	var res struct{ Warning string }
+	if _, err := apiJSON("DELETE", machineURL(pos[0], "rules", opts["--rule"]), nil, &res); err != nil {
+		return err
+	}
+	printMachineWarning(res.Warning)
+	fmt.Printf("rule %s on %s is gone, and what was approved for it. A caller it recognized may match a later rule: check phoenix machine list\n", opts["--rule"], pos[0])
 	return nil
 }
 

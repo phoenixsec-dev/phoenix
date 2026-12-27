@@ -44,6 +44,7 @@ func import1Password(vault, itemFilter, prefix string, dryRun, skipExisting bool
 
 	fmt.Fprintf(os.Stderr, "Found %d items\n\n", len(items))
 
+	var conflict error
 	imported := 0
 	skipped := 0
 
@@ -90,7 +91,7 @@ func import1Password(vault, itemFilter, prefix string, dryRun, skipExisting bool
 			if skipExisting {
 				method = http.MethodPost
 			}
-			resp, err := apiRequest(method, "/v1/secrets/"+escapeName(secretPath), strings.NewReader(string(body)))
+			resp, err := writeRequest(method, "/v1/secrets/"+escapeName(secretPath), strings.NewReader(string(body)))
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "warning: failed to import %s: %v\n", secretPath, err)
 				continue
@@ -109,6 +110,9 @@ func import1Password(vault, itemFilter, prefix string, dryRun, skipExisting bool
 			if skipExisting && resp.StatusCode == http.StatusConflict {
 				fmt.Fprintf(os.Stderr, "exists:   %s (skipped)\n", secretPath)
 				skipped++
+			} else if resp.StatusCode == http.StatusConflict {
+				fmt.Fprintf(os.Stderr, "already exists: %s (kept)\n", cleanPath(secretPath))
+				conflict = errImportConflict
 			} else if resp.StatusCode == 200 {
 				fmt.Printf("imported: %s/%s → %s\n", full.Title, field.Label, secretPath)
 				imported++
@@ -128,7 +132,7 @@ func import1Password(vault, itemFilter, prefix string, dryRun, skipExisting bool
 		fmt.Fprintln(os.Stderr)
 	}
 
-	return nil
+	return conflict
 }
 
 // skipCategory returns true for 1Password categories that shouldn't

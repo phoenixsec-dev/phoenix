@@ -180,20 +180,20 @@ mkdir -p ~/.config/phoenix
 sudo -i
 export PHOENIX_SERVER=http://127.0.0.1:9090
 read -rs PHOENIX_TOKEN && export PHOENIX_TOKEN   # the admin token
-phoenix agent create claude --token-stdin --acl 'claude/*:list,read_value' < /home/<you>/.config/phoenix/claude.token
+phoenix agent create claude --token-stdin --acl '*:list;claude/*:read_value' < /home/<you>/.config/phoenix/claude.token
 exit
 ```
 
-Name the file after the agent and tell the agent its path. It runs with
-`PHOENIX_TOKEN` set from that file, for example
+Name the file after the agent. It runs with `PHOENIX_TOKEN` set from that file, for example
 `export PHOENIX_TOKEN="$(cat ~/.config/phoenix/claude.token)"` in the script or
 settings that start it. Its own token file is the only Phoenix credential an
 agent should ever hold.
 
-This agent may read what you put under `claude/`. Everything else it must ask
-for: when it is denied a secret, it asks with `phoenix request`, and you answer
-on the dashboard ([Access Requests](access-requests.md)). It can't list paths
-outside `claude/`, so tell it the path it should ask for (`demo/api-key`).
+This agent may use what you put under `claude/`, through `phoenix exec`, [without
+being shown it](use-without-seeing.md). Of everything else it sees the name and
+description (`*:list`), never the value, and must ask: it runs `phoenix request`,
+and you answer on the dashboard ([Access Requests](access-requests.md)). To keep a
+name from agents, see [hidden secrets](policy-and-attestation.md#hidden-secrets).
 
 **Tokens under one login are labels.** Every agent that runs as your login can
 read every token file of that login, so one agent can use another's token. The
@@ -203,8 +203,9 @@ admin token and dashboard password, as long as no agent can read them. To
 separate agents from each other, run them under separate logins or in containers,
 and see the [local service](local-service.md).
 
-The `phoenix` skill (`phoenix-skill/SKILL.md`) tells agents what they may do here
-and what they must leave to you.
+Then [teach the agent Phoenix](agents.md): a few lines for its instructions, and the
+skill. The same page says what an agent that sets Phoenix up or manages it must leave to
+you.
 
 ## Upgrade
 

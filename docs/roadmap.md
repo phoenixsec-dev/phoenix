@@ -22,17 +22,10 @@
 - Master key passphrase protection and rotation
 - Internal CA for the HTTPS server certificate
 - OpenClaw SecretRef exec provider (`phoenix openclaw-exec-provider`)
-- Local service (`phoenix-local`): containers and services read secrets through a socket of their own, without a token
+- Local service (`phoenix-local`): containers and services read secrets through a socket of their own, without a token, and coding agents are recognized by their login, program and folder
+- [Use without seeing](use-without-seeing.md): agents use secrets through `phoenix exec`, and see a value only when a human approves one look
 
 ## Planned (Near-Term)
-
-### Reference-Only Enforcement
-
-Policy-driven controls to restrict plaintext-return paths per identity and path.
-Operators will be able to deny `get` and `resolve` operations for selected
-namespaces, pushing agents toward `phoenix exec` as the only consumption path.
-
-See `docs/reference-only-enforcement-design.md` for the design RFC.
 
 ### Server Certificate SAN Management
 
@@ -42,8 +35,9 @@ certificate tooling.
 
 ### Local Service: More Callers
 
-Agents through the [local service](local-service.md): reading one secret, listing,
-writing, MCP and access requests, and recognizing a caller by its login.
+Agents through the [local service](local-service.md): reading one secret,
+writing and MCP; and asking a person whether an agent that another one started
+may act as itself.
 
 ### SDK Publishing
 

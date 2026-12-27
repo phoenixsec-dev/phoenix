@@ -248,3 +248,28 @@ func TestLabelsRefused(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// SetLabelsIf shows its condition the labels as they are and changes nothing
+// when it refuses.
+func TestSetLabelsIf(t *testing.T) {
+	a, err := New(filepath.Join(t.TempDir(), "acl.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AddAgent("x", "synthetic-x", nil); err != nil {
+		t.Fatal(err)
+	}
+	was, now, no := "agent", "person", errors.New("no")
+	if _, err := a.SetLabels("x", LabelChange{Kind: &was}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = a.SetLabelsIf("x", LabelChange{Kind: &now}, func(l Labels) error {
+		if l.Kind != was {
+			t.Errorf("shown %q", l.Kind)
+		}
+		return no
+	})
+	if got := a.Identities()[0].Kind; !errors.Is(err, no) || got != was {
+		t.Fatalf("%v, kind %q", err, got)
+	}
+}

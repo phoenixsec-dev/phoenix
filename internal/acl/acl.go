@@ -83,6 +83,14 @@ func ValidatePermissions(perms []Permission) error {
 	return nil
 }
 
+// NewAgentPermissions is what an agent made without an access list gets: it
+// can list every secret's name and description, so it knows what to ask for,
+// and read no value. Only making an agent uses it; a loaded ACL file is never
+// changed by it.
+func NewAgentPermissions() []Permission {
+	return []Permission{{Path: "*", Actions: []Action{ActionList}}}
+}
+
 // Permission is a single ACL rule.
 type Permission struct {
 	Path    string   `json:"path"`

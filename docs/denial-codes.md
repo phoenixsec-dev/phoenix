@@ -66,7 +66,7 @@ show it.
 |---|---|---|
 | `rule` | always | `source_address` (only certain machine addresses may read the path), `sealed_only` (only sealed delivery), or `attestation` (any other) |
 | `your_address` | always | The address the server saw the caller come from |
-| `rule_pattern` | `source_address`, caller with `admin` or `ask` on `policy` | The rule's path pattern. Such a caller can read every rule anyway (`phoenix policy rules`) |
+| `rule_pattern` | `source_address`, caller with `admin` or `ask` on `policy` | The rule's path pattern. Left out with only `ask` when the rule names a [hidden](policy-and-attestation.md#hidden-secrets) secret |
 | `rule_change` | as `rule_pattern` | `at_once` or `ask`: whether a rule change by this caller applies now or waits for a person |
 
 With `rule_pattern`, the phoenix CLI and MCP server suggest
@@ -77,6 +77,20 @@ of its own. No command is given when the pattern starts with a dash or is one
 the live change route would refuse (a space, a control or invisible character,
 too long: a rule written into the policy file by hand); an operator changes
 that rule in the file.
+
+### USE_OR_ASK
+
+The server has [use without seeing](use-without-seeing.md) on and the identity
+counts as an agent. It may use the secret (`phoenix exec`), but not be shown it. Two
+fields, in the denial or in the ref's `error_codes` entry, say what else it can do:
+
+| Field | Meaning |
+|---|---|
+| `look_requestable` | `true`: a human can be asked for one look (`phoenix request <path> --look`) |
+| `look_approved` | `true`: a look is approved and not used yet. Fetch it at `POST /v1/resolve-look`; the CLI and MCP server do that by themselves |
+
+Neither is there when asking is not possible from here (access requests off, a path
+on the never-ask list).
 
 ## Next steps
 
@@ -92,7 +106,7 @@ that rule in the file.
 ### When `request_use` is advertised
 
 `request_use` is only sent when request-use grants are enabled
-(`access_requests.enabled`), the action is grantable (only `read_value` today)
+(`access_requests.enabled`), the action is grantable (`read_value`)
 and the path does not match `access_requests.deny_paths`. Otherwise the same
 denial says `ask_user` (or its usual step for session codes). This applies to
 `ACL_DENIED`, `REQUEST_ONLY`, `GRANT_EXPIRED`, and to `SCOPE_EXCEEDED` / `ACTION_DENIED` on
@@ -101,6 +115,11 @@ request and the use then go through the agent's own identity. A single-secret
 `GET` and `/v1/resolve` give the same next step for the same path. It also
 applies to `SESSION_CANNOT_REQUEST` and to the `next_step` in access-request
 status views, which always reflect the settings at the time you ask.
+
+A single-secret `GET` that names a folder is not a denial: when the caller can
+see secrets below the path and none at it, the answer is a plain 404 that says to
+end the path with a slash. With 1Password every name without a slash gets that
+answer.
 
 Precedence (first failure wins): authentication, session scope / action, ACL
 or grant, sealed requirement, attestation. A grant never waives attestation.
@@ -111,8 +130,9 @@ or grant, sealed requirement, attestation. A grant never waives attestation.
 
 | Code | HTTP | `next_step` | When |
 |---|---|---|---|
-| `ACL_DENIED` | 403 | `request_use` if requestable, else `ask_user` | The identity's ACL does not allow the action on this path and no grant covers it |
+| `ACL_DENIED` | 403 | `request_use` if requestable, else `ask_user` | The identity's ACL does not allow the action on this path and no grant covers it. On a single-secret `GET` the detail adds that the secret is there when the caller can list it; for a missing or [hidden](policy-and-attestation.md#hidden-secrets) one, and always with the 1Password backend (a refused read never asks the vault), it does not |
 | `REQUEST_ONLY` | 403 | `request_use` if requestable, else `ask_user` | A policy rule makes the secret request-only (`request_only`), so the identity's own permission does not read it and no grant covers it. Ask with `phoenix request`. See [request-only secrets](policy-and-attestation.md#request-only-secrets) |
+| `USE_OR_ASK` | 403 | `use_exec` | Agents use secrets without seeing them on this server, and this read asked to be shown the value ([below](#use_or_ask)) |
 | `GRANT_EXPIRED` | 403 | `request_use` if requestable, else `ask_user` | A grant for this path ran out of time, or of uses, in the last 24h |
 | `GRANT_REVOKED` | 403 | `ask_user` | A human revoked the grant for this path in the last 24h |
 | `SSH_GRANT_REQUIRED` | 403 | `request_use` | `POST /v1/ssh/sign` with no approval for this machine. See [SSH certificates](ssh-certificates.md) |
@@ -148,9 +168,9 @@ machines. All of them say `ask_user`, except `NOT_FOUND` (`none`) for a socket
 that is not there. Refusals of a machine key also carry the
 header `X-Phoenix-Denial-Origin: machine-gate`, and from the key check on a
 `ref` that leads to the audit line (action `machine.auth`). A caller on a
-socket never sees those: the [local service](local-service.md#when-something-is-wrong) answers it in its own words. It does
-see what the resolve and whoami handlers themselves answer, `IDENTITY_CHANGED`
-among it, when the identity was swapped after the gate let the request in.
+socket never sees those: the [local service](local-service.md#when-something-is-wrong) answers it in its own words. It passes
+through handler responses, including `IDENTITY_CHANGED` if the binding changed
+after the gate let the request in.
 
 | Code | HTTP | When |
 |---|---|---|
@@ -160,10 +180,12 @@ among it, when the identity was swapped after the gate let the request in.
 | `MACHINE_REQUEST_INVALID` | 400 | More than one credential, or a malformed body, name, address or code |
 | `CALLER_FACTS_INVALID` | 400 | What the local service said about the caller is malformed |
 | `MACHINE_UNKNOWN` | 401 | Wrong key, or the machine was removed or given a new key |
-| `MACHINE_NOT_CONFIRMED` | 403 | The key is enrolled but no admin confirmed it yet |
+| `MACHINE_NOT_CONFIRMED` | 403 / 409 | The key is enrolled but no admin confirmed it yet. 409 when adding a rule to such a machine |
 | `MACHINE_ADDRESS` | 403 | The key is not accepted from this address (`phoenix machine addresses`) |
-| `NOT_RECOGNIZED` | 403 | The socket is not mapped to an identity on this machine |
-| `IDENTITY_CHANGED` | 403, or per ref in a resolve answer | The identity the socket was allowed as is gone or was re-made; run `phoenix machine allow` again |
+| `NOT_RECOGNIZED` | 403 | The socket is not mapped to an identity on this machine, or no [rule](local-service.md#recognize-a-coding-agent) applies to a caller on the common socket |
+| `CALLER_UNCLEAR` | 403 | A rule asks for something about the caller that cannot be told. The detail says what; it reaches the caller |
+| `AGENT_IN_AGENT` | 403 | A known agent was started by another that is a different identity, or none. The detail names both; it reaches the caller |
+| `IDENTITY_CHANGED` | 403 | The socket, machine enrolment or identity changed. Check `phoenix whoami`. An admin must repeat `phoenix machine allow` for a replaced identity, or for a rule `phoenix machine forget` and `recognize` |
 | `OPERATION_NOT_AVAILABLE` | 403 | Not one of the operations a machine may ask for |
 | `MACHINE_RATE_LIMITED` | 429 | Too many wrong machine keys or codes from this address. Separate from token logins |
 | `ENROL_CODE_INVALID` | 403 | Wrong or expired enrolment code |
@@ -174,6 +196,9 @@ among it, when the identity was swapped after the gate let the request in.
 | `MACHINE_EXISTS` | 409 | There is already a machine of that name |
 | `MACHINE_ID_MISMATCH` | 409 | The name now belongs to a different machine |
 | `MACHINE_NOT_FOUND`, `IDENTITY_NOT_FOUND` | 404 | No such machine, or no such identity |
+| `RULE_INVALID` | 400 | A rule without a login, or with a program, folder or unit that is not one |
+| `RULE_EXISTS` | 409 | The machine has a rule with exactly these conditions |
+| `RULE_NOT_FOUND` | 404 | The machine has no rule with that id |
 | `SAVE_FAILED` | 500 | The change could not be saved; nothing happened |
 
 ### Access requests and grants
@@ -210,7 +235,7 @@ Returned by `/v1/access-requests*` and `/v1/grants*` (see
 | `AUDIT_WRITE_FAILED` | 500 | `ask_user` | The audit log refused the "attempt" line; nothing changed |
 | `STORE_WRITE_FAILED` | 500 | `ask_user` | The grants file could not be saved; nothing changed |
 | `REVOKE_NOT_DURABLE` | 500 | `ask_user` | Revoked in memory (denies at once) but not saved; fix the disk, retry, or rotate the secret |
-| `CREDENTIAL_CHANGED` | 409 | `ask_user` | Approval refused: the agent's token was replaced after it asked |
+| `CREDENTIAL_CHANGED` | 409 | `ask_user` | The token, identity, machine enrolment, socket mapping or caller rule changed after the request |
 | `ALWAYS_NOT_ALLOWED` | 400 | `none` | "Always" for a request that has none (an SSH login), or while Always is switched off on the Settings page |
 | `ACL_WRITE_FAILED` | 500 | `ask_user` | The agent's access list could not be saved; nothing changed |
 | `AGENT_DELETE_ACL_FAILED` | 500 | `ask_user` | Agent delete revoked the grants but could not remove the ACL entry |

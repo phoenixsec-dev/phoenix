@@ -61,6 +61,7 @@ func (c *Config) dataFiles() []dataFile {
 		{field: "audit.path", path: c.Audit.Path, written: true, locks: auditLock, archives: c.AuditRotateBytes() > 0},
 		{field: grantsField, path: c.GrantStorePath(), written: true, locks: lock, quarantines: true},
 		{field: "machines file", path: c.MachineStorePath(), written: true, locks: lock},
+		{field: "caller rules file", path: c.CallerRulesPath(), written: true, locks: lock},
 		{field: "dashboard settings file", path: c.SettingsStorePath(), written: true, locks: lock},
 		{field: "dashboard push file", path: c.PushStorePath(), written: true, locks: lock},
 		{field: "dashboard passkeys file", path: c.PasskeyStorePath(), written: true, locks: lock, quarantines: true},

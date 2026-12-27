@@ -50,8 +50,9 @@ type QueryOptions struct {
 	Host         string
 	Authority    string
 	Path         string
-	Status       string // "allowed" or "denied"
-	Limit        int    // newest N matches; 0 = every match within the scan cap
+	Status       string    // "allowed" or "denied"
+	Metadata     [2]string // a metadata key and its value
+	Limit        int       // newest N matches; 0 = every match within the scan cap
 	// MaxScanBytes caps how much log the query reads; 0 = DefaultMaxScanBytes.
 	MaxScanBytes int64
 }
@@ -271,7 +272,7 @@ func newMatcher(opts QueryOptions) matcher {
 	}
 	for _, f := range [][2]string{
 		{"who", opts.Who}, {"host", opts.Host}, {"authority", opts.Authority},
-		{"path", opts.Path}, {"status", opts.Status},
+		{"path", opts.Path}, {"status", opts.Status}, opts.Metadata,
 	} {
 		if f[1] != "" {
 			m.needles = append(m.needles, needle(f[0], f[1]))
@@ -308,5 +309,6 @@ func (m matcher) match(e Entry) bool {
 		(o.Host == "" || e.Host == o.Host) &&
 		(o.Authority == "" || e.Authority == o.Authority) &&
 		(o.Path == "" || e.Path == o.Path) &&
-		(o.Status == "" || e.Status == o.Status)
+		(o.Status == "" || e.Status == o.Status) &&
+		(o.Metadata[0] == "" || e.Metadata[o.Metadata[0]] == o.Metadata[1])
 }

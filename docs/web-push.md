@@ -2,8 +2,6 @@
 
 Phoenix can alert you about a waiting request even after you close the dashboard or your login expires. You need an HTTPS dashboard your device trusts and an outbound route from the server to your browser's push provider. Keep Phoenix private. You do not need a webhook, a cloud project, an inbound internet connection or another app.
 
-**Don't rely on this alone for urgent requests.** Some Android phones hold a browser's alerts while locked and show them when you unlock. In testing on one Samsung phone with Chrome and the installed dashboard, alerts arrived in under a second unlocked and one to six minutes late locked. Phoenix marks requests as urgent, but the phone decides. Unrestricted battery use did not fix it. If you need to hear at once, also set up a [webhook](access-requests.md#notifications) to an app you trust to wake your phone. iPhone and iPad have not been tested on real devices.
-
 ## Set up a phone
 
 1. Open the private HTTPS address you normally use for Phoenix. If passkeys are configured, use their exact origin. On iPhone or iPad, use **Add to Home Screen** and launch from that icon (iOS or iPadOS 16.4 or newer). On Android, use a browser with Web Push, such as Chrome.

@@ -42,6 +42,8 @@ type Config struct {
 	// PermissionChanges is about agents changing permissions and policy rules
 	// while the server runs (permission_changes.go).
 	PermissionChanges PermissionChangesConfig `json:"permission_changes,omitzero"`
+	// Agents is about what agent identities are handed.
+	Agents AgentsConfig `json:"agents,omitzero"`
 
 	// file is the path Load was given, "" if this was not loaded.
 	file string
@@ -52,6 +54,15 @@ type Config struct {
 	// removed lists the removed settings Load found in the file (removed.go);
 	// Validate refuses to start while any are left.
 	removed []string
+}
+
+// AgentsConfig is the "agents" block.
+type AgentsConfig struct {
+	// UseWithoutSeeing keeps secret values from being shown to agents: they use
+	// them through phoenix exec, or ask a person for a one-time look. Off by
+	// default, and then the Settings page can switch it on and off; --init
+	// switches it on there. True here can't be switched off on that page.
+	UseWithoutSeeing bool `json:"use_without_seeing,omitempty"`
 }
 
 // AuthConfig controls authentication methods. Bearer tokens are the only
@@ -187,6 +198,15 @@ func (c *Config) MachineStorePath() string {
 		return parentResolved(c.Machines.Path)
 	}
 	return parentResolved(rawDir(c.ACL.Path) + "/" + machinesFileName)
+}
+
+// callerRulesFileName is the file of the rules that recognize a caller by its
+// program. It is always next to the machine records it belongs to.
+const callerRulesFileName = "caller-rules.json"
+
+// CallerRulesPath is where those rules live.
+func (c *Config) CallerRulesPath() string {
+	return parentResolved(rawDir(c.MachineStorePath()) + "/" + callerRulesFileName)
 }
 
 // RoleFingerprints returns a hash of each role's settings, keyed by role

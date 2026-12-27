@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
@@ -133,10 +134,10 @@ func TestDenialHintFallsBackToAskUser(t *testing.T) {
 func TestLegacyDenialWithoutCodeKeepsLegacyMessage(t *testing.T) {
 	body := `{"error":"access denied"}`
 	resp := &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(body))}
-	if got := handleError(resp).Error(); got != "HTTP 403: access denied" {
+	if got := handleError(resp).Error(); got != "HTTP 403: access denied\n  next: "+nextStepHints["ask_user"] {
 		t.Fatalf("handleError legacy = %q", got)
 	}
-	if got := mcpFormatDenial([]byte(body), 403); got != "access denied" {
+	if got := mcpFormatDenial([]byte(body), 403); got != "access denied\nnext: "+nextStepHints["ask_user"] {
 		t.Fatalf("mcpFormatDenial legacy = %q", got)
 	}
 }
@@ -306,5 +307,105 @@ func TestRuleHint(t *testing.T) {
 	// Sealed-only says so, and shows the caller's address.
 	if got := formatRefError("phoenix://infra/db", "m", map[string]refDenial{"phoenix://infra/db": {Code: "SEALED_REQUIRED", NextStep: "use_exec", ruleInfo: ruleInfo{Rule: "sealed_only", YourAddress: "192.0.2.1"}}}); !strings.Contains(got, "only handed out sealed (your address: 192.0.2.1)") {
 		t.Fatalf("ref: %s", got)
+	}
+}
+
+// Refusals that used to end without a usable next step now have one.
+func TestRefusalsSayWhatToDoNext(t *testing.T) {
+	if got := denialHint("ALREADY_ALLOWED", "none"); got != alreadyAllowedHint {
+		t.Errorf("ALREADY_ALLOWED: %q", got)
+	}
+	for _, step := range []string{"", "new_step", "ask_user"} {
+		if got := denialHint("ALREADY_ALLOWED", step); got != nextStepHints["ask_user"] {
+			t.Errorf("ALREADY_ALLOWED with step %q: %q", step, got)
+		}
+	}
+	if got := mcpFormatDenial([]byte(`{"error":"unauthorized"}`), 401); got != "unauthorized\nnext: "+unknownLoginHint {
+		t.Errorf("401: %q", got)
+	}
+}
+
+// A write that a sealed-only path refuses is not sent to phoenix exec, which
+// would write nothing and might spend an approved use.
+func TestRefusedWritesDoNotSuggestExec(t *testing.T) {
+	identityServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"error":"access_denied","code":"SEALED_REQUIRED","detail":"x","next_step":"use_exec"}`)
+	})
+	for name, err := range map[string]error{
+		"generate": cmdGenerate([]string{"a/b"}),
+		"describe": cmdDescribe([]string{"a/b", "-d", "x"}),
+		"delete":   cmdDelete([]string{"a/b"}),
+	} {
+		if err == nil || !strings.HasSuffix(err.Error(), "next: "+nextStepHints["ask_user"]) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Which tool to use next goes by the denial's code and the request's action, not
+// by words that a path or a note can hold.
+func TestMCPWayIgnoresText(t *testing.T) {
+	const ask, look = "\nwith MCP: phoenix_request_use asks for it", "\nwith MCP: phoenix_request_use with look: true asks for one look"
+	odd := "a/--look phoenix request next: phoenix get "
+	for body, want := range map[string]string{
+		`{"code":"ACL_DENIED","next_step":"request_use","detail":"` + odd + `"}`:                       ask,
+		`{"code":"ACL_DENIED","next_step":"ask_user","detail":"` + odd + `"}`:                          "",
+		`{"code":"USE_OR_ASK","next_step":"use_exec","look_requestable":true,"detail":"x"}`:            look,
+		`{"code":"USE_OR_ASK","next_step":"use_exec","detail":"` + odd + `"}`:                          "",
+		`{"code":"NEW_CODE","next_step":"request_use","look_requestable":true,"detail":"` + odd + `"}`: "",
+	} {
+		_, way, _ := strings.Cut(mcpFormatDenialForPath([]byte(body), 403, odd), "\nwith MCP")
+		if want = strings.TrimPrefix(want, "\nwith MCP"); way != want {
+			t.Errorf("%s: %q", body, way)
+		}
+	}
+	mixed := mcpWays(map[string]string{"r1": "x", "r2": "x", "r3": "x"}, map[string]refDenial{
+		"r1": {Code: "ACL_DENIED", NextStep: "request_use"}, "r2": {Code: "GRANT_REVOKED", NextStep: "ask_user"},
+		"r3": {Code: "USE_OR_ASK", NextStep: "use_exec", lookInfo: lookInfo{LookRequestable: true}}})
+	if mixed != ask+look && mixed != look+ask {
+		t.Errorf("mixed refs: %q", mixed)
+	}
+	for _, c := range []struct {
+		rq         accessRequestView
+		want, deny string
+	}{
+		{accessRequestView{Status: "denied", NextStep: "ask_user", Action: "read_value", Note: odd}, "Do not ask again", "with MCP"},
+		{accessRequestView{Status: "pending", NextStep: "wait", Action: "read_value"}, "pending", "with MCP"},
+		{accessRequestView{Status: "approved", NextStep: "use_exec", Action: "look", GrantedPaths: []string{"a/b"}}, "with MCP: phoenix_get", "request_use"},
+		{accessRequestView{Status: "approved", NextStep: "request_use", Action: "read_value"}, "phoenix request a/b --reason", "look"},
+		{accessRequestView{Status: "approved", NextStep: "request_use", Action: "look"}, "phoenix request a/b --look", "phoenix_get"},
+		{accessRequestView{Status: "approved", NextStep: "request_use", Action: "look", Paths: []string{"a/b", "a/c"}}, "phoenix request <path> --look", "asks for it"},
+		{accessRequestView{Status: "approved", NextStep: "request_use", Action: "look", Paths: []string{"a/b c"}}, "phoenix request <path> --look", "asks for it"},
+		{accessRequestView{Status: "approved", NextStep: "request_use", Action: "ssh_login"}, `phoenix ssh a/b --reason`, "with MCP"},
+	} {
+		if c.rq.Paths == nil {
+			c.rq.Paths = []string{"a/b"}
+		}
+		if got := mcpRequestText(c.rq); !strings.Contains(got, c.want) || strings.Contains(got, c.deny) {
+			t.Errorf("%s %s %s: %q", c.rq.Status, c.rq.Action, c.rq.NextStep, got)
+		}
+	}
+}
+
+// Every tool that asks the server says what to do when it does not answer.
+func TestMCPToolsSayWhenPhoenixIsUnreachable(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	oldURL, oldToken := serverURL, token
+	serverURL, token = srv.URL, "synthetic"
+	t.Cleanup(func() { serverURL, token = oldURL, oldToken })
+	t.Setenv("PHOENIX_KEY_DIR", t.TempDir())
+	args := `{"path":"a/b","refs":["phoenix://a/b"],"paths":["a/b"],"reason":"x","request_id":"req_00000000000000000000000000000000","session_id":"ses_x","agent":"x","file":"acl"}`
+	for _, tool := range mcpGetTools() {
+		in := args
+		if tool.Name == "phoenix_permissions" {
+			in = `{"agent":"x"}`
+		} else if tool.Name == "phoenix_policy_rule" {
+			in = `{}`
+		}
+		if got, isErr := mcpDispatchTool(tool.Name, json.RawMessage(in), nil); !isErr || !strings.HasSuffix(got, "\nnext: "+unreachableHint) {
+			t.Errorf("%s: %v %q", tool.Name, isErr, got)
+		}
 	}
 }

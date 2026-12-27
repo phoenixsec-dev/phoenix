@@ -14,6 +14,13 @@ BIN=/usr/local/bin/phoenix-local
 SETTINGS=/etc/phoenix-local
 STATE=/var/lib/phoenix-local
 UNIT=/etc/systemd/system/phoenix-local.service
+# The part that sees which program a caller is, and its socket.
+LOOK=phoenix-local-look
+LOOK_UNIT=/etc/systemd/system/$LOOK.service
+LOOK_SOCKET=/etc/systemd/system/$LOOK.socket
+# The folders of the common socket and of the looking part's, and what is in them.
+RUN_FOLDERS=(/run/phoenix /run/phoenix-local)
+RUN_SOCKETS=(phoenix.sock look.sock)
 
 die() { printf 'install-local: %s\n' "$*" >&2; exit 1; }
 
@@ -23,7 +30,19 @@ command -v systemctl >/dev/null || die "systemd is needed"
 
 if [[ "${1:-}" == --uninstall ]]; then
   if [[ -e "$UNIT" ]]; then systemctl disable --now "$NAME.service"; fi
-  rm -f "$UNIT" "$BIN"
+  for unit in "$LOOK_SOCKET" "$LOOK_UNIT"; do
+    if [[ -e "$unit" ]]; then systemctl stop "${unit##*/}"; fi
+  done
+  rm -f "$UNIT" "$LOOK_UNIT" "$LOOK_SOCKET" "$BIN"
+  # Only what is ours: the two sockets, and their folders if nothing else is in.
+  for i in "${!RUN_FOLDERS[@]}"; do
+    folder="${RUN_FOLDERS[$i]}"
+    if [[ -d "$folder" && ! -L "$folder" ]]; then
+      socket="$folder/${RUN_SOCKETS[$i]}"
+      if [[ -S "$socket" && ! -L "$socket" ]]; then rm -f "$socket"; fi
+      rmdir --ignore-fail-on-non-empty "$folder"
+    fi
+  done
   rm -rf "$SETTINGS"
   systemctl daemon-reload
   printf 'Removed the service, its program and %s (the key with it).\n' "$SETTINGS"
@@ -40,6 +59,23 @@ SRC="${1:-./phoenix-local}"
 for path in "$SETTINGS" "$STATE"; do
   [[ ! -L "$path" ]] || die "$path is a link; it must be a real folder"
 done
+# systemd gives what is in these folders to the service, so nothing else may be.
+for i in "${!RUN_FOLDERS[@]}"; do
+  folder="${RUN_FOLDERS[$i]}"
+  [[ -e "$folder" || -L "$folder" ]] || continue
+  [[ -d "$folder" && ! -L "$folder" ]] || die "$folder must be a real folder; nothing was changed"
+  strange="$(find "$folder" -mindepth 1 ! \( -type s -path "$folder/${RUN_SOCKETS[$i]}" \) -print -quit)"
+  [[ -z "$strange" ]] || die "$strange is not Phoenix's; $folder is needed for Phoenix alone. Nothing was changed"
+done
+# systemd would run the looking part as this login instead of a throwaway one. The
+# throwaway one can show up too while it runs, but not in the machine's own list,
+# and systemd says that it made it.
+if look_uid="$(id -u "$LOOK" 2>/dev/null)"; then
+  made="$(busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager LookupDynamicUserByName s "$LOOK" 2>/dev/null || true)"
+  if getent -s files passwd "$LOOK" >/dev/null || [[ "$made" != "u $look_uid" ]]; then
+    die "there must be no login named $LOOK; nothing was changed"
+  fi
+fi
 getent group "$NAME" >/dev/null || groupadd --system "$NAME"
 id "$NAME" >/dev/null 2>&1 || useradd --system --gid "$NAME" --no-create-home --shell /usr/sbin/nologin "$NAME"
 
@@ -71,13 +107,15 @@ esac
 install -o root -g root -m 0755 "$SRC" "$BIN"
 install -d -o root -g root -m 0755 "$SETTINGS"
 
-# 4. The unit.
+# 4. The units.
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
 cat >"$tmp" <<'UNIT_END'
 [Unit]
 Description=Phoenix local service
 Before=docker.service podman.service containerd.service
+Wants=phoenix-local-look.socket
+After=phoenix-local-look.socket
 [Service]
 Type=notify
 User=phoenix-local
@@ -87,6 +125,9 @@ ExecStart=/usr/local/bin/phoenix-local run
 ExecReload=/bin/kill -HUP $MAINPID
 StateDirectory=phoenix-local
 StateDirectoryMode=0700
+RuntimeDirectory=phoenix
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 Restart=always
 RestartSec=2
 NoNewPrivileges=yes
@@ -104,8 +145,58 @@ MemoryDenyWriteExecute=yes
 WantedBy=multi-user.target
 UNIT_END
 install -o root -g root -m 0644 "$tmp" "$UNIT"
+# CAP_SYS_PTRACE is what Linux asks for to see the program and folder of another
+# login's process. It could do much more, so this part has a login, a process and
+# limits of its own: no network, no files, and it takes away from itself every
+# system call but the few it needs (internal/looker/lock.go).
+cat >"$tmp" <<UNIT_END
+[Unit]
+Description=Phoenix local service: sees which program a caller is
+PartOf=phoenix-local.service
+Requires=$LOOK.socket
+After=$LOOK.socket
+[Service]
+ExecStart=$BIN look --service-uid $uid
+DynamicUser=yes
+AmbientCapabilities=CAP_SYS_PTRACE
+CapabilityBoundingSet=CAP_SYS_PTRACE
+NoNewPrivileges=yes
+UMask=0077
+LimitCORE=0
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UNIT_END
+install -o root -g root -m 0644 "$tmp" "$LOOK_UNIT"
+cat >"$tmp" <<UNIT_END
+[Unit]
+Description=Phoenix local service: where it asks which program a caller is
+PartOf=phoenix-local.service
+[Socket]
+ListenSequentialPacket=/run/phoenix-local/look.sock
+SocketUser=$NAME
+SocketGroup=$NAME
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+UNIT_END
+install -o root -g root -m 0644 "$tmp" "$LOOK_SOCKET"
 systemctl daemon-reload
 systemctl enable --now "$NAME.service"
+systemctl start "$LOOK.socket" # an update: the service may be running already
 systemctl try-restart "$NAME.service" # an update: run the new program
 
 # 5. What comes next.

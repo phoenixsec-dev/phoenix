@@ -162,7 +162,13 @@ func (s *Server) handleSetIdentity(w http.ResponseWriter, r *http.Request) {
 	if s.writeLoginEnded(w, r, info) {
 		return
 	}
-	labels, err := s.acl.SetLabels(target, change)
+	release := s.switches.Hold()
+	labels, err := s.acl.SetLabelsIf(target, change, s.ownKindCheck(info, target, change))
+	release()
+	if errors.Is(err, errOwnKind) {
+		s.writeOwnKindRefused(w, r, info, "set-identity")
+		return
+	}
 	if errors.Is(err, acl.ErrAgentNotFound) {
 		jsonError(w, "agent not found", http.StatusNotFound)
 		return

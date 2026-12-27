@@ -54,6 +54,11 @@ type Rule struct {
 	// specific one, so a narrower rule can never undo it. Taking it away
 	// always needs a person (api/changes.go).
 	RequestOnly bool `json:"request_only,omitempty"`
+
+	// Hidden leaves the matching secrets out of every list, search and count
+	// an agent gets (hidden.go). It limits no read and no request. Like
+	// RequestOnly it holds whenever ANY matching rule sets it.
+	Hidden bool `json:"hidden,omitempty"`
 }
 
 // RequestContext contains attestation evidence extracted from an HTTP request.
@@ -134,14 +139,19 @@ func Load(data []byte) (*Engine, error) {
 		if pf.Attestation == nil {
 			pf.Attestation = make(map[string]Rule)
 		}
-		// A request_only rule on a pattern the matcher reads literally
-		// (cloud/*/token) would protect nothing: refuse it. Older rules
+		// A request_only or hidden rule on a pattern the matcher reads
+		// literally (cloud/*/token) would do nothing: refuse it. Older rules
 		// keep loading as they always did.
 		for pattern, r := range pf.Attestation {
-			if r.RequestOnly {
-				if err := checkPattern(pattern); err != nil {
-					return nil, fmt.Errorf("request_only rule %q: %w", pattern, err)
+			if !r.RequestOnly && !r.Hidden {
+				continue
+			}
+			if err := checkPattern(pattern); err != nil {
+				name := "request_only"
+				if !r.RequestOnly {
+					name = "hidden"
 				}
+				return nil, fmt.Errorf("%s rule %q: %w", name, pattern, err)
 			}
 		}
 		return &Engine{rules: pf.Attestation}, nil
@@ -209,14 +219,16 @@ func (e *Engine) RequestOnly(secretPath string) (pattern string, ok bool) {
 	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return requestOnlyIn(e.rules, secretPath)
+	return overlayIn(e.rules, secretPath, func(r Rule) bool { return r.RequestOnly })
 }
 
-// requestOnlyIn is RequestOnly over a rule map.
-func requestOnlyIn(rules map[string]Rule, secretPath string) (string, bool) {
+// overlayIn reports whether any rule matching secretPath has a flag that
+// every matching rule can set (request_only, hidden), and the most specific
+// such pattern.
+func overlayIn(rules map[string]Rule, secretPath string, set func(Rule) bool) (string, bool) {
 	best, bestSpec := "", -1
 	for pattern, rule := range rules {
-		if !rule.RequestOnly || !matchPath(pattern, secretPath) {
+		if !set(rule) || !matchPath(pattern, secretPath) {
 			continue
 		}
 		if spec := specificity(pattern); spec > bestSpec || (spec == bestSpec && pattern < best) {
@@ -330,7 +342,7 @@ func (e *Engine) SourceBlocked(secretPath, sourceIP string) (pattern string, blo
 
 // RuleFor returns the attestation rule and pattern matching a secret path
 // (the address and sealing checks), or nil if none matches. Rules that say
-// only request_only are left out: RequestOnly reports those.
+// only request_only or hidden are left out: RequestOnly and Hidden report those.
 func (e *Engine) RuleFor(secretPath string) (*Rule, string) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -354,16 +366,16 @@ func cloneRules(rules map[string]Rule) map[string]Rule {
 	return out
 }
 
-// overlayOnly reports whether a rule says nothing but request_only. Such a
-// rule is an overlay (RequestOnly reads it), never the rule the address and
-// sealing checks use: picked as most specific, it would hide a wider rule's
-// source_ip or require_sealed.
+// overlayOnly reports whether a rule says nothing but request_only or hidden.
+// Such a rule is an overlay (RequestOnly and Hidden read it), never the rule
+// the address and sealing checks use: picked as most specific, it would undo a
+// wider rule's source_ip or require_sealed.
 func (r Rule) overlayOnly() bool {
-	return r.RequestOnly && len(r.AllowedIPs) == 0 && !r.RequireSealed && !r.AllowUnseal
+	return (r.RequestOnly || r.Hidden) && len(r.AllowedIPs) == 0 && !r.RequireSealed && !r.AllowUnseal
 }
 
 // matchRule finds the most specific rule matching the secret path, leaving
-// out request_only overlays (overlayOnly). Caller holds the read lock.
+// out request_only and hidden overlays (overlayOnly). Caller holds the read lock.
 // More specific = longer pattern prefix before wildcard.
 // Ties are broken lexicographically by pattern to ensure deterministic
 // evaluation regardless of map iteration order.

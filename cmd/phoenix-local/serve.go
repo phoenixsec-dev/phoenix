@@ -11,11 +11,14 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/phoenixsec/phoenix/internal/localops"
+	"github.com/phoenixsec/phoenix/internal/looker"
 )
 
 // What a caller on a socket can ask, and what it is told. A caller never sees
@@ -67,12 +70,13 @@ func (g *gauge) give(uid uint32) {
 type callerConn struct {
 	*net.UnixConn
 	uid  uint32
+	who  *looker.Handle // the process, on the common socket only
 	once sync.Once
 	done func()
 }
 
 func (c *callerConn) Close() error {
-	c.once.Do(c.done)
+	c.once.Do(func() { c.done(); c.who.Close() })
 	return c.UnixConn.Close()
 }
 
@@ -100,6 +104,7 @@ func peerUID(c *net.UnixConn) (uint32, error) {
 type callerListener struct {
 	*net.UnixListener
 	gauge *gauge
+	look  bool // the common socket: keep hold of who the caller is
 	log   func(uid uint32, code, ref string)
 	busy  chan struct{} // how many are being told so at once
 }
@@ -111,13 +116,22 @@ func (l *callerListener) Accept() (net.Conn, error) {
 			return nil, err
 		}
 		uid, err := peerUID(c)
+		var who *looker.Handle
+		if err == nil && l.look {
+			// A caller that has ended already is dropped. Without a handle for
+			// any caller, the check has turned recognizing off.
+			if _, who, err = looker.Caller(c); errors.Is(err, looker.ErrNoHandle) {
+				err = nil
+			}
+		}
 		if err != nil {
 			c.Close()
 			continue
 		}
 		if l.gauge.take(uid) {
-			return &callerConn{UnixConn: c, uid: uid, done: func() { l.gauge.give(uid) }}, nil
+			return &callerConn{UnixConn: c, uid: uid, who: who, done: func() { l.gauge.give(uid) }}, nil
 		}
+		who.Close()
 		l.log(uid, "BUSY", "")
 		select {
 		case l.busy <- struct{}{}:
@@ -205,11 +219,12 @@ func (k *keeper) refuse(w http.ResponseWriter, socket string, uid uint32, status
 }
 
 const (
-	textNotRecognized = "Phoenix doesn't recognize this caller. Nothing was read. Ask your human to allow it."
-	textNotSetUp      = "This machine's Phoenix service is not set up for this. Nothing was read. Ask your human."
-	textNotAvailable  = "That isn't available through the local Phoenix service yet. Use `phoenix exec`, or a token."
-	textUnreachable   = "The Phoenix server can't be reached from this machine. Nothing was sent."
-	textNoAnswer      = "No answer from the Phoenix server. Nothing was changed. Try again."
+	textNotRecognized   = "Phoenix doesn't recognize this caller. Nothing was read. Ask your human to allow it."
+	textNotSetUp        = "This machine's Phoenix service is not set up for this. Nothing was read. Ask your human."
+	textNotAvailable    = "That isn't available through the local Phoenix service yet. Use `phoenix exec`, or a token."
+	textUnreachable     = "The Phoenix server can't be reached from this machine. Nothing was sent."
+	textTooManyRefusals = "Phoenix refused this login too often in the last minute. Nothing was read. Wait a minute, then try once; if it is refused again, tell your human."
+	textNoAnswer        = "No answer from the Phoenix server. Nothing was changed. Try again."
 )
 
 // requestRule returns why a request may not be passed on, or "". Nothing of the
@@ -264,15 +279,43 @@ func (k *keeper) serveCaller(w http.ResponseWriter, r *http.Request, e *endpoint
 			return
 		}
 	}
+	if op.ID == localops.Request && !localops.ReadRequest(body) {
+		k.refuse(w, socket, uid, http.StatusForbidden, "OPERATION_NOT_AVAILABLE", "Ask for read_value or look only. An admin sets up the identity's seal key.", "")
+		return
+	}
 	cred, gen := k.admit(e)
 	if cred == nil {
 		k.refuse(w, socket, uid, http.StatusServiceUnavailable, "NOT_SET_UP", textNotSetUp, "")
 		return
 	}
-	a, err := cred.forward(r.Context(), op, r.RequestURI, body, r.Header.Values(sealHeader), socket, uid)
+	facts, key := "", uint32(0)
+	if socket == common {
+		login, _ := loginName(uid)
+		if key = refusalKey(uid, login); k.refusals.full(key) {
+			// Not logged: that would only move the endless lines here.
+			reply(w, http.StatusServiceUnavailable, "application/json", "", callerError("BUSY", textTooManyRefusals, ""))
+			return
+		}
+		if facts, ok = k.look(w, conn); !ok {
+			return
+		}
+	} else {
+		facts = socketFacts(socket, uid)
+	}
+	a, err := cred.forward(r.Context(), op, r.RequestURI, body, r.Header.Values(sealHeader), facts)
+	if socket == common && err == nil && a.fromGate() {
+		k.refusals.add(key)
+	}
+	if socket == common && !conn.who.Alive() {
+		k.logCaller(socket, uid, "the caller has ended; its answer is dropped", "")
+		conn.Close() // whoever holds the other end now is not who asked
+		return
+	}
 	switch {
 	case errors.Is(err, errUnreachable):
 		k.refuse(w, socket, uid, http.StatusBadGateway, "SERVER_UNREACHABLE", textUnreachable, "")
+	case err != nil && op.MayChange(r.RequestURI):
+		k.refuse(w, socket, uid, http.StatusGatewayTimeout, "ANSWER_LOST", "The server may have acted. Check phoenix whoami and phoenix grants before trying again.", "")
 	case err != nil:
 		k.refuse(w, socket, uid, http.StatusGatewayTimeout, "NO_ANSWER", textNoAnswer, "")
 	case a.fromGate():
@@ -292,17 +335,35 @@ func (k *keeper) serveCaller(w http.ResponseWriter, r *http.Request, e *endpoint
 // gateRefusal translates a refusal by the server's gate. Which rule it was
 // stays between the two.
 func (k *keeper) gateRefusal(w http.ResponseWriter, socket string, uid uint32, a *answer) {
-	code, ref, _ := a.denial()
+	code, ref, why := a.denial()
 	ref = cleanRef(ref)
 	switch code {
 	case "NOT_RECOGNIZED":
 		k.refuse(w, socket, uid, http.StatusForbidden, code, textNotRecognized, ref)
 	case "OPERATION_NOT_AVAILABLE":
 		k.refuse(w, socket, uid, http.StatusForbidden, code, textNotAvailable, ref)
+	case "CALLER_UNCLEAR", "AGENT_IN_AGENT":
+		// The one text of the server's that a caller gets: it says what to start
+		// differently, and holds nothing but what was seen of the caller itself.
+		k.refuse(w, socket, uid, http.StatusForbidden, code, cleanDetail(why), ref)
 	default:
 		k.logCaller(socket, uid, "NOT_SET_UP from "+cleanCode(code), ref)
 		reply(w, http.StatusServiceUnavailable, "application/json", "", callerError("NOT_SET_UP", textNotSetUp, ref))
 	}
+}
+
+// cleanDetail makes one short printable line of a text.
+func cleanDetail(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == unicode.ReplacementChar {
+			return ' '
+		}
+		return r
+	}, s)
+	if r := []rune(s); len(r) > 600 {
+		s = string(r[:600]) + "..."
+	}
+	return s + " Nothing was read."
 }
 
 // cleanRef keeps a reference only if it is one: 8 hex characters.

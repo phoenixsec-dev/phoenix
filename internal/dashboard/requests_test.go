@@ -18,6 +18,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/grant"
 	"github.com/phoenixsec/phoenix/internal/machine"
 	"github.com/phoenixsec/phoenix/internal/policy"
+	"github.com/phoenixsec/phoenix/internal/recognize"
 )
 
 // answer taps one button on a request's card, as the plain form does.
@@ -627,5 +628,193 @@ func TestRequestOnlyCard(t *testing.T) {
 	}
 	if rules := e.h.secretRules("infra/a"); len(rules) == 0 || !strings.Contains(rules[0], "request-only") {
 		t.Errorf("rules = %v", rules)
+	}
+}
+
+// A request to see a value says so and can only be answered No or Once.
+func TestLookCard(t *testing.T) {
+	e := newAccessEnv(t)
+	rq := grant.Request{ID: "req_z", Agent: "courier", Action: grant.ActionLook, Paths: []string{"infra/a"}, RequestedTTL: time.Hour}
+	c := e.h.card(rq, "")
+	if c.Delivery != "" {
+		t.Errorf("a look is described as %q", c.Delivery)
+	}
+	html := string(e.h.fragment("request-card", c))
+	if !strings.Contains(html, "May courier see the value of infra/a?") || !strings.Contains(html, "conversation history") || !strings.Contains(html, `value="once"`) || c.Paths[0].AlreadyAllowed {
+		t.Fatalf("card html:\n%s", html)
+	}
+	for _, choice := range []string{"always", "time", "custom"} {
+		if strings.Contains(html, `value="`+choice+`"`) {
+			t.Errorf("a look offers %s", choice)
+		}
+	}
+}
+
+// TestSocketCard shows the attested origin and keeps identity-wide access off the card.
+func TestSocketCard(t *testing.T) {
+	e := newAccessEnv(t)
+	// The mapping disappears between listing pending records and drawing the card.
+	e.gs.SetSocketCheck(func(grant.Origin, string, string) bool { return true })
+	_, _, err := e.gs.Create(grant.CreateInput{Agent: "courier", Origin: grant.Origin{Machine: "box", Socket: "jobs"}, AuthMethod: grant.AuthSocket, CredentialFP: "mapping", Paths: []string{"infra/a"}, Reason: "job", Action: grant.ActionReadValue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := e.get(t, "/dashboard/requests")
+	if !strings.Contains(page, "socket <strong>jobs</strong> on <strong>box</strong>") || strings.Contains(page, ">Always</button>") || !strings.Contains(page, "socket or rule, or the machine changed") {
+		t.Error("missing socket details or unexpected Always button")
+	}
+}
+
+// A secret hidden from agents is on the Secrets pages and the request card
+// for people, marked.
+func TestHiddenSecretIsMarkedForPeople(t *testing.T) {
+	e := newAccessEnv(t)
+	pe, err := policy.Load([]byte(`{"attestation": {"infra/a": {"hidden": true}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.h.deps.Policy = pe
+	const mark = "hidden from agents"
+	if page := e.get(t, "/dashboard/secrets"); strings.Count(page, mark) != 1 || !strings.Contains(page, "infra/a") {
+		t.Errorf("list: %d marks", strings.Count(page, mark))
+	}
+	if page := e.get(t, "/dashboard/secrets/open?path=infra/a"); !strings.Contains(page, mark) {
+		t.Error("the secret's page has no mark")
+	}
+	c := e.h.card(grant.Request{ID: "req_y", Agent: "courier", Action: grant.ActionReadValue, Paths: []string{"infra/a"}, RequestedTTL: time.Hour}, "")
+	if html := string(e.h.fragment("request-card", c)); !strings.Contains(html, mark) || strings.Contains(html, "hidden from this agent") || !strings.Contains(html, `value="always"`) {
+		t.Errorf("card html:\n%s", html)
+	}
+}
+
+// An approved look through a machine's socket is on the page like any other open
+// access: listed with a Revoke that works, among the secret's readers, and
+// counted when an Always for the same secret is removed.
+func TestSocketLookIsShownAndRevoked(t *testing.T) {
+	e := newAccessEnv(t)
+	ms, err := machine.Open(machine.Options{Path: filepath.Join(t.TempDir(), "machines.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.SetMachineStore(ms)
+	add, err := ms.Add("box", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	en, err := ms.Enroll(add.Code, crypto.HashToken(machine.NewKey()), "box", "192.0.2.20")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ms.Confirm("box", en.EnrolmentID, en.Fingerprint, false, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	a, err := e.acl.GetAgent("courier")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.Allow("box", add.ID, "jobs", "courier", a.Serial); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := ms.Get("box")
+
+	always := e.request(t, "why", time.Hour, "infra/a")
+	e.answer(t, always.ID, "always", url.Values{"path": {"infra/a"}})
+	rq, _, err := e.gs.Create(grant.CreateInput{Agent: "courier", Origin: grant.Origin{Machine: "box", Socket: "jobs"}, AuthMethod: grant.AuthSocket,
+		CredentialFP: m.Binding("jobs"), Paths: []string{"infra/a"}, Reason: "job", Action: grant.ActionLook})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.answer(t, rq.ID, "once", url.Values{"path": {"infra/a"}})
+	gs := e.gs.ListGrants("courier", false)
+	if len(gs) != 1 {
+		t.Fatalf("%d open grants, want the look", len(gs))
+	}
+	revoke := "/dashboard/requests/grants/" + gs[0].ID + "/revoke"
+	if page := e.get(t, "/dashboard/requests"); !strings.Contains(page, revoke) || !strings.Contains(page, "a look at infra/a") {
+		t.Error("the look is not under Active now")
+	}
+	if rs := e.h.secretReaders("infra/a"); !slices.ContainsFunc(rs, func(r secretReader) bool { return r.Until != "" }) {
+		t.Errorf("readers: %+v", rs)
+	}
+	w := e.post(t, "/dashboard/requests/always/remove", url.Values{"agent": {"courier"}, "path": {"infra/a"}, "request": {always.ID}}, true)
+	if to := w.Header().Get("Location"); !strings.Contains(to, "removed-open") {
+		t.Errorf("removing Always says %q, not that a grant is still open", to)
+	}
+	e.post(t, revoke, url.Values{}, true)
+	if g, _ := e.gs.GetGrant(gs[0].ID); g.State(time.Now()) != grant.GrantRevoked {
+		t.Errorf("not revoked: %s", g.State(time.Now()))
+	}
+}
+
+// TestRecognizedCard says what asked, who shares the answer, and that a program
+// is only a name tag.
+func TestRecognizedCard(t *testing.T) {
+	e := newAccessEnv(t)
+	e.gs.SetSocketCheck(func(grant.Origin, string, string) bool { return true })
+	_, _, err := e.gs.Create(grant.CreateInput{Agent: "courier", Origin: grant.Origin{Machine: "box", Rule: "0a0b0c0d", UID: 1001, Login: "dev", Program: "Codex", Folder: "/srv/<b>"},
+		AuthMethod: grant.AuthSocket, CredentialFP: "rule", Paths: []string{"infra/a"}, Reason: "job", Action: grant.ActionReadValue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := e.get(t, "/dashboard/requests")
+	for _, want := range []string{"seen as <strong>Codex, login dev on box</strong>", "/srv/&lt;b&gt;", "rule 0a0b0c0d", "a name tag and not a wall"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the card does not say %q", want)
+		}
+	}
+	if strings.Contains(page, ">Always</button>") {
+		t.Error("it offers Always")
+	}
+}
+
+func TestCallerText(t *testing.T) {
+	for want, md := range map[string]map[string]string{
+		"": {"socket": "app", "uid": "1"},
+		"Codex, login dev, in /srv/app, a name tag, not a wall":                    {"match": "program-file", "program": "codex", "login": "dev", "uid": "1", "folder": "/srv/app"},
+		"/opt/x, user number 7, a weaker name tag: known by its command line only": {"match": "script-name", "program": "/opt/x", "uid": "7"},
+		"login svc, unit backup.service":                                           {"match": "login", "login": "svc", "unit": "backup.service"},
+		"login dev, its program is unclear":                                        {"match": "unclear", "login": "dev"},
+	} {
+		if got := callerText(md); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}
+
+// An identity without a token that a rule on a confirmed machine gives out can
+// read; one whose machine is gone cannot.
+func TestCanReadByRule(t *testing.T) {
+	e := newAccessEnv(t)
+	dir := t.TempDir()
+	if err := e.acl.AddTokenlessAgent("bot", []acl.Permission{{Path: "infra/*", Actions: []acl.Action{acl.ActionReadValue}}}, acl.LabelChange{}); err != nil {
+		t.Fatal(err)
+	}
+	serial, err := e.acl.EnsureSerial("bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms, err := machine.Open(machine.Options{Path: dir + "/machines.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	add, _ := ms.Add("box", false)
+	rules, _ := recognize.Open(dir + "/rules.json")
+	if _, _, err := rules.Add(add.ID, recognize.Rule{Login: "dev", Identity: "bot", Serial: serial}, ""); err != nil {
+		t.Fatal(err)
+	}
+	e.h.deps.Machines, e.h.deps.CallerRules = ms, rules
+	if e.h.canRead("bot", "infra/a") {
+		t.Error("before the machine is confirmed")
+	}
+	en, err := ms.Enroll(add.Code, crypto.HashToken(machine.NewKey()), "box", "192.0.2.7")
+	if err == nil {
+		_, _, err = ms.Confirm("box", en.EnrolmentID, en.Fingerprint, false, "admin")
+	}
+	if err != nil || !e.h.canRead("bot", "infra/a") {
+		t.Errorf("by the rule: %v", err)
+	}
+	ms.Remove("box", add.ID)
+	if e.h.canRead("bot", "infra/a") {
+		t.Error("the machine is gone")
 	}
 }

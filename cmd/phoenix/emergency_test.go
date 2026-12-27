@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,7 +130,20 @@ func TestEmergencyGetMissingArgs(t *testing.T) {
 func TestEmergencyGetSecretNotFound(t *testing.T) {
 	dir := setupEmergencyDir(t, "")
 	err := cmdEmergencyGet([]string{"test/nonexistent", "--data-dir", dir, "--confirm"})
-	if err == nil {
-		t.Fatal("expected error for nonexistent secret")
+	if !errors.Is(err, store.ErrSecretNotFound) {
+		t.Fatalf("missing secret: %v", err)
+	}
+}
+
+// Losing the whole store is different from asking for a missing secret.
+func TestEmergencyGetMissingStore(t *testing.T) {
+	dir := setupEmergencyDir(t, "")
+	path := filepath.Join(dir, "store.json")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	err := cmdEmergencyGet([]string{"test/secret", "--data-dir", dir, "--confirm"})
+	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), path) {
+		t.Fatalf("missing store: %v", err)
 	}
 }

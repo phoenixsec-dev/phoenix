@@ -17,6 +17,17 @@ import (
 
 // TestMain lets a test run this program for real: the test binary, told to.
 func TestMain(m *testing.M) {
+	if path := os.Getenv("PHOENIX_LOCAL_TEST_CONNECT"); path != "" {
+		connectAndWait(path)
+		os.Exit(0)
+	}
+	if len(os.Args) == 2 && os.Args[1] == "version" { // looker.Check starts this program
+		os.Exit(0)
+	}
+	if os.Getenv("PHX_PART") == "1" {
+		rootPart(os.Args[1:])
+		os.Exit(0)
+	}
 	if os.Getenv("PHOENIX_LOCAL_TEST_RUN") == "1" {
 		os.Exit(command(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}

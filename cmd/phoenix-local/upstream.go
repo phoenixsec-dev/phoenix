@@ -176,9 +176,9 @@ func (c *credential) authorize(h http.Header) {
 }
 
 // forward sends one caller's request. target is the exact one from the table,
-// body its JSON (nil for none), seal the seal header as the caller sent it.
-func (c *credential) forward(ctx context.Context, op localops.Op, target string, body []byte, seal []string, socket string, uid uint32) (*answer, error) {
-	facts := base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"v":1,"socket":%q,"uid":%d}`, socket, uid))
+// body its JSON (nil for none), seal the seal header as the caller sent it, and
+// facts what this service says about the caller.
+func (c *credential) forward(ctx context.Context, op localops.Op, target string, body []byte, seal []string, facts string) (*answer, error) {
 	return c.do(ctx, op.Method, target, body, func(h http.Header) {
 		c.authorize(h)
 		h.Set("X-Phoenix-Caller", facts)
@@ -188,6 +188,11 @@ func (c *credential) forward(ctx context.Context, op localops.Op, target string,
 			}
 		}
 	})
+}
+
+// socketFacts says which named socket a caller came in on.
+func socketFacts(socket string, uid uint32) string {
+	return base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"v":1,"socket":%q,"uid":%d}`, socket, uid))
 }
 
 // configState is what the server says about this machine.
@@ -208,7 +213,9 @@ type config struct {
 	state   configState
 	name    string
 	sockets []string
-	why     string // for a person, when there is nothing better to say
+	// recognize: the server has rules for callers on the common socket.
+	recognize bool
+	why       string // for a person, when there is nothing better to say
 }
 
 // fetchConfig asks the server about this machine.
@@ -234,6 +241,8 @@ func (c *credential) fetchConfig(ctx context.Context) config {
 		Status  string   `json:"status"`
 		Name    string   `json:"name"`
 		Sockets []string `json:"sockets"`
+		// Not there from a server that has no rules, or does not know of any.
+		Recognize bool `json:"recognize"`
 	}
 	nonsense := config{state: configNonsense, why: "the server's answer makes no sense"}
 	if json.Unmarshal(a.body, &r) != nil {
@@ -247,7 +256,7 @@ func (c *credential) fetchConfig(ctx context.Context) config {
 		if r.Sockets == nil {
 			return nonsense // not the same as none
 		}
-		return config{state: configActive, name: r.Name, sockets: r.Sockets}
+		return config{state: configActive, name: r.Name, sockets: r.Sockets, recognize: r.Recognize}
 	case "awaiting_confirm":
 		return config{state: configAwaiting, name: r.Name, why: "the machine is not confirmed yet"}
 	}
@@ -316,7 +325,7 @@ var knownCodes = map[string]bool{}
 
 func init() {
 	for _, c := range strings.Fields(`MACHINE_TLS_REQUIRED MACHINE_REQUEST_INVALID CALLER_FACTS_INVALID MACHINE_UNKNOWN MACHINE_NOT_CONFIRMED
-		MACHINE_ADDRESS LOCAL_SERVICE_OFF NOT_RECOGNIZED IDENTITY_CHANGED OPERATION_NOT_AVAILABLE MACHINE_RATE_LIMITED ENROL_CODE_INVALID ENROL_CODE_USED
+		MACHINE_ADDRESS LOCAL_SERVICE_OFF NOT_RECOGNIZED IDENTITY_CHANGED CALLER_UNCLEAR AGENT_IN_AGENT OPERATION_NOT_AVAILABLE MACHINE_RATE_LIMITED ENROL_CODE_INVALID ENROL_CODE_USED
 		ENROL_FINGERPRINT_MISMATCH ENROL_NOT_PENDING ENROL_ADDRESS_NEW SAVE_FAILED ACL_DENIED REQUEST_ONLY SEALED_REQUIRED ATTESTATION_REQUIRED INVALID_REF NOT_FOUND INTERNAL_ERROR`) {
 		knownCodes[c] = true
 	}

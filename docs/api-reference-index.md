@@ -10,7 +10,7 @@ This index is a concise map of currently implemented endpoints in `internal/api/
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/v1/health` | Basic server health + secret count |
+| GET | `/v1/health` | Basic server health + secret count ([hidden secrets](policy-and-attestation.md#hidden-secrets) are not counted, here and in the status) |
 | GET | `/v1/status` | Status summary for `list` on exactly `status`, or admin there (uptime, policy summary, audit snapshot). `settings` lists every feature: on or off, why, where that comes from, and whether the dashboard can switch it |
 
 ## Secrets
@@ -22,14 +22,20 @@ This index is a concise map of currently implemented endpoints in `internal/api/
 | GET | `/v1/metadata/` or `/v1/metadata/{prefix}/` | Visible secrets with description, tags, username, link, times, authors; `?tag=` filters. Never values |
 | GET | `/v1/metadata/{path}` | Same for one secret (`phoenix info`). Never the value |
 | PATCH | `/v1/metadata/{path}` | Change description, tags, username or link of an existing secret (`phoenix describe`). Never the value |
-| PUT | `/v1/secrets/{path}` | Create/update secret; optional `username` and `url` |
+| PUT | `/v1/secrets/{path}` | Create/update secret with `value`, optional `username` and `url`. With use without seeing on, agents get `409` for an existing path unless the body includes `"overwrite":true` |
 | POST | `/v1/secrets/{path}` | Create only, same body: `409` if the secret exists, which is left as it is. Needs `write`, not `read_value` |
+| POST | `/v1/generate/{path}` | Make a random value and store it; the answer has the path, never the value. Body, all optional: `length`, `characters` (`safe`, `alnum`, `symbols`, `hex`), `overwrite` (else `409` if the secret exists), `description`, `tags`, `username`, `url`; any other field is refused. Needs `write` |
 | DELETE | `/v1/secrets/{path}` | Delete secret |
 | POST | `/v1/resolve` | Batch resolve `phoenix://` refs |
 | POST | `/v1/resolve-approved` | The same, but only what a human approved for the calling agent (a matching grant or an exact Always); never its other access, never a session |
+| POST | `/v1/resolve-look` | Show values a human approved a look at (a `look` grant), each once; nothing else, never a session |
 
-`/v1/metadata` needs only `list` permission on a path, is audited as `list`,
-and never returns the value. (With the 1Password backend, finding the paths
+Both list routes show a path to a caller with `list` permission on it, unless a
+rule [hides](policy-and-attestation.md#hidden-secrets) it. Rules about reading
+(`source_ip`, `require_sealed`) do not matter here. The path of a folder without
+its slash answers 404 with how to list it.
+
+`/v1/metadata` is audited as `list` and never returns the value. (With the 1Password backend, finding the paths
 reads the vault's items, exactly as the list route does.) Each entry has `path`, `description` (may be
 empty), `tags`, `created`, `updated`, `created_by` and `updated_by` (who wrote
 the current value; on secrets last written before it existed it is the same as
@@ -50,6 +56,9 @@ a secret that does not exist and `400` for an unknown field, and is audited as
 `POST /v1/resolve` request fields:
 - `refs` (required): list of reference strings
 - `all_or_nothing` (optional): if any ref is refused, deliver none and spend no use
+- `purpose` (optional): `exec`, `verify` or `openclaw` for values that are used and not
+  shown; anything else, or none without `all_or_nothing`, asks to see them, which [use without
+  seeing](use-without-seeing.md#for-clients-of-the-api) refuses to agents. It is in the audit line as `read_as`
 
 A body that still sends `nonce` or `signature` (nonce challenges and signed
 resolve were removed) gets `400` saying so.
@@ -58,7 +67,7 @@ resolve were removed) gets `400` saying so.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/v1/audit` | Query audit entries (`list` on exactly `audit`, or admin there). Filters: `since`, `agent` (also finds the identity's former names), `who`, `host`, `authority`, `limit`. Each entry has `who`, `host`, `authority` (empty when not known) and `attested`. `identity_filters: true` says the server knows those filters |
+| GET | `/v1/audit` | Query audit entries (`list` on exactly `audit`, or admin there). Filters: `since`, `agent` (also finds the identity's former names), `who`, `host`, `authority`, `would_refuse=true` (reads that [use without seeing](use-without-seeing.md#turning-it-on) would refuse), `limit`. Each entry has `who`, `host`, `authority` (empty when not known) and `attested`. `identity_filters: true` says the server knows those filters |
 
 Query params:
 - `since` (RFC3339)
@@ -78,7 +87,10 @@ Query params:
 - `name` (required)
 - `token`, or `"no_token": true` for an identity no token logs in as (one of
   the two, not both; `no_token` does not go with `?force=true`)
-- `permissions` (array of `{path, actions[]}`; validated server-side)
+- `permissions` (array of `{path, actions[]}`; validated server-side). Left out,
+  a new agent gets `*:list` (names and descriptions, no values); `[]` or
+  `null` gives it nothing. With `?force=true` on an existing agent, left out means `[]`. The
+  reply's `permissions` is what the agent has now
 - any of `who`, `authority`, `kind`, `formerly`
 
 Any other field, here or in a rule, is refused with 400, so a misspelled
@@ -109,10 +121,10 @@ at once; `ask` there files the change for a person (202). Details:
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/v1/agents/{name}/permissions` | `permissions` (rules a change works on) and `always` (from Always answers). Own always; others with admin or ask on `agents` |
+| GET | `/v1/agents/{name}/permissions` | `permissions` (rules a change works on) and `always` (from Always answers). Own always; others with admin or ask on `agents`. In another agent's rules, a path that names a hidden secret reads `(hidden)` without admin |
 | POST | `/v1/agents/{name}/permissions` | `{"op": "add"\|"remove"\|"set", "permissions": [{path, actions}], "reason": "..."}`. For remove, no actions removes the rule on that path. 200 `applied` (with `change`) or `unchanged`; 202 `asked` (with `request`) |
-| GET | `/v1/policy/rules` | `rules` and the `file` they are saved to (admin or ask on `policy`) |
-| POST | `/v1/policy/rules` | `{"op": "set", "path": "app/*", "rule": {"source_ip": [...], "require_sealed": true, "allow_unseal": false, "request_only": false}}` `{"op": "add_source_ip", "path": "app/*", "rule": {"source_ip": ["192.0.2.44"]}}` (adds to the rule on exactly that path, keeps the rest; refused where the rule has no address limit), or `{"op": "remove", "path": ...}`. Same answers. Taking `request_only` off (remove, or set without it) always waits for a person (202); `request_only` on a path in `access_requests.deny_paths` is refused (400) |
+| GET | `/v1/policy/rules` | `rules` and the `file` they are saved to (admin or ask on `policy`; rules that name hidden secrets only with admin; without it `partial` is true, whether or not any were left out) |
+| POST | `/v1/policy/rules` | `{"op": "set", "path": "app/*", "rule": {"source_ip": [...], "require_sealed": true, "allow_unseal": false, "request_only": false, "hidden": false}}` `{"op": "add_source_ip", "path": "app/*", "rule": {"source_ip": ["192.0.2.44"]}}` (adds to the rule on exactly that path, keeps the rest; refused where the rule has no address limit), or `{"op": "remove", "path": ...}`. Same answers. Taking `request_only` off (remove, or set without it) always waits for a person (202); `request_only` on a path in `access_requests.deny_paths` is refused (400) |
 | GET | `/v1/changes?n=50` | `changes` (applied, newest first) and `requests`, at most n of each. Each shows only with admin or ask on its own area (agents or policy); your own requests always |
 | GET | `/v1/changes/requests/{id}` | One request (`chr_...`): `pending`, `approved` (with `change_id`), `denied`, `expired` or `failed` |
 | POST | `/v1/changes/{id}/undo` | Undo `chg_...`. 409 names what changed the same thing since |
@@ -244,6 +256,8 @@ See [ssh-certificates.md](ssh-certificates.md).
 
 | Method | Path | Purpose |
 |---|---|---|
+| POST | `/v1/ssh/request` | Same body as an `ssh_login` access request. Returns the active or pending request (200) or a new one (201), without spending a use. After revocation ask the person before adding `?ask_again=true`, including on retries while pending |
+| POST | `/v1/ssh/sign/{request_id}` | Same body as sign, only the approval for this request can be used. Older servers lack the route. Never retry without the id |
 | POST | `/v1/ssh/sign` | Sign `{"host","public_key"}` with an active `ssh_login` grant on `ssh/<host>`. Own identity only, never a session |
 | GET | `/v1/ssh/ca` | The CA's public key. No login |
 | GET | `/v1/ssh/machines` | Machines this server can sign logins for: `{"agent","enabled","machines":[{"name","approved_until"?}]}`. `approved_until` appears where the caller's own approval (same agent, token and IP) is active. Never addresses or users. Any signed-in caller, sessions included (they never see an approval). With `ssh_ca` off: `enabled: false`, empty list and a `note`, still 200. Audited as `ssh.list` |

@@ -46,7 +46,7 @@ func lockDataFiles(cfg *config.Config, logf func(string, ...any)) (*dataLocks, e
 		d.held = append(d.held, l)
 		return l, nil
 	}
-	paths := []string{cfg.ACL.Path, cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.SettingsStorePath(), cfg.ChangesStorePath()}
+	paths := []string{cfg.ACL.Path, cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.CallerRulesPath(), cfg.SettingsStorePath(), cfg.ChangesStorePath()}
 	if cfg.Policy.Path != "" { // rules change live, so it is written too
 		paths = append(paths, cfg.Policy.Path)
 	}
@@ -181,7 +181,7 @@ func sweepTemps(p string, follow bool, inUse func(os.FileInfo) bool, logf func(s
 func namedFiles(cfg *config.Config) (files []os.FileInfo, unsure string) {
 	h := cfg.HTTPSListener
 	paths := []string{cfg.File(), cfg.Store.Path, cfg.Store.MasterKey, cfg.ACL.Path, cfg.Audit.Path,
-		cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.SettingsStorePath(), cfg.PushStorePath(), cfg.SessionStorePath(), cfg.ChangesStorePath(), cfg.PasskeyStorePath(), cfg.PasskeyCodePath(),
+		cfg.GrantStorePath(), cfg.MachineStorePath(), cfg.CallerRulesPath(), cfg.SettingsStorePath(), cfg.PushStorePath(), cfg.SessionStorePath(), cfg.ChangesStorePath(), cfg.PasskeyStorePath(), cfg.PasskeyCodePath(),
 		cfg.SSHCAKeyPath(), cfg.Policy.Path, h.Cert, h.Key, h.CACert, h.CAKey,
 		// Also as written: where a folder can't be resolved those helpers
 		// clean the path, and the cleaned one may hide the folder's error.
@@ -201,7 +201,7 @@ func namedFiles(cfg *config.Config) (files []os.FileInfo, unsure string) {
 		defaults = append(defaults, cfg.GrantStorePath())
 	}
 	if cfg.Machines.Path == "" {
-		defaults = append(defaults, cfg.MachineStorePath())
+		defaults = append(defaults, cfg.MachineStorePath(), cfg.CallerRulesPath())
 	}
 	if cfg.Dashboard.SettingsPath == "" {
 		defaults = append(defaults, cfg.SettingsStorePath())
