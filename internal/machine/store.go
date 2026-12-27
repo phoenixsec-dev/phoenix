@@ -119,6 +119,14 @@ func (s *Store) Serves(identity, serial string) bool {
 	return false
 }
 
+// Confirmed reports whether the machine with this id has a key that works.
+func (s *Store) Confirmed(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.machines[id]
+	return m != nil && m.Active != nil
+}
+
 // checkFields refuses a record with a field missing or null. A missing
 // address_lock would otherwise read as "off".
 func checkFields(data []byte) error {
@@ -178,7 +186,7 @@ func checkRecord(id string, m *Machine) error {
 		return fmt.Errorf("machine %q: its address lock and addresses do not fit together", m.Name)
 	}
 	for name, so := range m.Sockets {
-		if !ValidSocket(name) || so.Identity == "" || so.Serial == "" {
+		if !ValidSocket(name) || so.Identity == "" || so.Serial == "" || so.MappingID != "" && !mappingRE.MatchString(so.MappingID) {
 			return fmt.Errorf("machine %q: socket %q is not valid", m.Name, name)
 		}
 	}
@@ -455,7 +463,10 @@ func (s *Store) Allow(name, id, socket, identity, serial string) (warned bool, e
 		if m.ID != id {
 			return fail(CodeMachineIDMismatch, "%q is now a different machine (%s)", name, m.ID)
 		}
-		m.Sockets[socket] = Socket{Identity: identity, Serial: serial}
+		// Repeating setup keeps grants. Removing or changing the mapping ends them.
+		if old := m.Sockets[socket]; old.Identity != identity || old.Serial != serial {
+			m.Sockets[socket] = Socket{Identity: identity, Serial: serial, MappingID: newHex(16)}
+		}
 		return nil
 	})
 	return warned, err

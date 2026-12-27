@@ -69,9 +69,10 @@ func newSecretInfo(path string, m *store.SecretMetadata) secretInfo {
 // handleSecretMetadata serves GET /v1/metadata/<path>. A prefix (empty or
 // ending in "/") returns {"secrets": [...]} for every path the caller may
 // list, optionally narrowed by ?tag=<tag>. A single path returns one
-// secretInfo. Access is exactly the list permission, and both forms are
-// audited as "list". Values are never returned. Each request makes one
-// backend List call (on 1Password a vault walk, as the list route does).
+// secretInfo. Access is the list permission, minus what a rule hides
+// (hidden.go), and both forms are audited as "list". Values are never returned. Each request makes one
+// backend List call (on 1Password a vault walk, as the list route does); one
+// that finds nothing makes another in the store to tell a folder.
 func (s *Server) handleSecretMetadata(w http.ResponseWriter, r *http.Request) {
 	info, err := s.authenticateInfo(r)
 	if err != nil {
@@ -84,18 +85,21 @@ func (s *Server) handleSecretMetadata(w http.ResponseWriter, r *http.Request) {
 	if !s.checkSessionSealKey(w, r, info) {
 		return
 	}
-	sealKey, sealErr := s.validateSealHeader(r, info)
+	_, sealErr := s.validateSealHeader(r, info)
+	if errors.Is(sealErr, acl.ErrIdentityChanged) {
+		s.writeDataDenial(w, r, info, "list", path, ip, reasonIdentityChanged)
+		return
+	}
 	if sealErr != nil {
 		jsonError(w, sealErr.Error(), http.StatusBadRequest)
 		return
 	}
-	sealKeyValidated := sealKey != nil
 
 	if path == "" || strings.HasSuffix(path, "/") {
 		if !s.checkSessionAction(w, r, info, "list", path, ip) {
 			return
 		}
-		allPaths, err := s.backend.List(path)
+		allPaths, err := s.listNames(path)
 		if err != nil {
 			log.Printf("error listing secrets with prefix %q: %v", path, err)
 			s.writeBackendError(w)
@@ -104,11 +108,7 @@ func (s *Server) handleSecretMetadata(w http.ResponseWriter, r *http.Request) {
 		tag := r.URL.Query().Get("tag")
 		out := []secretInfo{}
 		for _, p := range allPaths {
-			// Same visibility as the list route: ACL only, then attestation.
-			if s.baseAccessReason(info, p, "list", acl.ActionList) != "" {
-				continue
-			}
-			if s.attestFull(r, p, info, sealKeyValidated) != nil {
+			if !s.listable(info, p) { // as on the list route
 				continue
 			}
 			m, err := s.backend.Metadata(p)
@@ -136,19 +136,23 @@ func (s *Server) handleSecretMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if reason := s.baseAccessReason(info, path, "list", acl.ActionList); reason != "" {
+		switch reason {
+		case "acl", "session_scope", "session_action":
+			if s.answerFolder(w, r, info, "list", path, ip, reason) {
+				return
+			}
+		}
 		s.writeDataDenial(w, r, info, "list", path, ip, reason)
-		return
-	}
-	if err := s.attestFull(r, path, info, sealKeyValidated); err != nil {
-		s.denyAttestation(w, r, info, "list", path, ip, err)
 		return
 	}
 	// Existence comes from List: some backends' Metadata does not check it.
 	if err := store.ValidatePath(path); err != nil {
-		jsonError(w, "invalid secret path", http.StatusBadRequest)
+		if !s.answerFolder(w, r, info, "list", path, ip, "") {
+			jsonError(w, "invalid secret path", http.StatusBadRequest)
+		}
 		return
 	}
-	paths, err := s.backend.List(path)
+	paths, err := s.listNames(path)
 	if err != nil {
 		log.Printf("error listing secrets with prefix %q: %v", path, err)
 		s.writeBackendError(w)
@@ -157,8 +161,10 @@ func (s *Server) handleSecretMetadata(w http.ResponseWriter, r *http.Request) {
 	if s.writeLoginEnded(w, r, info) { // before saying whether it is there
 		return
 	}
-	if !slices.Contains(paths, path) {
-		jsonError(w, "secret not found", http.StatusNotFound)
+	if !slices.Contains(paths, path) || s.hidden(path) { // hidden: as if it was not there
+		if !s.answerFolder(w, r, info, "list", path, ip, "") {
+			jsonError(w, "secret not found", http.StatusNotFound)
+		}
 		return
 	}
 	m, err := s.backend.Metadata(path)

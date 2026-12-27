@@ -191,6 +191,11 @@ of that exact path, and a human approves or denies it on the dashboard. See
 [Access Requests](access-requests.md). Configs from older releases have no
 block, so the feature stays off until you add it.
 
+## Tell your agents
+
+An agent uses Phoenix only if it knows about it. [Teach your agents Phoenix](agents.md) has
+the few lines to paste into its instructions and the skill to install.
+
 ## Next steps
 
 - [CLI Usage](cli-usage.md) — full command reference

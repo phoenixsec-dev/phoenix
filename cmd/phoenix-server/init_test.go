@@ -9,8 +9,10 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/phoenixsec/phoenix/internal/acl"
 	"github.com/phoenixsec/phoenix/internal/config"
 	"github.com/phoenixsec/phoenix/internal/fsutil"
+	"github.com/phoenixsec/phoenix/internal/settings"
 )
 
 // --passphrase was removed; --init takes the passphrase from the environment
@@ -60,6 +62,14 @@ func TestInitTurnsDashboardOn(t *testing.T) {
 		}
 		if !cfg.AccessRequestsSettings().Enabled || cfg.HTTPSListener.Enabled != https {
 			t.Fatalf("access requests %v, https %v (want %v)", cfg.AccessRequestsSettings().Enabled, cfg.HTTPSListener.Enabled, https)
+		}
+		// Agents use secrets without seeing them, and it can be switched live.
+		st := settings.Open(cfg.SettingsStorePath())
+		if f, ok := settings.Features(cfg, st, "").Find(settings.UseWithoutSeeing); !ok || !f.On || st.Problem() != "" {
+			t.Fatalf("use without seeing: %+v %q", f, st.Problem())
+		}
+		if a, err := acl.New(cfg.ACL.Path); err != nil || a.Identities()[0].Kind != "person" {
+			t.Fatalf("the first admin is not recorded as a person (%v)", err)
 		}
 		if cfg.Dashboard.PasskeyOrigin != origin {
 			t.Fatalf("passkey_origin %q, want %q", cfg.Dashboard.PasskeyOrigin, origin)
@@ -163,7 +173,7 @@ func TestAskPasskeyOrigin(t *testing.T) {
 // master key lives elsewhere, or was lost, still holds a store, CA and config
 // that nothing can make again.
 func TestInitRefusesToReplaceAnything(t *testing.T) {
-	for _, name := range []string{"master.key", "store.json", "acl.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key", "dashboard-passkeys.json", "dashboard-passkey-code.json", "dashboard-push.json"} {
+	for _, name := range []string{"master.key", "store.json", "acl.json", "config.json", "ca.crt", "ca.key", "server.crt", "server.key", "dashboard-passkeys.json", "dashboard-passkey-code.json", "dashboard-push.json", "dashboard-settings.json"} {
 		for _, kind := range []string{"file", "dangling link"} {
 			t.Run(name+" "+kind, func(t *testing.T) {
 				dir := t.TempDir()

@@ -13,7 +13,9 @@ private key can decrypt.
 - **Shared-host agents** on the same machine each get values encrypted to
   their own key pair — one agent cannot read another's responses.
 - **MCP tool output** contains opaque `PHOENIX_SEALED:...` tokens instead
-  of plaintext, so values are not exposed in tool response text.
+  of plaintext, so values are not exposed in tool response text. Two things put a
+  value there on purpose: `phoenix_unseal` where a rule has `allow_unseal`, and
+  [a look](use-without-seeing.md#asking-for-a-look) a person approved.
 
 ## What sealed responses do NOT protect
 
@@ -90,6 +92,13 @@ When set, `phoenix get`, `phoenix resolve`, and `phoenix exec` automatically:
 3. Receive sealed envelopes instead of plaintext values.
 4. Decrypt locally before returning to the caller.
 
+`set`, `generate`, `delete`, imports and `phoenix_generate` also send the public
+key. Writes return no secret. Upgrade clients that write with key-bound role
+sessions before upgrading the server. On all paths, a bound session requires
+its matching key and the server checks any key you supply. If you change
+identities, change `PHOENIX_SEAL_KEY` too, or unset it if the new identity
+has no configured key.
+
 ### MCP server
 
 ```json
@@ -111,7 +120,9 @@ When set, `phoenix get`, `phoenix resolve`, and `phoenix exec` automatically:
 
 When `PHOENIX_SEAL_KEY` is set in MCP mode:
 - `phoenix_resolve` and `phoenix_get` return `PHOENIX_SEALED:<base64>`
-  opaque tokens instead of plaintext.
+  opaque tokens instead of plaintext. (Where [agents use secrets without seeing
+  them](use-without-seeing.md) they refuse instead, and `phoenix_unseal` opens nothing.
+  A look a person approved is shown as plaintext, whatever `allow_unseal` says.)
 - `phoenix_unseal` is added to the tool list, allowing the agent to
   explicitly decrypt a sealed token when policy permits.
 
@@ -260,7 +271,8 @@ returns sealed envelopes.
 
 ## MCP sealed token format
 
-In MCP mode, sealed values are returned as opaque tokens:
+In MCP mode, sealed values are returned as opaque tokens (an approved look is not:
+it is there to be seen):
 
 ```
 PHOENIX_SEALED:eyJ2ZXJzaW9uIjoxLC...
@@ -279,7 +291,8 @@ reference and it fetches and decrypts the value itself.
 
 1. Generate key pairs for each agent: `phoenix keypair generate <name>`
 2. Set `PHOENIX_SEAL_KEY` in each agent's environment.
-3. Test: `phoenix resolve phoenix://test/secret` should work unchanged.
+3. Test: `phoenix exec --env V=phoenix://test/secret -- true` should work unchanged.
 4. Optionally add `require_sealed: true` to policy for sensitive paths.
-5. Optionally set `allow_unseal: false` for paths that should never be
-   decrypted in MCP tool output.
+5. Leave `allow_unseal` off (the default) where agents must not open sealed
+   tokens in MCP. A person can still approve a look at such a path; `deny_paths` in
+   `access_requests` rules that out too.

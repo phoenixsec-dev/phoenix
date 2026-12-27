@@ -41,11 +41,18 @@ class PhoenixError extends Error {
   /**
    * @param {string} message
    * @param {number} [status=0]
+   * @param {import("./client").Denial} [denial]
    */
-  constructor(message, status = 0) {
+  constructor(message, status = 0, denial) {
     super(message);
     this.name = "PhoenixError";
     this.status = status;
+    // Keep raw server text out of console.error and JSON logs.
+    for (const key of ["code", "detail", "next_step", "remediation"]) {
+      if (typeof denial?.[key] === "string") {
+        Object.defineProperty(this, key, { value: denial[key] });
+      }
+    }
   }
 }
 
@@ -136,10 +143,14 @@ class PhoenixClient {
    */
   async resolve(ref) {
     const result = await this.resolveBatch([ref]);
-    if (result.errors && result.errors[ref]) {
+    if (result.errors && Object.hasOwn(result.errors, ref)) {
       // Newer servers add a per-ref code in error_codes; older ones do not.
-      const denial = result.error_codes && result.error_codes[ref];
-      throw new PhoenixError(denialMessage(denial && denial.code, result.errors[ref]));
+      const denial = result.error_codes?.[ref];
+      const message = result.errors[ref];
+      throw new PhoenixError(denialMessage(denial?.code, message), 0, {
+        ...denial,
+        detail: denial?.detail || message,
+      });
     }
     if (!result.values || !(ref in result.values)) {
       throw new PhoenixError(`no value returned for ${ref}`);
@@ -151,7 +162,7 @@ class PhoenixClient {
    * Resolve multiple phoenix:// references in one API call.
    * When sealed mode is enabled, responses are auto-decrypted transparently.
    * @param {string[]} refs - List of phoenix:// references
-   * @returns {Promise<{values: Object<string,string>, errors?: Object<string,string>}>}
+   * @returns {Promise<import("./client").ResolveResult>}
    */
   async resolveBatch(refs) {
     if (!refs || refs.length === 0) {
@@ -268,7 +279,7 @@ class PhoenixClient {
         data && data.code
           ? denialMessage(data.code, data.detail || data.error || "")
           : cleanServerText((data && data.error) || `HTTP ${resp.status}`);
-      throw new PhoenixError(msg, resp.status);
+      throw new PhoenixError(msg, resp.status, data);
     }
 
     return data;

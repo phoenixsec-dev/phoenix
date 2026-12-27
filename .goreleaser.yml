@@ -56,6 +56,7 @@ archives:
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - README.md
+      - phoenix-skill/SKILL.md
       - LICENSE
       - scripts/install-local.sh
       # The single-machine server install (Linux with systemd; it says so on

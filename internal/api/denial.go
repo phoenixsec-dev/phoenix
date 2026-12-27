@@ -52,6 +52,8 @@ const (
 	// CodeRequestOnly: a policy rule makes the secret request-only, so the
 	// caller's standing permission does not read it; an approved request does.
 	CodeRequestOnly = "REQUEST_ONLY"
+	// CodeUseOrAsk: agents use secrets without seeing them here (look.go).
+	CodeUseOrAsk = "USE_OR_ASK"
 )
 
 // Codes for machine keys and enrolment (machine_gate.go, machine_admin.go).
@@ -65,6 +67,8 @@ const (
 	CodeMachineNotConfirmed   = "MACHINE_NOT_CONFIRMED"
 	CodeMachineAddress        = "MACHINE_ADDRESS"
 	CodeNotRecognized         = "NOT_RECOGNIZED"
+	CodeCallerUnclear         = "CALLER_UNCLEAR"
+	CodeAgentInAgent          = "AGENT_IN_AGENT"
 	CodeIdentityChanged       = "IDENTITY_CHANGED"
 	CodeOperationNotAvailable = "OPERATION_NOT_AVAILABLE"
 	CodeMachineRateLimited    = "MACHINE_RATE_LIMITED"
@@ -130,6 +134,7 @@ var denialNextStep = map[string]string{
 	CodeSSHGrantRequired: NextAskUser,
 	// Upgraded to request_use by denialNextStep when the path is requestable.
 	CodeRequestOnly: NextAskUser,
+	CodeUseOrAsk:    NextUseExec,
 
 	// Request-use API codes.
 	CodeNotRequestable:       NextAskUser,
@@ -171,6 +176,8 @@ var denialNextStep = map[string]string{
 	CodeMachineNotConfirmed:         NextAskUser,
 	CodeMachineAddress:              NextAskUser,
 	CodeNotRecognized:               NextAskUser,
+	CodeCallerUnclear:               NextAskUser,
+	CodeAgentInAgent:                NextAskUser,
 	CodeIdentityChanged:             NextAskUser,
 	CodeOperationNotAvailable:       NextAskUser,
 	CodeMachineRateLimited:          NextAskUser,
@@ -212,6 +219,7 @@ type refDenial struct {
 	Code     string `json:"code"`
 	NextStep string `json:"next_step"`
 	ruleDetail
+	lookFields
 }
 
 func newRefDenial(code string) refDenial {
@@ -224,14 +232,7 @@ func newRefDenial(code string) refDenial {
 // it from the caller's address. ACL_DENIED, GRANT_EXPIRED and
 // the session scope/action denials on a requestable path say request_use
 // (the request and the use then go through the agent's own identity).
-// A machine caller cannot ask for access, so it is never told to.
 func (s *Server) denialNextStep(info *authInfo, code, path, action, ip string) string {
-	if info.UsedMachine {
-		if step := nextStepFor(code); step != NextRequestUse {
-			return step
-		}
-		return NextAskUser
-	}
 	switch code {
 	case CodeACLDenied, CodeGrantExpired, CodeScopeExceeded, CodeActionDenied, CodeRequestOnly:
 		if s.requestable(path, action, ip) {
@@ -296,6 +297,8 @@ func (s *Server) writeDataDenial(w http.ResponseWriter, r *http.Request, info *a
 	case reasonIdentityChanged:
 		s.auditDenied(r, info, action, path, ip, reason)
 		writeIdentityChanged(w)
+	case reasonUseOrAsk, reasonLookApproved:
+		s.writeUseOrAsk(w, r, info, action, path, ip, reason)
 	case reasonRequestOnly:
 		s.auditDenied(r, info, action, path, ip, reason)
 		step := s.denialNextStep(info, CodeRequestOnly, path, action, ip)
@@ -339,6 +342,8 @@ func resolveDenial(reason string) (code, msg string) {
 		return CodeIdentityChanged, "access denied: the identity was removed or replaced"
 	case reasonRequestOnly:
 		return CodeRequestOnly, requestOnlyDetail
+	case reasonUseOrAsk, reasonLookApproved:
+		return CodeUseOrAsk, useOrAskDetail(reason)
 	}
 	return CodeACLDenied, "access denied: read_value permission required"
 }
@@ -359,21 +364,29 @@ func requestOnlyRemedy(step string) string {
 // replaced while its request ran.
 func writeIdentityChanged(w http.ResponseWriter) {
 	jsonDenied(w, "access_denied", CodeIdentityChanged,
-		"the identity this socket was allowed as is gone or was replaced",
+		"the socket, its machine enrolment or its identity changed",
 		machineRemedy[CodeIdentityChanged], http.StatusForbidden)
 }
 
 // writeACLDenied writes the denial for a caller whose ACL does not allow
-// action on the path. It never says whether the secret exists. The next
+// action on the path. It says that the secret exists only to a caller who can
+// list it (seesSecret); a hidden one gets the words of a missing one. The next
 // step is request_use only when the path is requestable.
 func (s *Server) writeACLDenied(w http.ResponseWriter, info *authInfo, action, path, ip string) {
 	step := s.denialNextStep(info, CodeACLDenied, path, action, ip)
 	remediation := "ask the Phoenix operator to grant access"
 	if step == NextRequestUse {
-		remediation = "request temporary use: POST /v1/access-requests (agent's own identity, not a session)"
+		remediation = "request temporary use: phoenix request <path> --reason \"why\", or POST /v1/access-requests (agent's own identity, not a session)"
+	}
+	detail := fmt.Sprintf("%s is not allowed on this path for your identity", action)
+	if action == string(acl.ActionReadValue) && s.seesSecret(info, path) {
+		detail += ": you can see that this secret is there, but a person has to allow you its value"
+	}
+	if action == string(acl.ActionWrite) {
+		detail += "; phoenix whoami shows where you may write (a/* is one level, a/** every level)"
 	}
 	jsonDeniedStep(w, "access_denied", CodeACLDenied,
-		fmt.Sprintf("%s is not allowed on this path for your identity", action),
+		detail,
 		remediation, step, http.StatusForbidden)
 }
 
@@ -390,8 +403,8 @@ func attestationDenialCode(err error) string {
 // ruleDetail says, in fields a client can build its own words from, which
 // kind of policy rule a caller did not meet. It never lists the addresses a
 // rule allows. RulePattern and RuleChange are filled only for a caller that
-// may change rules itself (admin or ask on "policy"), who can read every rule
-// anyway; RuleChange then says whether its change would apply at once
+// may change rules itself (admin or ask on "policy") and is shown that rule
+// (shownRules); RuleChange then says whether its change would apply at once
 // ("at_once") or wait for a person ("ask").
 type ruleDetail struct {
 	Rule        string `json:"rule,omitempty"`         // policy.KindSourceAddress, policy.KindSealedOnly or "attestation"
@@ -435,6 +448,8 @@ func (s *Server) ruleChangeFor(info *authInfo, pattern string) (string, string) 
 	switch {
 	case !ok:
 		return "", ""
+	case s.policy.NamesHidden(pattern) && s.authorize(info, acl.PathPolicy, acl.ActionAdmin) != nil:
+		return "", "" // a rule it is not shown (shownRules)
 	case live:
 		return pattern, "at_once"
 	}

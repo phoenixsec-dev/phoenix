@@ -7,7 +7,7 @@ start_server
 printf '%s' synthetic-hermes-audit | phoenix_admin set hermesmeta/allowed --value-stdin >/dev/null
 printf '%s' synthetic-restricted | phoenix_admin set restricted/key --value-stdin >/dev/null
 printf '%s' synthetic-tooled | phoenix_admin set tooled/key --value-stdin >/dev/null
-phoenix_admin agent create hermes-reader -t synthetic-hermes-reader --acl 'hermesmeta/*:list,read_value;tooled/*:list,read_value' >/dev/null
+phoenix_admin agent create hermes-reader --kind service -t synthetic-hermes-reader --acl 'hermesmeta/*:list,read_value;tooled/*:list,read_value' >/dev/null
 long="$(python3 -c 'print("x"*300)')"; formatted=$'demo\u202Emain'; sentinel=synthetic-hermes-key-must-not-log
 
 # All five Hermes headers, plus unlisted and credential-shaped headers that must be ignored.

@@ -335,6 +335,9 @@ type askKey struct {
 // the server says whether it needs one, and note says what is wrong here. Only a
 // PHOENIX_SEAL_KEY that cannot be read does.
 func keyForRequest() (askKey, error) {
+	if usesSocket() {
+		return askKey{}, nil
+	} // only an admin can register this identity's key
 	if file := os.Getenv("PHOENIX_SEAL_KEY"); file != "" {
 		priv, err := loadSealKey()
 		if err != nil {

@@ -35,20 +35,23 @@ var (
 )
 
 const sshUsage = `usage: phoenix ssh <machine> [--reason "why you need it"] [--ttl 15m] [--ask-again] [-- 'command']
+       phoenix ssh <machine> --request-only --reason "why" [--ttl 15m] [--ask-again]
+       phoenix ssh <machine> --request-id <req_id> [-- 'command']
        phoenix ssh --list`
 
 // defaultSSHTTL is what an agent asks for unless it says otherwise.
 const defaultSSHTTL = "15m"
 
 type sshArgs struct {
-	machine, reason, ttl string
-	askAgain             bool // file a new request even after a human revoked the last one
-	list                 bool // print the machines instead of logging in
-	command              []string
+	machine, reason, ttl, requestID string
+	requestOnly                     bool
+	askAgain                        bool // file a new request even after a human revoked the last one
+	list                            bool // print the machines instead of logging in
+	command                         []string
 }
 
 func parseSSHArgs(args []string) (sshArgs, error) {
-	a := sshArgs{ttl: defaultSSHTTL}
+	a := sshArgs{}
 	for i := 0; i < len(args); i++ {
 		switch {
 		case args[i] == "--":
@@ -64,6 +67,14 @@ func parseSSHArgs(args []string) (sshArgs, error) {
 				return a, errors.New("--ttl needs a duration like 15m")
 			}
 			a.ttl = args[i]
+		case args[i] == "--request-only":
+			a.requestOnly = true
+		case args[i] == "--request-id":
+			i++
+			if i >= len(args) || !requestIDPattern.MatchString(args[i]) || a.requestID != "" {
+				return a, errors.New("--request-id needs one req_... id from phoenix ssh --request-only")
+			}
+			a.requestID = args[i]
 		case args[i] == "--ask-again":
 			a.askAgain = true
 		case args[i] == "--list":
@@ -73,6 +84,15 @@ func parseSSHArgs(args []string) (sshArgs, error) {
 		default:
 			a.machine = args[i]
 		}
+	}
+	if a.requestOnly && (a.command != nil || strings.TrimSpace(a.reason) == "") {
+		return a, errors.New("--request-only needs --reason and takes no remote command")
+	}
+	if a.requestID != "" && (a.requestOnly || a.reason != "" || a.ttl != "" || a.askAgain || a.list || a.machine == "") {
+		return a, errors.New("--request-id takes only a machine and an optional command")
+	}
+	if a.ttl == "" {
+		a.ttl = defaultSSHTTL
 	}
 	// No machine and nothing else: show what there is to log in to.
 	if a.machine == "" && a.command == nil && a.reason == "" && !a.askAgain {
@@ -165,24 +185,31 @@ type sshSignResult struct {
 
 // sshSign asks for a certificate. It returns the denial when the server refuses,
 // so the caller can tell "needs approval" from every other failure.
-func sshSign(machine, publicKey string) (sshSignResult, *serverDenial, error) {
+func sshSign(machine, publicKey, requestID string) (sshSignResult, *serverDenial, error) {
 	var out sshSignResult
 	body, err := json.Marshal(map[string]string{"host": machine, "public_key": publicKey})
 	if err != nil {
 		return out, nil, err
 	}
-	resp, err := apiRequest("POST", "/v1/ssh/sign", strings.NewReader(string(body)))
+	route := "/v1/ssh/sign"
+	if requestID != "" {
+		route += "/" + requestID
+	}
+	resp, err := apiRequest("POST", route, strings.NewReader(string(body)))
 	if err != nil {
 		return out, nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if requestID != "" && resp.StatusCode == http.StatusNotFound {
+			return out, nil, errors.New("cannot sign for this request. Check the machine and that phoenix-server supports --request-id")
+		}
 		if resp.StatusCode == http.StatusForbidden {
 			var d serverDenial
 			if json.NewDecoder(resp.Body).Decode(&d) == nil && d.Code != "" {
 				return out, &d, nil
 			}
-			return out, nil, fmt.Errorf("HTTP %d from the server", resp.StatusCode)
+			return out, nil, errors.New(withHint(fmt.Sprintf("HTTP %d from the server", resp.StatusCode), "  ", statusHint(resp.StatusCode)))
 		}
 		return out, nil, handleError(resp)
 	}
@@ -248,6 +275,14 @@ func cmdSSH(args []string) error {
 	if err := requireBootstrapAuth(); err != nil {
 		return err
 	}
+	if a.requestOnly {
+		rq, err := sshRequestApproval(a)
+		if err != nil {
+			return err
+		}
+		printRequest(rq)
+		return nil
+	}
 	dir, err := os.MkdirTemp("", "phoenix-ssh-")
 	if err != nil {
 		return err
@@ -288,18 +323,31 @@ func cmdSSH(args []string) error {
 // the first try works and no --reason is needed; only a missing or ended
 // approval files a request (which needs one) and waits for a person.
 func sshCertificate(a sshArgs, publicKey string) (sshSignResult, error) {
-	signed, denial, err := sshSign(a.machine, publicKey)
+	signed, denial, err := sshSign(a.machine, publicKey, a.requestID)
 	if err != nil {
 		return signed, err
+	}
+	if denial != nil && a.requestID != "" {
+		return signed, fmt.Errorf("no usable approval for %s on %s (%s). Check the machine, token and IP, then run phoenix request status %s", a.requestID, a.machine, cleanServerText(denial.Code), a.requestID)
 	}
 	if denial != nil && sshNeedsApproval(denial, a.askAgain) {
 		if strings.TrimSpace(a.reason) == "" {
 			return signed, sshNoApprovalError(a.machine, denial.Code)
 		}
-		if err := sshRequestApproval(a); err != nil {
+		rq, err := sshRequestApproval(a)
+		if err != nil {
 			return signed, err
 		}
-		signed, denial, err = sshSign(a.machine, publicKey)
+		// Status goes to stderr: stdout belongs to the remote command.
+		fmt.Fprintf(os.Stderr, "Asked a human for access to %s (%s).\n", a.machine, rq.ID)
+		if err := waitForDecisionTo(os.Stderr, rq); err != nil {
+			return signed, err
+		}
+		// Retain the original blocking flow on older servers.
+		if rq.SSHSignByRequest {
+			a.requestID = rq.ID
+		}
+		signed, denial, err = sshSign(a.machine, publicKey, a.requestID)
 		if err != nil {
 			return signed, err
 		}
@@ -331,16 +379,24 @@ func sshNoApprovalError(machine, code string) error {
 		"  Otherwise run again with --reason \"why you need it\" and wait for a human to decide", machine, who)
 }
 
-// sshRequestApproval files the request and waits for a person to decide. Asking
-// again while one is pending just returns that same request.
-func sshRequestApproval(a sshArgs) error {
+// sshRequestApproval asks without signing a key or waiting for a decision.
+func sshRequestApproval(a sshArgs) (accessRequestView, error) {
 	var rq accessRequestView
-	if _, err := apiJSON("POST", "/v1/access-requests", map[string]any{
-		"paths": []string{"ssh/" + a.machine}, "action": "ssh_login", "reason": a.reason, "ttl": a.ttl,
-	}, &rq); err != nil {
-		return err
+	route := "/v1/access-requests"
+	if a.requestOnly {
+		route = "/v1/ssh/request"
+		if a.askAgain {
+			route += "?ask_again=true"
+		}
 	}
-	// Status goes to stderr: stdout belongs to the remote command.
-	fmt.Fprintf(os.Stderr, "Asked a human for access to %s (%s).\n", a.machine, cleanServerText(rq.ID))
-	return waitForDecisionTo(os.Stderr, rq)
+	code, err := apiJSON("POST", route, map[string]any{
+		"paths": []string{"ssh/" + a.machine}, "action": "ssh_login", "reason": a.reason, "ttl": a.ttl,
+	}, &rq)
+	if a.requestOnly && code == http.StatusNotFound {
+		return rq, errors.New("this Phoenix server does not support --request-only. Update phoenix-server")
+	}
+	if err == nil && !requestIDPattern.MatchString(rq.ID) {
+		err = errors.New("server returned an invalid SSH request id")
+	}
+	return rq, err
 }

@@ -169,7 +169,7 @@ func parseStore(path string, data []byte) (*storeData, error) {
 	}
 	if keys["version"] == nil || keys["secrets"] == nil || keys["namespaces"] == nil {
 		return nil, fmt.Errorf("%s is not a Phoenix store file; it was not changed. Check store.path; "+
-			"if you meant to start with an empty store, move that file away", path)
+			"to start empty, move that file to safety and create an empty Phoenix store at that path", path)
 	}
 	var sd storeData
 	if err := json.Unmarshal(data, &sd); err != nil {

@@ -32,6 +32,14 @@ type auditCaller struct {
 	Metadata struct {
 		Machine string `json:"machine"`
 		Socket  string `json:"socket"`
+		// Instead of a socket, for a caller a rule was asked about.
+		Login   string `json:"login"`
+		Program string `json:"program"`
+		Folder  string `json:"folder"`
+		Unit    string `json:"unit"`
+		Match   string `json:"match"`
+		Rule    string `json:"rule"`
+		List    string `json:"list_version"`
 		// Set on a permission or rule change (phoenix changes).
 		Summary    string `json:"summary"`
 		ChangeID   string `json:"change_id"`
@@ -70,11 +78,26 @@ func (c auditCaller) suffix() string {
 	if *c.Attested {
 		out += "  attested=yes"
 		if c.Metadata.Machine != "" {
-			out += "  machine=" + strconv.Quote(cleanServerText(c.Metadata.Machine)) + "  socket=" + strconv.Quote(cleanServerText(c.Metadata.Socket))
+			out += "  machine=" + strconv.Quote(cleanServerText(c.Metadata.Machine)) + c.callerSuffix()
 		}
 		return out
 	}
 	return out + "  attested=no"
+}
+
+// callerSuffix is the socket a caller came in on, or what it was recognized as.
+func (c auditCaller) callerSuffix() string {
+	m := c.Metadata
+	if m.Match == "" && m.Rule == "" {
+		return "  socket=" + strconv.Quote(cleanServerText(m.Socket))
+	}
+	out := ""
+	for _, f := range [][2]string{{"login", m.Login}, {"program", m.Program}, {"folder", m.Folder}, {"unit", m.Unit}, {"match", m.Match}, {"rule", m.Rule}, {"list_version", m.List}} {
+		if f[1] != "" {
+			out += "  " + f[0] + "=" + strconv.Quote(cleanServerText(f[1]))
+		}
+	}
+	return out
 }
 
 // attestedText says in words what attested means.

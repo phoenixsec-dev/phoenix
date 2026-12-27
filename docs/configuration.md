@@ -41,6 +41,7 @@ phoenix-server --check-config --config /data/config.json
 | `auth.bearer.enabled` | Bearer token auth; must stay `true` (it is the only way to log in) | `true` |
 | `policy.path` | Attestation policy file (optional). Rules in it can be changed live ([Permission changes](permission-changes.md)) | `--init`: `<dir>/policy.json`; else — |
 | `permission_changes.self_widen` | Whether an agent with `admin` on `agents` may give itself more at once (`"live"`) or a person approves that (`"ask"`). See [Permission changes](permission-changes.md) | `ask` |
+| `agents.use_without_seeing` | Agents use secrets through `phoenix exec` and are not shown them. `true` here can't be switched off on the Settings page. See [Use without seeing](use-without-seeing.md) | `false`; the Settings page then decides, and `--init` switches it on there |
 | `session.enabled` | Enable session identity | `false` |
 | `session.ttl` | Default session lifetime | `1h` |
 | `session.roles` | Named role definitions (see below) | — |
@@ -50,6 +51,10 @@ phoenix-server --check-config --config /data/config.json
 | `onepassword.vault` | 1Password vault name | — |
 | `onepassword.service_account_token_env` | Token env var name | `OP_SERVICE_ACCOUNT_TOKEN` |
 | `onepassword.cache_ttl` | Runtime read/list cache duration | `60s` |
+
+The rules that [recognize coding agents](local-service.md#recognize-a-coding-agent) are in
+`caller-rules.json` in the same folder as the machine records. There is no setting
+for it. Back it up with them. If it is missing, no agent is recognized and nothing else changes.
 
 ## Session identity
 
@@ -232,27 +237,47 @@ roll back, stop the new one before you start the old one.
 
 ## A missing store, access list or machines file
 
-The server refuses to start, and `--check-config` fails, when `acl.path` is not
-there, or `store.path` or `machines.json` is not there although there was one
-before. That looks the same as an unmounted volume or a wrong path, and the next write would put an empty
-file in the place of the real one. Mount it, fix the path, or restore a backup; the
-message also says how to start empty on purpose. If the last check of a start finds
-`store.json` or `machines.json` after it was opened as missing, the server stops too:
-start it again.
+Startup and `--check-config` require the access list at `acl.path`. With the
+file backend they also require the store at `store.path`, even if the audit
+log is empty or missing. Set `store.path` to the file itself. Both startup
+and `--check-config` reject a directory there. A failed mount can hide both
+the store and the audit log. Losing only the audit log does not prevent
+startup. The 1Password backend needs no local secret store.
 
-`phoenix-server --init` makes all three. Before v0.25.0 the first secret made the
-store, so an older install without secrets has none. The audit log and its archives
-tell that apart: a line about a secret that was written, handed over, changed or
-deleted means there was a store. Servers that share a log see each other's lines, so
-there an older one without secrets is refused until you make the empty store. If you
-delete audit archives, log to something that is not a file, or lose the log together
-with the store, the server cannot know and starts empty.
+**If the store is missing**, leave the server stopped. Check the path in the
+error and make sure the right volume is mounted. If the file was lost, restore
+it from backup with the matching master key. Run `phoenix-server --check-config`
+with your config before restarting. The check looks for the store without
+opening it or creating files. Only startup checks that the key opens the store.
 
-`machines.json` goes by the same rule: a server from before v0.26.0 has none until
-its first machine is added, and a line about a machine that was added, enrolled,
-changed or removed, or about a request through its socket, means there was one. Until it exists every start reads the audit
-log and all its archives once more; if that takes long, or an archive cannot be
-read, make the file with `{"machines":{}}` in it.
+**For a new installation**, run `phoenix-server --init <new directory>` as usual.
+It creates all three files. No marker or data conversion is needed to upgrade
+or roll back. Before rolling back, verify the store is present. Older versions
+may start empty if the audit history is also missing.
+
+**To start empty on purpose**, first verify the mount and path. Before v0.25.0
+the first secret created the store. An unused installation from that time or
+a hand-written setup without a store looks just like a lost store with no
+audit history. In either case Phoenix stops. Only if you intend to keep the
+existing configuration and start with no secrets, create the missing file at
+`store.path` as the server user, with mode `0600` and these contents. Never
+overwrite an existing file.
+
+```json
+{"version":1,"secrets":{},"namespaces":{}}
+```
+
+**Machine records** still use the audit log and its archives. Before v0.26.0
+`machines.json` was created with the first machine. If the file is missing,
+a record of a successful machine change or a request through its socket
+stops startup and fails `--check-config`. Without that history Phoenix cannot
+tell a lost machines file from one that never existed. If the file appears
+after Phoenix opened empty records, restart to load it. To start without
+machines on purpose, create the missing file with `{"machines":{}}` in it.
+This also avoids scanning the entire log and all archives at startup.
+
+If the access list, store and machines file are all missing and required,
+`--check-config` reports all three in one run.
 
 ## Audit log rotation
 
@@ -303,7 +328,7 @@ Phoenix can broker access to secrets stored in 1Password:
 ```
 
 Behavior:
-- `GET/resolve/list` go through Phoenix ACL + attestation + audit, then read from 1Password
+- `GET/resolve` go through Phoenix ACL + attestation + audit, then read from 1Password; `list` goes through ACL + [hidden](policy-and-attestation.md#hidden-secrets) + audit
 - `set/delete` are blocked
 
 Use exactly the path from `phoenix list --names` for references, access rules
@@ -500,7 +525,8 @@ the same flow (`docker compose run --rm phoenix --init /data --https`, then
 ## Checking a config and removed settings
 
 `phoenix-server --check-config` runs the checks startup runs on the config
-file, the policy file it names, and the HTTPS certificate, then exits. It
+file, the policy file it names, the HTTPS certificate and
+[missing data files](#a-missing-store-access-list-or-machines-file), then exits. It
 does not open the store or bind a port, so you can run it before deploying a
 new version:
 

@@ -453,3 +453,61 @@ func TestReplacingTokenClosesTheSSHWindow(t *testing.T) {
 		})
 	}
 }
+
+// TestSSHRequestOnly never spends an existing approval or substitutes it
+// when another request is named, even after that one is spent or revoked.
+func TestSSHRequestOnly(t *testing.T) {
+	e := newSSHEnv(t)
+	const ip = "192.0.2.30"
+	const body = `{"paths":["ssh/build-1"],"action":"ssh_login","reason":"install"}`
+	ask := func(route string, status int) string {
+		m := expect(t, e.do("POST", route, deployerTok, body, "RemoteAddr: "+ip), status, "")
+		return m["id"].(string)
+	}
+	const route = "/v1/ssh/request"
+	id := ask(route, 201)
+	if ask(route, 200) != id {
+		t.Fatal("duplicate pending request")
+	}
+	one := e.approve(t, id, `{"uses":1}`)
+	if ask(route, 200) != id {
+		t.Fatal("ignored active request")
+	}
+	other := ask("/v1/access-requests", 201)
+	unlimited := e.approve(t, other, "")
+	sign := func(id, addr string, status int) any {
+		data, _ := json.Marshal(sshSignBody{Host: "build-1", PublicKey: newPublicKey(t)})
+		return expect(t, e.do("POST", "/v1/ssh/sign/"+id, deployerTok, string(data), "RemoteAddr: "+addr), status, "")["grant_id"]
+	}
+	sign(id, "192.0.2.31", 403)
+	if sign(id, ip, 200) != one {
+		t.Fatal("used the wrong approval")
+	}
+	sign(id, ip, 403)
+	if sign(other, ip, 200) != unlimited {
+		t.Fatal("other approval unavailable")
+	}
+	e.clock.Advance(time.Second)
+	expect(t, e.do("POST", "/v1/grants/"+unlimited+"/revoke", approverTok, ""), 200, "")
+	sign(other, ip, 403)
+	expect(t, e.do("POST", route, deployerTok, body, "RemoteAddr: "+ip), 403, CodeGrantRevoked)
+	pending := ask(route+"?ask_again=true", 201)
+	expect(t, e.do("POST", route, deployerTok, body, "RemoteAddr: "+ip), 403, CodeGrantRevoked)
+	if ask(route+"?ask_again=true", 200) != pending {
+		t.Fatal("duplicate request after revoke")
+	}
+}
+
+// TestSSHSessionAdvice checks the requested machine before suggesting a retry.
+func TestSSHSessionAdvice(t *testing.T) {
+	e := newSSHEnv(t)
+	e.addSessions(t)
+	sess := e.mintSession(t, "")
+	for host, want := range map[string]string{"lab1": NextRequestUse, "unknown": NextAskUser} {
+		body := `{"paths":["ssh/` + host + `"],"action":"ssh_login","reason":"install"}`
+		m := expect(t, e.do("POST", "/v1/ssh/request", sess, body), 403, CodeSessionCannotRequest)
+		if m["next_step"] != want {
+			t.Errorf("%s: got %v, want %s", host, m["next_step"], want)
+		}
+	}
+}

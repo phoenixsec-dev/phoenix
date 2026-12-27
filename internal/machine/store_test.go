@@ -621,12 +621,22 @@ func TestConcurrentTransitions(t *testing.T) {
 			seq = append(seq, event{kind, id, hash})
 		}
 	}
-	e.add("nas", false)
+	first := e.add("nas", false)
+	_, en := e.enrol(first.Code)
+	if en.EnrolmentID != first.EnrolmentID {
+		t.Fatal("a code was redeemed for another attempt")
+	}
+	confirmed := make(chan struct{})
 	var wg sync.WaitGroup
 	for g := range 50 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			// Only replacement and removal can cancel the first activation.
+			// Let lookups and socket changes race it, then race all transitions.
+			if g%5 < 2 || g == 4 {
+				<-confirmed
+			}
 			for range 6 {
 				switch g % 5 {
 				case 0, 1: // whole rounds; others often replace the code under them
@@ -657,6 +667,8 @@ func TestConcurrentTransitions(t *testing.T) {
 			}
 		}()
 	}
+	e.confirm("nas", en, "")
+	close(confirmed)
 	wg.Wait()
 	var standing event // the attempt that may still be confirmed
 	activated := 0

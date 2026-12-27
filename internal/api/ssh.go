@@ -38,6 +38,9 @@ func (s *Server) SetSSHCA(ca ssh.Signer, hosts map[string]config.SSHHost) {
 
 func (s *Server) sshRoutes() {
 	s.mux.HandleFunc("POST /v1/ssh/sign", s.handleSSHSign)
+	// Separate routes so older servers cannot ignore a requested approval.
+	s.mux.HandleFunc("POST /v1/ssh/sign/{request}", s.handleSSHSign)
+	s.mux.HandleFunc("POST /v1/ssh/request", s.handleAccessRequestCreate)
 	s.mux.HandleFunc("GET /v1/ssh/ca", s.handleSSHCA)
 	s.mux.HandleFunc("GET /v1/ssh/window/{host}/{grant}", s.handleSSHWindow)
 	s.mux.HandleFunc("GET /v1/ssh/machines", s.handleSSHMachines)
@@ -80,7 +83,7 @@ func (s *Server) sshHostFromRequest(w http.ResponseWriter, name string) (config.
 			return h, true
 		}
 	}
-	writeAccessError(w, CodeNotFound, "no such SSH host on this server", http.StatusNotFound)
+	writeAccessError(w, CodeNotFound, "no such SSH host on this server; phoenix ssh --list shows the ones you can ask for", http.StatusNotFound)
 	return config.SSHHost{}, false
 }
 
@@ -114,7 +117,7 @@ func (s *Server) handleSSHSign(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := clientIP(r)
 	path := sshPathPrefix + body.Host
-	m := s.grants.Match(s.grantCaller(info, ip), path, grant.ActionSSHLogin)
+	m := s.grants.MatchRequest(s.grantCaller(info, ip), path, grant.ActionSSHLogin, r.PathValue("request"))
 	if m.Grant == nil {
 		s.denySSHSign(w, r, info, path, ip, m.Reason)
 		return
@@ -139,7 +142,7 @@ func (s *Server) handleSSHSign(w http.ResponseWriter, r *http.Request) {
 		s.denySSHSign(w, r, info, path, ip, reason)
 		return
 	}
-	s.auditAllowedAccess(r, info, "ssh.sign", path, ip, false, m.Grant)
+	s.auditAllowedAccess(r, info, "ssh.sign", path, ip, false, m.Grant, nil)
 	jsonOK(w, map[string]any{
 		"certificate": cert,
 		"address":     host.Address,
@@ -164,7 +167,7 @@ func (s *Server) denySSHSign(w http.ResponseWriter, r *http.Request, info *authI
 		return
 	case reasonSSHOff:
 		s.auditDeniedMetadata(info, "ssh.sign", path, ip, reason, callerAuditMetadata(r))
-		writeAccessError(w, CodeNotFound, "no such SSH host on this server", http.StatusNotFound)
+		writeAccessError(w, CodeNotFound, "no such SSH host on this server; phoenix ssh --list shows the ones you can ask for", http.StatusNotFound)
 		return
 	case reasonRequestsOff:
 		s.auditDeniedMetadata(info, "ssh.sign", path, ip, reason, callerAuditMetadata(r))
@@ -251,11 +254,15 @@ func (s *Server) handleSSHWindow(w http.ResponseWriter, r *http.Request) {
 	jsonOK(w, map[string]any{"open": open})
 }
 
-// GrantTokenCurrent reports whether the bearer token g was given to is still
+// GrantTokenCurrent checks socket grants for the dashboard. For a bearer
+// grant it reports whether the token g was given to is still
 // its agent's, and the same issue of it where that was recorded. Signing already
 // needs that token; this is for a login signed before the token was replaced, and
 // for the dashboard, which lists who has access.
 func (s *Server) GrantTokenCurrent(g grant.Grant) bool {
+	if g.AuthMethod == grant.AuthSocket {
+		return grant.SocketMayAsk(g.Action) && s.socketCurrent(g.Origin, g.Agent, g.CredentialFP)
+	}
 	a, err := s.acl.GetAgent(g.Agent)
 	return err == nil && g.CredentialFP != "" && grant.BearerFingerprint(a.TokenHash) == g.CredentialFP &&
 		(g.IssueFP == "" || g.IssueFP == sessionCredentialFP(a))

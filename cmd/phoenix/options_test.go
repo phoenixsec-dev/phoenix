@@ -51,16 +51,16 @@ func runMain(t *testing.T, argv ...string) (code int, stdout, stderr string) {
 // The commands main dispatches. Each must be in cmdSpecs, or a typo in it
 // would reach the server.
 var allCommands = []string{
-	"get", "set", "delete", "list", "info", "describe", "export", "import", "audit",
+	"get", "set", "generate", "delete", "list", "info", "describe", "export", "import", "audit",
 	"agent create", "agent list", "agent delete", "resolve", "openclaw-exec-provider",
 	"exec", "verify", "status", "policy show", "policy test", "rotate-master",
 	"emergency get", "sessions list", "sessions info", "sessions revoke",
 	"keypair generate", "keypair show", "request", "request status", "ssh",
 	"agent set-token", "agent remove-token", "machine add", "machine list", "machine confirm",
-	"machine remove", "machine addresses", "machine allow", "machine disallow",
+	"machine remove", "machine addresses", "machine allow", "machine disallow", "machine recognize", "machine forget",
 	"whoami", "pending", "approve", "deny", "grants", "grants revoke", "mcp-server",
 	"agent permissions", "policy rules", "policy set", "policy add-source-ip", "policy remove", "changes", "changes status", "changes undo", "reload",
-	"version", "help", "--version", "-V", "--help", "-h",
+	"skill", "version", "help", "--version", "-V", "--help", "-h",
 }
 
 // An unknown option on any command is a usage error

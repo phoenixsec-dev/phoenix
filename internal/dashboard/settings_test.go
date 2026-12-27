@@ -91,7 +91,7 @@ func TestSwitchesOnThePage(t *testing.T) {
 	e := newSettingsEnv(t, nil)
 	page := e.do("GET", "/dashboard/settings", nil).Body.String()
 	all := e.switches()
-	if n := strings.Count(page, `role="switch"`); n != len(all) || n != 20 {
+	if n := strings.Count(page, `role="switch"`); n != len(all) || n != 21 {
 		t.Fatalf("%d switches, want %d", n, len(all))
 	}
 	if strings.Contains(page, "fake-topic") || !strings.Contains(page, "Audit log") || !strings.Contains(page, "/etc/phoenix/config.json") {
@@ -134,18 +134,19 @@ func TestSwitchesOnThePage(t *testing.T) {
 func TestPageCannotGoPastTheConfig(t *testing.T) {
 	off := false
 	for sw, change := range map[settings.Switch]func(*config.Config){
-		settings.Reveal:        func(c *config.Config) { c.Dashboard.Reveal = false },
-		settings.RevealAlerts:  func(c *config.Config) { c.Dashboard.NotifyOnReveal = &off },
-		settings.Requests:      func(c *config.Config) { c.AccessRequests.Enabled = false },
-		settings.Always:        func(c *config.Config) { c.AccessRequests.Enabled = false },
-		settings.RequestAlerts: func(c *config.Config) { c.AccessRequests.NotifyURL = "" },
-		settings.ChangeAlerts:  func(c *config.Config) { c.AccessRequests.NotifyURL = "" },
-		settings.CLIApprovers:  func(c *config.Config) { c.AccessRequests.Approvers = nil },
-		settings.SealedOnly:    func(c *config.Config) { c.AccessRequests.RequireSealed = nil }, // the config asks for it
-		settings.Sessions:      func(c *config.Config) { c.Session.Enabled = false },
-		settings.SSHLogins:     func(c *config.Config) { c.SSHCA = nil },
-		settings.TrustProxies:  func(c *config.Config) { c.Dashboard.TrustedProxies = nil },
-		settings.AlertLink:     func(c *config.Config) { c.AccessRequests.NotifyDashboardURL = "" },
+		settings.Reveal:           func(c *config.Config) { c.Dashboard.Reveal = false },
+		settings.RevealAlerts:     func(c *config.Config) { c.Dashboard.NotifyOnReveal = &off },
+		settings.Requests:         func(c *config.Config) { c.AccessRequests.Enabled = false },
+		settings.Always:           func(c *config.Config) { c.AccessRequests.Enabled = false },
+		settings.RequestAlerts:    func(c *config.Config) { c.AccessRequests.NotifyURL = "" },
+		settings.ChangeAlerts:     func(c *config.Config) { c.AccessRequests.NotifyURL = "" },
+		settings.CLIApprovers:     func(c *config.Config) { c.AccessRequests.Approvers = nil },
+		settings.SealedOnly:       func(c *config.Config) { c.AccessRequests.RequireSealed = nil }, // the config asks for it
+		settings.Sessions:         func(c *config.Config) { c.Session.Enabled = false },
+		settings.UseWithoutSeeing: func(c *config.Config) { c.Agents.UseWithoutSeeing = true }, // likewise
+		settings.SSHLogins:        func(c *config.Config) { c.SSHCA = nil },
+		settings.TrustProxies:     func(c *config.Config) { c.Dashboard.TrustedProxies = nil },
+		settings.AlertLink:        func(c *config.Config) { c.AccessRequests.NotifyDashboardURL = "" },
 	} {
 		e := newSettingsEnv(t, change)
 		for _, to := range []string{"on", "off"} {

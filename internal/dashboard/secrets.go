@@ -82,6 +82,7 @@ type secretRow struct {
 	Tags        []string
 	Search      string
 	Hidden      bool // does not match the q the page was opened with
+	HiddenAll   bool // a policy rule hides it from agents; people see it, marked
 }
 
 // matchesAll reports whether every word of q is in text (both lowercased).
@@ -112,7 +113,7 @@ func (h *Handler) handleSecrets(w http.ResponseWriter, r *http.Request) {
 		paths = slices.Clone(paths) // a backend may hand out its own cached list
 		slices.Sort(paths)
 		for _, p := range paths {
-			row := secretRow{Path: p}
+			row := secretRow{Path: p, HiddenAll: h.hiddenFromAgents(p)}
 			m, err := h.deps.Backend.Metadata(p)
 			if errors.Is(err, store.ErrSecretNotFound) {
 				continue // deleted since List
@@ -225,7 +226,7 @@ func (h *Handler) secretReaders(path string) []secretReader {
 	if h.accessEnabled() && h.deps.Access.AccessRequestSettings().Enabled && !h.deps.Grants.Health().Degraded {
 		now := time.Now()
 		for _, g := range h.deps.Grants.ListGrants("", false) {
-			if g.Action == grant.ActionReadValue && g.State(now) == grant.GrantActive && g.UsesLeft(path) != 0 && slices.Contains(g.Paths, path) &&
+			if g.OpensSecrets() && g.State(now) == grant.GrantActive && g.UsesLeft(path) != 0 && slices.Contains(g.Paths, path) &&
 				h.deps.Access.GrantTokenCurrent(g) {
 				out = append(out, secretReader{Agent: g.Agent, Until: ttlRemain(g.ExpiresAt)})
 			}
@@ -235,7 +236,7 @@ func (h *Handler) secretReaders(path string) []secretReader {
 }
 
 // canRead reports whether agent's own permissions let it read path now. Without
-// a token it can use them only through a machine's socket. On a request-only
+// a token it can use them only through a machine's local service. On a request-only
 // path they never do: only a grant reads it.
 func (h *Handler) canRead(agent, path string) bool {
 	if h.deps.ACL == nil || h.requestOnly(path) {
@@ -246,7 +247,7 @@ func (h *Handler) canRead(agent, path string) bool {
 		return false
 	}
 	if a.TokenHash == "" {
-		return h.deps.Machines != nil && h.deps.Machines.Serves(agent, a.Serial) &&
+		return h.deps.Machines != nil && (h.deps.Machines.Serves(agent, a.Serial) || slices.ContainsFunc(h.deps.CallerRules.Machines(agent, a.Serial), h.deps.Machines.Confirmed)) &&
 			h.deps.ACL.AuthorizeSerial(agent, a.Serial, path, acl.ActionReadValue) == nil
 	}
 	return h.deps.ACL.Authorize(agent, path, acl.ActionReadValue) == nil
@@ -258,12 +259,22 @@ func (h *Handler) requestOnly(path string) bool {
 	return ok
 }
 
+// hiddenFromAgents reports whether a policy rule leaves path out of what
+// agents can list.
+func (h *Handler) hiddenFromAgents(path string) bool {
+	_, ok := h.deps.Policy.Hidden(path) // nil engine: no rules
+	return ok
+}
+
 // secretRules describes the path's policy rule in plain words.
 func (h *Handler) secretRules(path string) []string {
 	if h.deps.Policy == nil {
 		return nil
 	}
 	var out []string
+	if h.hiddenFromAgents(path) {
+		out = append(out, "hidden from agents: it is not in what they list, but one that knows the name can ask for it")
+	}
 	if h.requestOnly(path) {
 		out = append(out, "only by a request you approve (request-only)")
 	}
@@ -396,6 +407,7 @@ func (h *Handler) handleSecretOpen(w http.ResponseWriter, r *http.Request) {
 		"LinkHost":  linkHost(link),
 		"Readers":   h.secretReaders(path),
 		"Rules":     h.secretRules(path),
+		"HiddenAll": h.hiddenFromAgents(path),
 		"Blocked":   h.policyBlock(r, path),
 		"RevealOff": !h.showing(),
 		"Switched":  h.reveal,

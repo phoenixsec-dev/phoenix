@@ -36,12 +36,21 @@ func (l *listenerLog) text() string {
 	return strings.Join(l.lines, "\n")
 }
 
-func testAddress(t *testing.T) string {
+// testListener keeps the chosen port reserved until the server takes it.
+func testListener(t *testing.T) net.Listener {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { l.Close() })
+	return l
+}
+
+// testAddress chooses an address for tests that need to reach HTTPS by port.
+func testAddress(t *testing.T) string {
+	t.Helper()
+	l := testListener(t)
 	addr := l.Addr().String()
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
@@ -60,7 +69,7 @@ func testCertificates(t *testing.T) (*ca.CA, config.HTTPSListenerConfig, *tls.Co
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	cfg := config.HTTPSListenerConfig{Enabled: true, Listen: testAddress(t), Cert: filepath.Join(dir, "server.crt"), Key: filepath.Join(dir, "server.key")}
+	cfg := config.HTTPSListenerConfig{Enabled: true, Listen: "127.0.0.1:0", Cert: filepath.Join(dir, "server.crt"), Key: filepath.Join(dir, "server.key")}
 	if err := bundle.Save(cfg.Cert, cfg.Key, filepath.Join(dir, "ca.crt")); err != nil {
 		t.Fatal(err)
 	}
@@ -78,16 +87,21 @@ func testClient(t *testing.T, tlsCfg *tls.Config) *http.Client {
 	return &http.Client{Transport: transport, Timeout: 2 * time.Second}
 }
 
-func startTestListeners(t *testing.T, cfg *config.Config, handler http.Handler, client *http.Client) (*listenerLog, func()) {
+func startTestListeners(t *testing.T, listener net.Listener, cfg *config.Config, handler http.Handler, client *http.Client) (*listenerLog, func()) {
 	t.Helper()
 	optional, err := loadHTTPSListener(cfg.HTTPSListener)
 	if err != nil {
 		t.Fatal(err)
 	}
-	primary := newHTTPServer(cfg.Server.Listen, handler, nil)
+	// Check what the server will bind. Dialling a released port can reach
+	// the primary or the deliberately occupied socket after port reuse.
+	if !cfg.HTTPSListener.Enabled && optional != nil {
+		t.Fatal("disabled HTTPS listener scheduled to bind")
+	}
+	primary := newHTTPServer(listener.Addr().String(), handler, nil)
 	logs := &listenerLog{}
 	done := make(chan error, 1)
-	go func() { done <- serveListeners(primary, optional, logs.printf) }()
+	go func() { done <- serveBoundListeners(primary, listener, optional, logs.printf) }()
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
@@ -103,17 +117,14 @@ func startTestListeners(t *testing.T, cfg *config.Config, handler http.Handler, 
 		})
 	}
 	t.Cleanup(stop)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		resp, err := client.Get("http://" + cfg.Server.Listen)
-		if err == nil {
-			resp.Body.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("primary not ready: %v; %s", err, logs.text())
-		}
-		time.Sleep(10 * time.Millisecond)
+	// The socket is already bound. A response proves the primary started.
+	resp, err := client.Get("http://" + listener.Addr().String())
+	if err != nil {
+		t.Fatalf("primary not ready: %v; %s", err, logs.text())
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("primary status: %d", resp.StatusCode)
 	}
 	return logs, stop
 }
@@ -121,7 +132,9 @@ func startTestListeners(t *testing.T, cfg *config.Config, handler http.Handler, 
 func TestOptionalHTTPSSharedHandlerAndTLSVerification(t *testing.T) {
 	_, optional, trust := testCertificates(t)
 	cfg := config.DefaultConfig()
-	cfg.Server.Listen = testAddress(t)
+	primary := testListener(t)
+	cfg.Server.Listen = primary.Addr().String()
+	optional.Listen = testAddress(t)
 	cfg.HTTPSListener = optional
 	var requests atomic.Int64
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -130,7 +143,7 @@ func TestOptionalHTTPSSharedHandlerAndTLSVerification(t *testing.T) {
 		fmt.Fprintf(w, "%s tls=%t", host, r.TLS != nil)
 	})
 	client := testClient(t, trust)
-	logs, stop := startTestListeners(t, cfg, handler, client)
+	logs, stop := startTestListeners(t, primary, cfg, handler, client)
 	if !strings.Contains(logs.text(), "Optional HTTPS listener serving") {
 		t.Fatal(logs.text())
 	}
@@ -265,23 +278,17 @@ func TestOptionalHTTPSBindFailurePreservesPrimary(t *testing.T) {
 				t.Skip("relies on Linux refusing a wildcard bind over a loopback socket on the same port")
 			}
 			cfg := config.DefaultConfig()
-			cfg.Server.Listen = testAddress(t)
+			primary := testListener(t)
+			cfg.Server.Listen = primary.Addr().String()
 			cfg.HTTPSListener = optional
 			tc.change(cfg)
-			logs, _ := startTestListeners(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }), testClient(t, trust))
+			logs, _ := startTestListeners(t, primary, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }), testClient(t, trust))
 			if tc.want == "" {
 				if logs.text() != "" {
 					t.Fatal(logs.text())
 				}
 			} else if !strings.Contains(logs.text(), tc.want) || !strings.Contains(logs.text(), "primary endpoint continues") {
 				t.Fatal(logs.text())
-			}
-			if cfg.HTTPSListener.Listen == optional.Listen {
-				conn, err := net.DialTimeout("tcp", optional.Listen, 100*time.Millisecond)
-				if err == nil {
-					conn.Close()
-					t.Fatal("failed/disabled optional endpoint left a socket open")
-				}
 			}
 		})
 	}
@@ -293,9 +300,10 @@ func (l failedListener) Accept() (net.Conn, error) { return nil, errors.New("for
 
 func TestOptionalHTTPSServeFailureReported(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.Listen = testAddress(t)
+	primary := testListener(t)
+	cfg.Server.Listen = primary.Addr().String()
 	client := testClient(t, nil)
-	startTestListeners(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	startTestListeners(t, primary, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}), client)
 	_, optional, _ := testCertificates(t)
@@ -336,6 +344,7 @@ func TestPrimaryBindFailureDoesNotStartOptionalHTTPS(t *testing.T) {
 	defer occupied.Close()
 	_, optional, _ := testCertificates(t)
 	cfg := config.DefaultConfig()
+	optional.Listen = testAddress(t)
 	cfg.HTTPSListener = optional
 	loaded, err := loadHTTPSListener(optional)
 	if err != nil {

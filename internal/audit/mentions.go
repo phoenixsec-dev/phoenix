@@ -16,17 +16,6 @@ import (
 	"github.com/phoenixsec/phoenix/internal/fsutil"
 )
 
-// secretActions are the allowed actions that only happen to a secret that is
-// there. "read" is from before v0.11; list and session lines prove nothing.
-var secretActions = []string{"write", "read_value", "resolve", "dry-resolve", "describe", "delete", "read"}
-
-// isSecretLine reports whether line is about a secret that was there.
-func isSecretLine(line []byte) bool {
-	var e struct{ Action, Status string }
-	return bytes.Contains(line, []byte("allowed")) && json.Unmarshal(line, &e) == nil &&
-		e.Status == "allowed" && slices.Contains(secretActions, e.Action)
-}
-
 // isMachineLine reports whether line is about a change to the machine records
 // that was made, or a request through a machine's socket, allowed or not: those
 // alone are attested. Both are looked for as text first: most logs have none.
@@ -41,19 +30,9 @@ func isMachineLine(line []byte) bool {
 	return json.Unmarshal(line, &e) == nil && (e.Attested || e.Status == "allowed" && strings.HasPrefix(e.Action, "machine."))
 }
 
-// MentionsMachines is MentionsSecrets for the machine records: machines added,
-// enrolled, changed or removed, and requests through their sockets.
-func MentionsMachines(path string) (bool, error) { return mentions(path, isMachineLine) }
-
-// MentionsSecrets reports whether the log at path, or any archive of it, has a
-// line about a secret that was there: written, handed over, changed or deleted.
-// No log means no. A log that is not a file, such as /dev/stdout, keeps no lines.
-// It reads everything in the worst case, so it is for a start that found no store.
-func MentionsSecrets(path string) (bool, error) { return mentions(path, isSecretLine) }
-
-// mentions reports whether the log at path, or an archive of it, has a line that
-// match takes.
-func mentions(path string, match func(line []byte) bool) (bool, error) {
+// MentionsMachines checks the log and its archives for machine changes or
+// requests through machine sockets. A missing or non-file log has no history.
+func MentionsMachines(path string) (bool, error) {
 	path = fsutil.RealPath(path) // archives are next to the real file
 	fi, err := os.Stat(path)
 	if err == nil && !fi.Mode().IsRegular() {
@@ -73,7 +52,7 @@ func mentions(path string, match func(line []byte) bool) (bool, error) {
 	slices.Reverse(arcs) // newest first: most likely to answer at once
 	var unread error
 	for _, a := range append(files, arcs...) {
-		found, err := fileMentions(a, match)
+		found, err := fileMentions(a)
 		if found {
 			return true, nil
 		}
@@ -84,8 +63,8 @@ func mentions(path string, match func(line []byte) bool) (bool, error) {
 	return false, unread
 }
 
-// fileMentions is mentions for one file.
-func fileMentions(a archive, match func(line []byte) bool) (bool, error) {
+// fileMentions checks one file.
+func fileMentions(a archive) (bool, error) {
 	f, err := os.Open(a.path)
 	if err != nil {
 		return false, err
@@ -102,7 +81,7 @@ func fileMentions(a archive, match func(line []byte) bool) (bool, error) {
 	br := bufio.NewReaderSize(r, chunkSize)
 	for {
 		line, err := br.ReadBytes('\n')
-		if match(line) {
+		if isMachineLine(line) {
 			return true, nil
 		}
 		if errors.Is(err, io.EOF) {

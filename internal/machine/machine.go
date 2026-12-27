@@ -90,8 +90,20 @@ func (p *Pending) expired(now time.Time) bool {
 
 // Socket is what a named socket stands for: one identity, not just its name.
 type Socket struct {
-	Identity string `json:"identity"`
-	Serial   string `json:"serial"`
+	Identity  string `json:"identity"`
+	Serial    string `json:"serial"`
+	MappingID string `json:"mapping_id,omitempty"` // empty on mappings made before socket grants
+}
+
+// Binding identifies one mapping under one enrolment. Include the full key
+// hash because the eight-digit confirmation ID alone can repeat.
+func (m Machine) Binding(socket string) string {
+	so, ok := m.Sockets[socket]
+	if !ok || m.Active == nil || so.Serial == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{"phoenix/socket/v1", m.ID, m.Active.EnrolmentID, m.Active.KeyHash, socket, so.MappingID, so.Serial}, "\x00")))
+	return hex.EncodeToString(sum[:])
 }
 
 // Machine is one record. Values the Store returns are copies.
@@ -168,6 +180,7 @@ func (m *Machine) clone() *Machine {
 }
 
 var (
+	mappingRE     = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	nameRE        = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}$`)
 	socketRE      = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,47}$`)
 	idRE          = regexp.MustCompile(`^mch_[0-9a-f]{12}$`)

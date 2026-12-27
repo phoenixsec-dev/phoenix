@@ -20,13 +20,13 @@ import (
 var mcpChangeTools = []mcpTool{
 	{
 		Name:        "phoenix_permissions",
-		Description: "Show or change a Phoenix identity's permissions (ACL rules) without its token and without restarting the server. Needs admin on \"agents\" (applies at once) or ask on \"agents\" (a person approves it on the dashboard's Requests page; check with phoenix_changes op=status). Giving yourself more waits for a person unless the server allows it. Every change is logged and can be undone with phoenix_changes op=undo. Never edit acl.json and ask for a restart instead.",
+		Description: "Show or change what a Phoenix identity may do, when the user asks for that; it needs no restart and no edit of acl.json. The answer says whether the change is in force or waits for a person; check a waiting one with phoenix_changes op=status.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"agent": {"type": "string", "description": "Identity name"},
 				"op": {"type": "string", "enum": ["show", "add", "remove", "set"], "description": "show (default), add rules or actions, remove rules or actions, or set the whole list"},
-				"rules": {"type": "array", "items": {"type": "object", "properties": {"path": {"type": "string"}, "actions": {"type": "array", "items": {"type": "string", "enum": ["list", "read_value", "write", "delete", "admin", "ask"]}}}, "required": ["path"]}, "description": "Required for add, remove and set. Rules like {\"path\": \"app/**\", \"actions\": [\"list\", \"read_value\"]}. For remove, leave out actions to remove the whole rule on that path. For set, [] clears every rule."},
+				"rules": {"type": "array", "items": {"type": "object", "properties": {"path": {"type": "string"}, "actions": {"type": "array", "items": {"type": "string", "enum": ["list", "read_value", "write", "delete", "admin", "ask"]}}}, "required": ["path"]}, "description": "Required for add, remove and set. Rules like {\"path\": \"app/**\", \"actions\": [\"list\", \"read_value\"]}. For remove, leave out actions to remove the whole rule on that path. Rules from an Always answer stay: a person removes those on the Requests page. For set, [] clears every other rule."},
 				"reason": {"type": "string", "description": "Why, shown to the person who approves (max 300 characters)"}
 			},
 			"required": ["agent"]
@@ -34,35 +34,36 @@ var mcpChangeTools = []mcpTool{
 	},
 	{
 		Name:        "phoenix_policy_rule",
-		Description: "List, set or remove a rule for secrets (the policy file: allowed source addresses, sealed-only, request-only, allow_unseal) without restarting the server. request_only makes the secrets readable only through an access request a person approves; adding it applies like any change, taking it off always waits for a person. set replaces the whole rule on that path; add_source_ip adds source_ip addresses to the rule on exactly that path and keeps the rest (what a denial naming your address suggests). Needs admin on \"policy\" (at once) or ask on \"policy\" (a person approves). Logged and undoable with phoenix_changes op=undo.",
+		Description: "List or change the rules for secrets (which machines may read, request-only, hidden, sealed), when the user asks for that; it needs no restart. The answer says whether the change is in force or waits for a person; check a waiting one with phoenix_changes op=status.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"op": {"type": "string", "enum": ["list", "set", "add_source_ip", "remove"], "description": "list (default), set, add_source_ip or remove"},
+				"op": {"type": "string", "enum": ["list", "set", "add_source_ip", "remove"], "description": "list (default). set replaces the whole rule on that path, so list first and repeat the limits it has. add_source_ip adds addresses and keeps the rest. remove takes the rule off"},
 				"path": {"type": "string", "description": "Path pattern such as app/* or infra/**"},
 				"source_ip": {"type": "array", "items": {"type": "string"}, "description": "Addresses or CIDR ranges allowed to read (set: the whole list, leave out for any; add_source_ip: the ones to add)"},
 				"require_sealed": {"type": "boolean", "description": "Values only sealed (for phoenix exec)"},
 				"allow_unseal": {"type": "boolean", "description": "Let the MCP unseal tool show values on this path"},
 				"request_only": {"type": "boolean", "description": "Only an approved access request (once or for a time) reads these secrets; no standing permission does. Taking it off always needs a person"},
+				"hidden": {"type": "boolean", "description": "Leave these secrets out of every agent's lists. An agent that knows the exact path can still request one"},
 				"reason": {"type": "string", "description": "Why, shown to the person who approves"}
 			}
 		}`),
 	},
 	{
 		Name:        "phoenix_changes",
-		Description: "Permission and rule changes: list (waiting and applied), status of a change you asked for (chr_...), or undo one applied change (chg_...). Undo refuses when something changed the same thing since, and says what. Undoing is itself a change and may wait for a person.",
+		Description: "List permission and rule changes, check one you asked for (op=status), or take one back (op=undo). While one waits for a person, don't ask for it again.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"op": {"type": "string", "enum": ["list", "status", "undo"], "description": "list (default), status or undo"},
-				"id": {"type": "string", "description": "chr_... for status, chg_... for undo"},
+				"id": {"type": "string", "description": "chr_... for status, chg_... for undo. An undo is refused when something changed the same thing since, may wait for a person, and cannot take back a reload"},
 				"reason": {"type": "string", "description": "Why, for undo"}
 			}
 		}`),
 	},
 	{
 		Name:        "phoenix_reload",
-		Description: "Load acl.json or the policy file after someone edited it by hand, without restarting the server. It is checked as a start would check it first, and logged. Use it instead of asking for a restart. Needs admin (or ask) on \"agents\" for acl, on \"policy\" for policy.",
+		Description: "Load acl.json or the policy file after someone edited it by hand, instead of a restart; it cannot be undone. To make a change yourself, use phoenix_permissions or phoenix_policy_rule.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -75,7 +76,7 @@ var mcpChangeTools = []mcpTool{
 }
 
 // mcpErr is a tool answer that is an error.
-func mcpErr(err error) (string, bool) { return err.Error(), true }
+func mcpErr(err error) (string, bool) { return errorText(err, ""), true }
 
 // mcpToolPermissions handles phoenix_permissions.
 func mcpToolPermissions(args json.RawMessage, logger *log.Logger) (string, bool) {
@@ -114,7 +115,7 @@ func mcpToolPermissions(args json.RawMessage, logger *log.Logger) (string, bool)
 	if p.Rules == nil {
 		// Never null: the server would refuse it, and a set without a list
 		// must never read as "clear everything". [] is a deliberate clear.
-		return "rules is required for " + p.Op + " (for set, [] clears every rule on purpose)", true
+		return "rules is required for " + p.Op + " (for set, [] clears every rule on purpose, except those from an Always answer)", true
 	}
 	reply, err := sendChange("/v1/agents/"+escapeSegment(p.Agent)+"/permissions", map[string]any{"op": p.Op, "permissions": p.Rules, "reason": p.Reason})
 	if err != nil {
@@ -132,6 +133,7 @@ func mcpToolPolicyRule(args json.RawMessage, logger *log.Logger) (string, bool) 
 		RequireSealed bool     `json:"require_sealed"`
 		AllowUnseal   bool     `json:"allow_unseal"`
 		RequestOnly   bool     `json:"request_only"`
+		Hidden        bool     `json:"hidden"`
 		Reason        string   `json:"reason"`
 	}
 	// Strictly: a misspelled limit ("source_ips") must not read as no limit.
@@ -145,6 +147,8 @@ func mcpToolPolicyRule(args json.RawMessage, logger *log.Logger) (string, bool) 
 		var v struct {
 			Rules map[string]policy.Rule `json:"rules"`
 			File  string                 `json:"file"`
+			// Partial: rules that name hidden secrets are not in it.
+			Partial bool `json:"partial"`
 		}
 		if err := ownJSON("GET", "/v1/policy/rules", nil, &v); err != nil {
 			return mcpErr(err)
@@ -163,21 +167,24 @@ func mcpToolPolicyRule(args json.RawMessage, logger *log.Logger) (string, bool) 
 			if len(r.AllowedIPs) > 0 {
 				ips = cleanList(r.AllowedIPs, ",")
 			}
-			lines = append(lines, fmt.Sprintf("rule %s: source_ip=%s require_sealed=%v allow_unseal=%v request_only=%v", listPath(k), ips, r.RequireSealed, r.AllowUnseal, r.RequestOnly))
+			lines = append(lines, fmt.Sprintf("rule %s: source_ip=%s require_sealed=%v allow_unseal=%v request_only=%v hidden=%v", listPath(k), ips, r.RequireSealed, r.AllowUnseal, r.RequestOnly, r.Hidden))
 		}
-		if len(keys) == 0 {
+		if len(keys) == 0 && !v.Partial {
 			lines = append(lines, "no rules")
+		}
+		if v.Partial {
+			lines = append(lines, partialRules)
 		}
 		return strings.Join(lines, "\n"), false
 	case "set":
-		rule := policy.Rule{AllowedIPs: p.SourceIP, RequireSealed: p.RequireSealed, AllowUnseal: p.AllowUnseal, RequestOnly: p.RequestOnly}
+		rule := policy.Rule{AllowedIPs: p.SourceIP, RequireSealed: p.RequireSealed, AllowUnseal: p.AllowUnseal, RequestOnly: p.RequestOnly, Hidden: p.Hidden}
 		reply, err := sendChange("/v1/policy/rules", map[string]any{"op": "set", "path": p.Path, "rule": rule, "reason": p.Reason})
 		if err != nil {
 			return mcpErr(err)
 		}
 		return changeText(reply), false
 	case "add_source_ip":
-		if p.RequireSealed || p.AllowUnseal || p.RequestOnly {
+		if p.RequireSealed || p.AllowUnseal || p.RequestOnly || p.Hidden {
 			return "add_source_ip takes only path, source_ip and reason", true
 		}
 		reply, err := sendChange("/v1/policy/rules", map[string]any{"op": "add_source_ip", "path": p.Path, "rule": policy.Rule{AllowedIPs: p.SourceIP}, "reason": p.Reason})

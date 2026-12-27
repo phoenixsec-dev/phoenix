@@ -266,6 +266,17 @@ func (b lister) secrets() []Feature {
 	}
 	rules = noSwitch(rules, "only the config file says which file holds them.")
 
+	unseen := b.config(Feature{Name: "Agents use secrets without seeing them", What: "An agent that asks for a value is told to use it with phoenix exec, or to ask you for a one-time look. Replacing a secret with phoenix set also requires --overwrite. These checks prevent accidents. They cannot stop a hostile agent.", On: b.cfg.Agents.UseWithoutSeeing}, "agents.use_without_seeing", !b.cfg.Agents.UseWithoutSeeing)
+	if b.cfg.Agents.UseWithoutSeeing {
+		unseen.Why = "The config file asks for it."
+	}
+	unseen = b.page(unseen, UseWithoutSeeing, !b.cfg.Agents.UseWithoutSeeing)
+	// Said whether it is on or off: the identities it covers are the surprise.
+	unseen.Why = strings.TrimSpace(unseen.Why + " Every identity counts as an agent unless its kind is person or service (phoenix agent set <name> --kind person).")
+	if !unseen.On {
+		unseen.Why += " To see who this would affect: phoenix audit --would-refuse."
+	}
+
 	backend := b.config(Feature{Name: "1Password", What: "Reads secrets from a 1Password vault instead of Phoenix's own file.", On: readOnly}, "store.backend", "1password")
 	if readOnly {
 		ttl := b.cfg.OnePassword.CacheTTL
@@ -282,7 +293,7 @@ func (b lister) secrets() []Feature {
 	if !find.On && d.Enabled {
 		change, show = missing(change, "Find secrets is off."), missing(show, "Find secrets is off.")
 	}
-	return []Feature{find, change, show, rules, backend}
+	return []Feature{find, change, show, unseen, rules, backend}
 }
 
 // passkeys is signing in and unlocking with a fingerprint, face or PIN

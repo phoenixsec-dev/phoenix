@@ -186,7 +186,7 @@ func (r *rig) write(path string, m *machineFile) {
 // cache writes sockets.json.
 func (r *rig) cache(id string, names ...string) {
 	r.Helper()
-	if err := writeSocketCache(r.p.cache(), id, names); err != nil {
+	if err := writeSocketCache(r.p.cache(), id, names, false); err != nil {
 		r.Fatal(err)
 	}
 }

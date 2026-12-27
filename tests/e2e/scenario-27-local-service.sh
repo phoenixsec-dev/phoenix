@@ -89,12 +89,12 @@ POST /v1/agent-tokens/set
 PATCH /v1/agents/x/identity
 POST /v1/keypair
 POST /v1/ssh/sign
-POST /v1/access-requests
+POST /v1/access-requests/req_00000000000000000000000000000000/approve
 GET /v1/secrets/a
 PUT /v1/secrets/a
 POST /v1/secrets/a
 DELETE /v1/secrets/a
-GET /v1/metadata/
+PATCH /v1/metadata/svc/app
 GET /v1/policy/check?path=a&check=allow_unseal
 POST /v1/machines
 POST /v1/machine/enroll
@@ -162,7 +162,7 @@ done
 ok "the audit log, the list and the rights"
 
 # --- Moving a consumer off its token (T-E-7, A-ST-6) ---
-agent_with svc "$SVC" 'svc/app:read_value'
+agent_with svc "$SVC" 'svc/app:read_value;svc/*:list'
 phoenix_admin machine allow box --socket svc --as svc >/dev/null
 wait_socket svc
 svc_token() { PHOENIX_TOKEN="$1" "$PHOENIX" get svc/app 2>&1; }
@@ -179,6 +179,16 @@ assert_contains "$(svc_token "$SVC" || true)" "HTTP 401" "the removed token"
 resolves svc svc/app || die "socket read without a token"
 assert_contains "$(phoenix_admin agent list)" "svc  (no token)"
 assert_not_contains "$(grants)" "$grant" "the grant is still active"
+# The same identity now asks from its socket, without any bearer credentials.
+assert_contains "$(sock_phoenix svc list svc/)" synthetic
+assert_contains "$(sock_phoenix svc info svc/asked)" synthetic
+ask="$(PHOENIX_SEAL_KEY="$RUN_DIR/svc.key" sock_phoenix svc request svc/asked --reason job | grep -o 'req_[0-9a-f]*' | head -1)"
+assert_contains "$(sock_phoenix svc request status "$ask")" pending
+approved="$(PHOENIX_TOKEN="$APPROVER" "$PHOENIX" approve "$ask" --yes 2>&1 | grep -o 'gnt_[0-9a-f]*' | head -1)"
+assert_contains "$(sock_phoenix svc grants)" "$approved"
+PHOENIX_SEAL_KEY="$RUN_DIR/svc.key" resolves svc svc/asked || die "socket grant"
+sock_phoenix svc grants revoke "$approved" >/dev/null
+refused svc svc/asked GRANT_REVOKED
 assert_contains "$(grants --all | grep "$grant")" revoked "the grant is not shown as revoked"
 printf '%s' "$SVC2" | phoenix_admin agent set-token svc --token-stdin >/dev/null
 assert_secret "$(svc_token "$SVC2")" "$DUMMY" "the new token"

@@ -1,6 +1,127 @@
 # Release Notes
 
-## v0.29.0 (2026-12-24)
+## v0.30.0
+
+In short: agents can find out what to ask for. A new agent sees every secret's
+name and description and reads no value until you allow it.
+
+**Before upgrading:** `source_ip` and `require_sealed` rules used to keep a name
+out of the lists of agents they refuse; from now on they guard only the value. If
+you rely on that for some names, hide them as part of the upgrade, so there is no
+moment in between:
+
+1. Keep a copy of the policy file and stop the old server.
+2. In the policy file, add `"hidden": true` to those rules and leave the rest of
+   each as it is: `"infra/*": {"source_ip": ["192.0.2.0/24"], "hidden": true}`.
+3. Check it with the new binary, `phoenix-server --check-config --config
+   <config>`, then start the new server.
+
+An older server refuses to start on a policy file that uses `hidden`, so to go
+back, put the copy back together with the old binary. Nobody's access list
+changes.
+
+- **Agents use secrets without seeing them.** With this on, an agent that runs
+  `phoenix get`, `resolve` or `export`, or their MCP tools, is told to use the secret
+  with `phoenix exec` or to ask a person for one look
+  (`phoenix request <path> --look`), so the value stays out of its chat history. It
+  prevents accidents; it does not stop a hostile agent.
+  See [Use without seeing](docs/use-without-seeing.md).
+  **New installs have it on. Upgraded installs have it off and nothing changes** until
+  you switch it on the Settings page. `phoenix audit --would-refuse` first shows which
+  identities it would affect. Every identity counts as an agent unless its kind is
+  `person` or `service`, your own `admin` included.
+- The Go, Python and TypeScript SDKs now expose the [reason and next step](docs/integrations.md#handling-sdk-refusals)
+  for a refused read, including each failed reference in a batch. Go's `Resolve`
+  now includes the code in the error text. Use the `Code` field to handle it.
+  Programs that read values themselves need a `service` identity when use without
+  seeing is on.
+- **A short guide for agents.** The skill (`phoenix-skill/SKILL.md`) now covers only what an
+  agent needs: find a secret, use it, ask for access, make one, log in to another machine,
+  and what each refusal means. [Teach your agents Phoenix](docs/agents.md) is new: five
+  lines to paste into any agent's instructions, how to install the skill, and what an agent
+  that manages Phoenix may and may not do, which used to be in the skill. **Replace your
+  copy of the skill,** and point an agent that manages Phoenix at that page.
+- **Refusals say what to do next in more cases:** a login Phoenix does not accept, no login
+  at all, a server that can't be reached, a request that isn't needed, and a path you may
+  not write to. The MCP tools name the tool to use next, and their descriptions are shorter.
+- With use without seeing on (new installs by default), agent scripts need
+  `phoenix set --overwrite` to replace a secret. Upgrades keep the old default
+  until you enable the setting. Anyone can use `--new` to create only.
+  Imports report an error if a replacement was refused, even if other items succeeded.
+- `set`, `generate`, `delete`, imports and MCP generation now present the public
+  seal key. **Upgrade clients before the server** if they write through a role
+  session bound to a key. Older clients omit the required header. When switching
+  tokens, change or unset `PHOENIX_SEAL_KEY` to avoid sending another identity's key.
+- `phoenix verify` checks literal `#`, `%`, `?` and quoted spaces in names.
+  It fails on references it cannot check instead of accepting a shorter path.
+- Release archives include `phoenix-skill/SKILL.md`. Run `phoenix skill` to
+  print the guide that matches your installed CLI.
+- `phoenix ssh --request-only` returns a request id without waiting for a
+  decision. Use `--request-id` after approval to log in under just that approval.
+- **`phoenix generate <path>`** makes a random secret and stores it without showing it
+  to anyone. MCP: `phoenix_generate`.
+- The audit log says how a value was read (`read_as`: `exec`, `verify` or `openclaw`).
+- An identity recorded as an agent can no longer change its own kind to `person` or
+  `service`.
+- **A new agent lists names and descriptions by default.** `phoenix agent create
+  <name>` without `--acl` (API: without `permissions`) gives `*:list`: every
+  name, description, tag, username and link, never a value. For an agent that
+  sees nothing: `--acl none` (API: `"permissions": []` or `null`). An API client
+  that left `permissions` out to get an agent without access must now send `[]`.
+- **Agents you already have keep exactly what they have.** To give one the same
+  view: `phoenix agent permissions <name> add "*:list"`.
+- **[Hidden secrets](docs/policy-and-attestation.md#hidden-secrets).** A policy
+  rule with `hidden` leaves secrets out of every agent's lists, searches and
+  counts: `phoenix policy set <path> --hidden`. `policy set` replaces the whole
+  rule on that path, so repeat the limits it has (`--source-ip`,
+  `--require-sealed`, `--request-only`). It applies at once, is logged and can be
+  undone. An agent that knows the exact path can still request it.
+  The dashboard shows it, marked. Off unless you set it.
+- **Rules about where or how a value is read no longer hide the name.** An agent
+  at the wrong address sees the secret in its list, and the refused read says why.
+- **Clearer answers.** Naming a folder without its slash (`GET
+  /v1/secrets/app`, `phoenix info app`) says how to list it instead of "access
+  denied". A refused read of a secret the agent can see says so. An empty
+  `phoenix list` says on stderr what that can mean.
+- `phoenix-server --check-config` now rejects a directory at `store.path`,
+  just as startup does.
+- A missing access list no longer hides a missing machines file when the
+  audit history shows machines were in use.
+- Offline `phoenix emergency get` now names the missing store file when it
+  cannot find `store.json`.
+- The file backend now refuses to start with a missing secret store, even
+  when the audit log is also gone. `--check-config` reports the same problem.
+  New installs still use `--init`. Before upgrading a hand-written setup
+  or an unused pre-v0.25.0 installation without a store, follow the
+  [steps to start empty](docs/configuration.md#a-missing-store-access-list-or-machines-file).
+- [Local service sockets](docs/local-service.md#ask-for-temporary-access) can
+  list names and descriptions, inspect metadata, request temporary read
+  access and use it with `phoenix exec`. Upgrade the server, service and CLI
+  together. After a lost reply the CLI stops even on an ordinary `exec`
+  because it cannot know whether a grant use was spent. Sealed
+  reads need the identity’s admin-registered key in the workload.
+- `phoenix exec` now consistently exits with 69 when its timeout expires
+  waiting to connect to the local service.
+- **A machine can recognize a coding agent without a token file.** `phoenix machine
+  recognize nas --login dev --program claude-code --folder /srv/web --as web` makes Claude
+  Code, running as `dev` in that folder, the identity `web`. Codex, Gemini CLI, OpenCode
+  and any program you name by its path work too. The names cover the makers' own
+  installers, npm, Bun, Homebrew and system packages
+  ([the list](docs/local-service.md#where-phoenix-looks-for-the-program)). Where a coding
+  agent's sandbox keeps `phoenix` from the socket, it says that instead of reporting the
+  service as down, and the guide has [the choices](docs/local-service.md#inside-a-coding-agents-sandbox). On a login that agents share this is a
+  name tag, not a wall; a login per agent is the wall.
+  [How it works, and who shares an approval](docs/local-service.md#recognize-a-coding-agent).
+  It needs Linux 6.5 or later on the machine. Run `install-local.sh` again there: it adds a second, very
+  limited process. `phoenix-local doctor` says whether it works. Tokens and sockets
+  go on as before.
+- **Going back** — new or remapped sockets add `mapping_id` to `machines.json`.
+  Older servers reject that field and cannot enforce socket grant isolation.
+  Before upgrading, back up the server state securely. A rollback needs a
+  compatible, consistent backup. Review removals and revocations before
+  allowing clients back in.
+
+## v0.29.0
 
 Enable [device notifications](docs/web-push.md) in Settings over HTTPS to
 hear about waiting requests even when the dashboard is closed. Tap an alert
@@ -10,9 +131,6 @@ Requests use generic lock screen text by default. Each device can opt in to
 security alerts and previews showing the agent and action. Signing out keeps
 notifications on. Use **Stop on this device** or remove it from another device
 to stop delivery.
-
-Alerts can be late on a locked phone: some Android phones hold them until you
-unlock. Keep a webhook for anything urgent. Not yet tested on an iPhone.
 
 Settings shows [delivery timings](docs/web-push.md#check-a-missing-or-late-alert)
 and explains when a push provider rejects an expired subscription. Alerts can

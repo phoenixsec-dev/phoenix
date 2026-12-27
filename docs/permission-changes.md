@@ -41,7 +41,8 @@ on exactly `audit` or `status`: a wildcard such as `*: list` is about secret
 names and does not open the audit log. `admin` on those paths (and `*: admin`)
 keeps working as before. Why two rights and not one: they were already two
 separate admin checks, and status is the smaller one (counts, settings, the
-last five audit lines). Listing or ending other agents' sessions, and adding or
+last five audit lines, without the names of
+[hidden secrets](policy-and-attestation.md#hidden-secrets)). Listing or ending other agents' sessions, and adding or
 removing machines, still need `admin` on `sessions` or `machines`: those change
 who can get in, which is more than reading.
 
@@ -109,6 +110,7 @@ phoenix policy rules
 phoenix policy set "app/*" --source-ip 192.0.2.10,10.0.0.0/24 --require-sealed
 phoenix policy add-source-ip "app/*" 192.0.2.44   # one more address; the rest stays
 phoenix policy set "cloud/root-token" --request-only  # only an approved request reads it
+phoenix policy set "personal/**" --hidden         # leave the names out of agents' lists
 phoenix policy show app/db                        # the rule that applies to one path
 phoenix policy remove "app/*"
 
@@ -222,12 +224,13 @@ same token, or an agent's first token, is refused like a live change:
 |---|---|
 | `action` | `permissions.change`, `policy.change`, `acl.reload`, `policy.reload`; `....ask` when it was filed for a person, `....denied` for a No |
 | `agent` | who made it: the identity, or `dashboard@<ip>` for a person's approval |
-| `path` | the identity whose permissions changed, or the rule's path |
+| `path` | the identity whose permissions changed, or the rule's path; for an undo refused before it was tried, the change's id |
 | `metadata.summary` | in words: `courier: added read_value on infra/key` |
 | `metadata.before`, `after` | the rules before and after, as JSON (never a token or its hash) |
 | `metadata.change_id` | the id to undo it with |
 | `metadata.request_id`, `asked_by`, `approved_by` | when a person approved it |
 | `metadata.undo_of` | for an undo |
+| `metadata.target` | for such a refused undo: what the change was about |
 
 `phoenix audit` prints the summary, change id and approver at the end of each
 line; the dashboard's Audit page shows them under the path.

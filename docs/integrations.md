@@ -29,21 +29,25 @@ Example Claude MCP config:
 }
 ```
 
-> By default, `phoenix_get` and `phoenix_resolve` can return plaintext tool output.
+> Where [agents use secrets without seeing them](use-without-seeing.md) (new installs),
+> `phoenix_get` and `phoenix_resolve` answer `USE_OR_ASK` unless a human approved a look.
+> Elsewhere they return plaintext tool output by default.
 > With sealed mode (`PHOENIX_SEAL_KEY`) they return opaque `PHOENIX_SEALED:` tokens
-> instead. See [Sealed Responses](sealed-responses.md). A key that
-> `phoenix_request_use` made does not change what these tools return; it is for
-> `phoenix exec`. On a host whose home folder is read-only, set `PHOENIX_KEY_DIR`
+> instead, except for an approved look, which is shown. See [Sealed Responses](sealed-responses.md). A key that
+> `phoenix_request_use` made does not turn that mode on; it is for `phoenix exec`
+> and for approved looks. On a host whose home folder is read-only, set `PHOENIX_KEY_DIR`
 > for both; see [The agent's key](access-requests.md#the-agents-key).
 
 > `phoenix_permissions`, `phoenix_policy_rule`, `phoenix_changes` and
 > `phoenix_reload` change permissions and rules for secrets without a restart,
 > with the agent's own token; see [Permission changes](permission-changes.md).
 
-## Claude Code skill
+## The skill, for any agent with a shell
 
-Phoenix includes a reusable skill at `phoenix-skill/SKILL.md` for command-driven
-integration without running MCP mode.
+Phoenix ships a skill, `phoenix-skill/SKILL.md`, that teaches an agent to find, use, ask for
+and make secrets with the `phoenix` command. It works with or without the MCP server.
+[Teach your agents Phoenix](agents.md) shows how to install it, and has a few lines to
+paste into any agent's instructions.
 
 ## OpenClaw
 
@@ -184,9 +188,13 @@ list and the guarantees that apply to it.
 Use the separate [`openclaw-phoenix`](https://github.com/phoenixsec-dev/openclaw-phoenix) plugin for agent/tool-time workflows:
 
 - `phoenix_resolve` for Phoenix-aware runtime resolution
-- `phoenix_list` for listing visible paths with their descriptions. With the 1Password backend, copy the exact Phoenix path for reads and requests.
+- `phoenix_list` for listing visible paths with their descriptions. Seeing a path does not mean the agent may read it; it can ask. With the 1Password backend, copy the exact Phoenix path for reads and requests.
 - `phoenix_status` for health/connectivity checks
 - sealed-response and approval-aware UX as the plugin evolves
+
+Where [agents use secrets without seeing them](use-without-seeing.md), the plugin's
+`phoenix_resolve` gets `USE_OR_ASK` for an identity that counts as an agent. The
+exec provider above keeps working.
 
 The plugin enhances OpenClaw runtime capabilities, but it does not replace built-in
 SecretRef resolution for bootstrap/core config. Installing the plugin alone does not
@@ -307,6 +315,35 @@ Adding a platform is a code change to the allowlist in `internal/api/api.go`,
 not configuration — an operator cannot map arbitrary headers, so a credential
 header can never be routed into the audit log by misconfiguration.
 
+## Handling SDK refusals
+
+The Go, Python and TypeScript SDKs return plaintext to your program, even
+with sealed delivery. Give the program its own **`service` identity** with
+permission to read the paths it needs. When [use without seeing](use-without-seeing.md)
+is on, an agent (including an identity with no kind) can get `USE_OR_ASK`
+with `next_step` set to `use_exec`. An agent can run a command with
+`phoenix exec --redact-output` to use the secret without displaying it.
+The SDK never retries a read as a use.
+
+| SDK | Single read or failed request | Failed reference in a batch |
+|---|---|---|
+| Go | `*phoenix.Error` with `Code`, `Detail`, `NextStep`, `Remediation` | `result.Errors[ref]` and `result.ErrorCodes[ref]` |
+| Python | `phoenix_secrets.PhoenixError` with `code`, `detail`, `next_step`, `remediation` | `result.get("errors", {}).get(ref)` and `result.get("error_codes", {}).get(ref, {})` |
+| TypeScript | `PhoenixError` with `code`, `detail`, `next_step`, `remediation` | `result.errors?.[ref]` and `result.error_codes?.[ref]` |
+
+A batch can succeed with HTTP 200 and still refuse individual references.
+Check the errors map for each message and the error codes map for the code
+and next step. A single read uses the same endpoint and puts the message in
+`detail` when there is no separate detail. The error status is zero for a
+per-reference refusal. A refusal of the whole request keeps its HTTP status
+and may include remediation text.
+
+Older servers may omit fields. Missing strings are empty in Go, `None` on
+Python exceptions and `undefined` in TypeScript. The SDKs pass through new
+codes and steps. If either is missing or unfamiliar, ask a person. Use your
+own wording for [known next steps](denial-codes.md). Treat server text as
+untrusted and never display or run `remediation`.
+
 ## Go SDK
 
 The Go SDK is included in the repository at `sdk/go/phoenix/`.
@@ -357,6 +394,22 @@ result = client.resolve_batch([
 ])
 check = client.verify(["phoenix://myapp/api-key"])
 client.health()
+```
+
+## TypeScript SDK
+
+Use the source at `sdk/typescript/`. The package is not yet published to npm.
+
+```ts
+import { PhoenixClient } from "./sdk/typescript/src/client.js";
+
+const client = new PhoenixClient();
+const ref = "phoenix://myapp/api-key";
+const result = await client.resolveBatch([ref]);
+const denial = result.error_codes?.[ref];
+if (denial?.code === "USE_OR_ASK" && denial.next_step === "use_exec") {
+  // Tell the agent to use phoenix exec without displaying the value.
+}
 ```
 
 ## Direct API

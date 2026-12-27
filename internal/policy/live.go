@@ -75,7 +75,7 @@ func SameRule(x, y *Rule) bool {
 	a, b := slices.Clone(x.AllowedIPs), slices.Clone(y.AllowedIPs)
 	slices.Sort(a)
 	slices.Sort(b)
-	return slices.Equal(slices.Compact(a), slices.Compact(b)) && x.RequireSealed == y.RequireSealed && x.AllowUnseal == y.AllowUnseal && x.RequestOnly == y.RequestOnly
+	return slices.Equal(slices.Compact(a), slices.Compact(b)) && x.RequireSealed == y.RequireSealed && x.AllowUnseal == y.AllowUnseal && x.RequestOnly == y.RequestOnly && x.Hidden == y.Hidden
 }
 
 // CheckChange checks a rule someone wants to set on pattern. nil (remove) is
@@ -93,8 +93,8 @@ func CheckChange(pattern string, r *Rule) error {
 	if err := checkPattern(pattern); err != nil {
 		return err
 	}
-	if len(r.AllowedIPs) == 0 && !r.RequireSealed && !r.AllowUnseal && !r.RequestOnly {
-		return errors.New("this rule limits nothing: give source_ip, require_sealed, request_only or allow_unseal, or remove the rule instead")
+	if len(r.AllowedIPs) == 0 && !r.RequireSealed && !r.AllowUnseal && !r.RequestOnly && !r.Hidden {
+		return errors.New("this rule limits nothing: give source_ip, require_sealed, request_only, hidden or allow_unseal, or remove the rule instead")
 	}
 	for _, ip := range r.AllowedIPs {
 		if strings.Contains(ip, "/") {
@@ -170,6 +170,9 @@ func Describe(pattern string, before, after *Rule) string {
 	if before.RequestOnly != after.RequestOnly {
 		parts = append(parts, "request_only "+onOff(before.RequestOnly)+" -> "+onOff(after.RequestOnly))
 	}
+	if before.Hidden != after.Hidden {
+		parts = append(parts, "hidden "+onOff(before.Hidden)+" -> "+onOff(after.Hidden))
+	}
 	if len(parts) == 0 {
 		return "rule " + pattern + ": nothing changes"
 	}
@@ -186,6 +189,9 @@ func ruleText(r *Rule) string {
 	}
 	if r.RequestOnly {
 		parts = append(parts, "request_only")
+	}
+	if r.Hidden {
+		parts = append(parts, "hidden")
 	}
 	return strings.Join(parts, ", ")
 }

@@ -127,6 +127,12 @@ func (c LabelChange) applyTo(old Labels) Labels {
 // old ones, or the new ones if the file was replaced and only the final sync
 // failed.
 func (a *ACL) SetLabels(name string, change LabelChange) (Labels, error) {
+	return a.SetLabelsIf(name, change, nil)
+}
+
+// SetLabelsIf is SetLabels that first runs cond on the labels as they are, under
+// the same lock as the change, and changes nothing when cond refuses.
+func (a *ACL) SetLabelsIf(name string, change LabelChange, cond func(now Labels) error) (Labels, error) {
 	change, err := change.Normalized(name)
 	if err != nil {
 		return Labels{}, err
@@ -139,6 +145,11 @@ func (a *ACL) SetLabels(name string, change LabelChange) (Labels, error) {
 		return Labels{}, ErrAgentNotFound
 	}
 	before := agent.Labels
+	if cond != nil {
+		if err := cond(before.clone()); err != nil {
+			return Labels{}, err
+		}
+	}
 	agent.Labels = change.applyTo(before)
 	a.config.Agents[name] = agent
 	if a.path != "" {

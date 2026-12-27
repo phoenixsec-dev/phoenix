@@ -90,23 +90,27 @@ without a CA certificate is the expected setup.)
 For MCP configuration, add the same env vars to the agent's MCP server
 config. See [Integrations](integrations.md) for the config format.
 
+Then paste the lines from [Teach your agents Phoenix](agents.md) into each agent's
+instructions, and install the skill.
+
 ## What this gives you
 
 - Each agent's responses are encrypted to its own key pair
 - Agents on the same server cannot decrypt each other's sealed responses
 - ACLs restrict which paths each agent can access at all
 - `require_sealed` ensures no agent can fetch plaintext over the wire
-- `allow_unseal` controls whether MCP tool output contains decrypted values
+- `allow_unseal` controls whether an agent may open sealed tokens in MCP (a person can
+  also approve [one look](use-without-seeing.md#asking-for-a-look))
 
 ## Verification
 
 ```bash
-# Sealed mode works — resolves and prints plaintext after local decryption
+# Sealed mode works — the value is decrypted locally and handed to the command
 PHOENIX_SEAL_KEY=/etc/phoenix/keys/builder.seal.key \
-  phoenix resolve phoenix://build/api-key
+  phoenix exec --env KEY=phoenix://build/api-key -- sh -c 'echo "${#KEY} characters"'
 
 # Cross-agent access denied
-PHOENIX_TOKEN=<deployer-token> phoenix get build/api-key
+PHOENIX_TOKEN=<deployer-token> phoenix exec --env KEY=phoenix://build/api-key -- true
 # Expected: 403 denied
 ```
 

@@ -101,3 +101,53 @@ func TestVerifyFailsOnMissingValue(t *testing.T) {
 		})
 	}
 }
+
+// TestVerifyWholeNames checks that a valid prefix cannot hide a bad reference.
+func TestVerifyWholeNames(t *testing.T) {
+	s := newLookServer(t, false)
+	file := filepath.Join(t.TempDir(), "refs")
+	check := func(content string) error {
+		if err := os.WriteFile(file, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := runCmd(t, cmdVerify, file, "--dry-run")
+		return err
+	}
+	for _, suffix := range []string{" more", "#more", "%more", "?more"} {
+		if err := check("KEY=phoenix://app/one" + suffix); err == nil {
+			t.Errorf("accepted suffix %q", suffix)
+		}
+	}
+	if err := s.backend.Set("app/a #b%?", "synthetic", "test", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(`["phoenix://app/one","phoenix://app/a #b%?"]`); err != nil {
+		t.Fatal(err)
+	}
+	for _, form := range []string{
+		`entrypoint: ["phoenix", "exec", "--env", "K=REF", "--"]`,
+		`- "K=REF"`,
+		`const ref = "REF";`,
+		`f("REF")`,
+		`phoenix exec --env 'K=REF' -- true`,
+		`ExecStart=/usr/bin/phoenix exec --env "K=REF" -- true`,
+	} {
+		for _, name := range []string{"one", "a #b%?", "missing", "one#more"} {
+			err := check(strings.Replace(form, "REF", "phoenix://app/"+name, 1))
+			if (err == nil) != (name == "one" || name == "a #b%?") {
+				t.Errorf("form %s, name %q: %v", form, name, err)
+			}
+		}
+	}
+	for _, line := range []string{
+		`{"k":"phoenix:\u002f\u002fapp\u002fone"}`,
+		`{"k":"phoenix:/\u002Fapp/missing"}`,
+		`{"k":"phoenix:\/\/app\/missing"}`,
+		`K="phoenix://app/one"missing`, `K='phoenix://app/one'#more`, `K="phoenix://app/one"$X`,
+		"phoenix://", "phoenix://my app/name", `"phoenix://app/one" "phoenix://bad"`, "'phoenix://app/one",
+	} {
+		if err := check("line one\n" + line); err == nil || !strings.Contains(err.Error(), "line 2") {
+			t.Error("missing line number on unchecked reference")
+		}
+	}
+}

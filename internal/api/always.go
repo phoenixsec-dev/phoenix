@@ -24,7 +24,7 @@ func NewAlwaysRules(a *acl.ACL) grant.AlwaysRules { return alwaysRules{a} }
 // issue of it, that made the request. Requests from before issues were recorded
 // compare the token alone.
 func tokenAsked(rq grant.Request, a *acl.Agent) bool {
-	return grant.BearerFingerprint(a.TokenHash) == rq.CredentialFP && (rq.IssueFP == "" || rq.IssueFP == sessionCredentialFP(a))
+	return rq.AuthMethod != grant.AuthSocket && grant.BearerFingerprint(a.TokenHash) == rq.CredentialFP && (rq.IssueFP == "" || rq.IssueFP == sessionCredentialFP(a))
 }
 
 // checkTokenAsked is tokenAsked as a check under the access list's lock.
@@ -71,9 +71,12 @@ func NewTokenCheck(a *acl.ACL) func(grant.Request) bool {
 	}
 }
 
-// RequestTokenCurrent reports whether the agent still has the token that made
-// rq, so that answering yes could reach it.
+// RequestTokenCurrent checks the credential that asked, including a socket's
+// exact mapping and enrolment.
 func (s *Server) RequestTokenCurrent(rq grant.Request) bool {
+	if rq.AuthMethod == grant.AuthSocket {
+		return s.socketCurrent(rq.Origin, rq.Agent, rq.CredentialFP)
+	}
 	a, err := s.acl.GetAgent(rq.Agent)
 	return err == nil && tokenAsked(rq, a)
 }

@@ -1,0 +1,41 @@
+{
+  "resolve": {
+    "error_codes": {
+      "phoenix://dev/db": {
+        "code": "USE_OR_ASK",
+        "look_requestable": true,
+        "next_step": "use_exec"
+      }
+    },
+    "errors": {
+      "phoenix://dev/db": "agents on this server use secrets without seeing them, and this identity counts as an agent: use it with phoenix exec, or ask a person for a one-time look"
+    },
+    "values": {}
+  },
+  "unauthorized": {
+    "code": "SESSION_INVALID",
+    "detail": "malformed session token",
+    "error": "access_denied",
+    "next_step": "remint_session",
+    "remediation": "mint a new session"
+  },
+  "compatibility": {
+    "values": {},
+    "errors": {
+      "phoenix://dev/future": "refused",
+      "phoenix://dev/old": "denied"
+    },
+    "error_codes": {
+      "phoenix://dev/future": {
+        "code": "FUTURE_CODE",
+        "detail": "more detail",
+        "next_step": "future_step",
+        "remediation": "untrusted suggestion"
+      },
+      "phoenix://dev/old": {
+        "code": "ACL_DENIED",
+        "detail": ""
+      }
+    }
+  }
+}

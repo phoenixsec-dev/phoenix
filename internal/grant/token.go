@@ -3,7 +3,7 @@ package grant
 import "strings"
 
 // EndTokenGrants is for taking an agent's token away. Under the store lock it
-// durably revokes the agent's active grants, then calls remove. If the revoke
+// durably revokes the agent's active bearer grants, then calls remove. If the revoke
 // cannot be saved, remove is not called (the grants are dead in memory all the
 // same). Pending requests stay: approving one is refused once the token that
 // asked is gone. remove must not call back into the Store.
@@ -36,7 +36,7 @@ func (s *Store) EndTokensGrants(agents []string, by, ip string, labels Labels, r
 	next := cur.clone()
 	var events []Event
 	for id, g := range cur.Grants {
-		if !ending[g.Agent] || g.State(now) != GrantActive {
+		if g.AuthMethod == AuthSocket || !ending[g.Agent] || g.State(now) != GrantActive {
 			continue
 		}
 		ng := *g

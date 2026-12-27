@@ -7,10 +7,47 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	"github.com/phoenixsec/phoenix/internal/ref"
 )
 
-// phoenixRefPattern matches phoenix:// references in any file format.
-var phoenixRefPattern = regexp.MustCompile(`phoenix://[a-zA-Z0-9._-]+/[a-zA-Z0-9._/-]+`)
+// Only send a complete reference. A space in an unquoted value might
+// belong to the name or start unrelated (possibly private) config text.
+var verifyPath = regexp.MustCompile(`^[a-zA-Z0-9._#%? -]+/[a-zA-Z0-9._/#%? -]+$`)
+
+// A quote can surround the reference itself or a complete --env argument.
+var verifyQuote = regexp.MustCompile(`['"](?:[A-Za-z_][A-Za-z0-9_]*=)?$`)
+
+// collectRefs checks every scheme marker, including ones a path regexp would skip.
+func collectRefs(line string, refs map[string]bool) bool {
+	// JSON permits escaped slashes, even in the scheme itself.
+	if strings.Contains(line, `phoenix:\`) || strings.Contains(line, `phoenix:/\`) {
+		return false
+	}
+	for {
+		before, rest, found := strings.Cut(line, ref.Scheme)
+		if !found {
+			return true
+		}
+		path := rest
+		line = ""
+		if opening := verifyQuote.FindString(before); opening != "" {
+			quote := opening[:1]
+			var closed bool
+			path, line, closed = strings.Cut(rest, quote)
+			// Adjacent text such as "phoenix://app/key"suffix can extend a shell word.
+			if !closed || (line != "" && strings.IndexByte(" \t,]};)", line[0]) < 0) {
+				return false
+			}
+		} else if strings.Contains(path, " ") {
+			return false
+		}
+		if !verifyPath.MatchString(path) {
+			return false
+		}
+		refs[ref.Scheme+path] = true
+	}
+}
 
 func cmdVerify(args []string) error {
 	if err := requireAnyAuth(); err != nil {
@@ -46,10 +83,9 @@ func cmdVerify(args []string) error {
 	// Scan file for phoenix:// references
 	refs := make(map[string]bool)
 	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		matches := phoenixRefPattern.FindAllString(scanner.Text(), -1)
-		for _, m := range matches {
-			refs[m] = true
+	for line := 1; scanner.Scan(); line++ {
+		if !collectRefs(scanner.Text(), refs) {
+			return fmt.Errorf("line %d: could not check a phoenix:// reference. Quote the whole reference or NAME=phoenix://app/key on one line without escapes. End the line after the quote or follow it with whitespace or one of , ] } ; )", line)
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -81,7 +117,7 @@ func cmdVerify(args []string) error {
 		fmt.Printf("Dry-run: verifying %d references in %s (no secret values returned)\n\n", len(refList), filePath)
 		url += "?dry_run=true"
 	}
-	body, _ := json.Marshal(map[string]interface{}{"refs": refList})
+	body, _ := json.Marshal(map[string]interface{}{"refs": refList, "purpose": "verify"}) // no value is shown
 	resp, err := apiRequestWithHeaders("POST", url, strings.NewReader(string(body)), sealHeaders(sealKey))
 	if err != nil {
 		return fmt.Errorf("resolve request failed: %w", err)

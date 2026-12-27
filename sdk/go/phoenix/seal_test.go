@@ -97,6 +97,8 @@ func TestResolveBatchSealed(t *testing.T) {
 				"phoenix://ns/k1": env1,
 				"phoenix://ns/k2": env2,
 			},
+			"errors":      map[string]string{"phoenix://ns/other": "denied"},
+			"error_codes": map[string]Denial{"phoenix://ns/other": {Code: "ACL_DENIED", NextStep: "ask_user"}},
 		})
 	}))
 	defer srv.Close()
@@ -104,9 +106,12 @@ func TestResolveBatchSealed(t *testing.T) {
 	c := New(srv.URL, "tok")
 	c.SetSealKey(keyPath)
 
-	result, err := c.ResolveBatch([]string{"phoenix://ns/k1", "phoenix://ns/k2"})
+	result, err := c.ResolveBatch([]string{"phoenix://ns/k1", "phoenix://ns/k2", "phoenix://ns/other"})
 	if err != nil {
 		t.Fatalf("ResolveBatch: %v", err)
+	}
+	if result.ErrorCodes["phoenix://ns/other"].NextStep != "ask_user" || result.Errors["phoenix://ns/other"] == "" {
+		t.Fatal("lost denial while decrypting other refs")
 	}
 	if result.Values["phoenix://ns/k1"] != "val1" {
 		t.Fatal("wrong value")

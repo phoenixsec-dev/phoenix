@@ -72,7 +72,7 @@ Set `PHOENIX_ROLE` to automatically mint a session on first request:
 ```bash
 export PHOENIX_TOKEN="bootstrap-token"
 export PHOENIX_ROLE="dev"
-phoenix get dev/api-key  # auto-mints session, then reads secret
+phoenix exec --env KEY=phoenix://dev/api-key -- ./deploy.sh  # auto-mints session, then runs it
 ```
 
 The bootstrap token is used once for minting. All subsequent requests use

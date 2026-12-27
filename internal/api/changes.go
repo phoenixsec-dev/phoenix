@@ -260,6 +260,15 @@ func (s *Server) handleGetPermissions(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "agent not found", http.StatusNotFound)
 		return
 	}
+	if name != info.Agent && s.authorize(info, acl.PathAgents, acl.ActionAdmin) != nil {
+		for _, list := range [][]acl.Permission{editable, always} { // copies
+			for i := range list {
+				if s.policy.NamesHidden(list[i].Path) {
+					list[i].Path = maskedName
+				}
+			}
+		}
+	}
 	jsonOK(w, permissionsView{Agent: name, Permissions: editable, Always: always})
 }
 
@@ -275,9 +284,11 @@ func (s *Server) handleGetPolicyRules(w http.ResponseWriter, r *http.Request) {
 	}
 	rules, file := map[string]policy.Rule{}, ""
 	if s.policy != nil {
-		rules, file = s.policy.Rules(), s.policy.Path()
+		rules, file = s.shownRules(info, acl.PathPolicy), s.policy.Path()
 	}
-	jsonOK(w, map[string]any{"rules": rules, "file": file})
+	// partial does not say that something was left out, only that it may be.
+	partial := s.authorize(info, acl.PathPolicy, acl.ActionAdmin) != nil
+	jsonOK(w, map[string]any{"rules": rules, "file": file, "partial": partial})
 }
 
 // --- making a change ------------------------------------------------------------
@@ -498,7 +509,7 @@ func (s *Server) handleChangePolicyRule(w http.ResponseWriter, r *http.Request) 
 	case body.Op == "set" && body.Rule == nil:
 		jsonError(w, "set needs a rule", http.StatusBadRequest)
 		return
-	case body.Op == "add_source_ip" && (body.Rule == nil || len(body.Rule.AllowedIPs) == 0 || body.Rule.RequireSealed || body.Rule.AllowUnseal || body.Rule.RequestOnly):
+	case body.Op == "add_source_ip" && (body.Rule == nil || len(body.Rule.AllowedIPs) == 0 || body.Rule.RequireSealed || body.Rule.AllowUnseal || body.Rule.RequestOnly || body.Rule.Hidden):
 		jsonError(w, "add_source_ip takes only rule.source_ip, with at least one address", http.StatusBadRequest)
 		return
 	case body.Op != "set" && body.Op != "remove" && body.Op != "add_source_ip":
@@ -542,7 +553,11 @@ func (s *Server) handleChangePolicyRule(w http.ResponseWriter, r *http.Request) 
 	if body.Rule != nil && body.Rule.RequestOnly {
 		// Request-only where nobody may ask: nobody could read it.
 		if err := policy.DeadEnds(map[string]policy.Rule{body.Path: *body.Rule}, s.accessSettings().DenyPaths); err != nil {
-			jsonError(w, err.Error(), http.StatusBadRequest)
+			text := err.Error()
+			if s.authorize(info, acl.PathPolicy, acl.ActionAdmin) != nil {
+				text = conflictText
+			}
+			jsonError(w, text, http.StatusBadRequest)
 			return
 		}
 	}
@@ -586,7 +601,7 @@ func (s *Server) propose(w http.ResponseWriter, r *http.Request, info *authInfo,
 		// Asking must not need a file that can be written: but a request
 		// for a change that could not be applied anyway helps nobody.
 		if err := s.precheck(p); err != nil {
-			s.auditDenied(r, info, auditAction(p.Kind), p.Target, ip, changeReason(err))
+			s.auditChangeRefused(r, info, auditAction(p.Kind), p.Target, undoOf, ip, changeReason(err))
 			jsonError(w, err.Error(), changeStatus(err))
 			return
 		}
@@ -601,7 +616,7 @@ func (s *Server) propose(w http.ResponseWriter, r *http.Request, info *authInfo,
 			if errors.Is(err, change.ErrTooMany) {
 				code = http.StatusTooManyRequests
 			}
-			s.auditDenied(r, info, auditAction(p.Kind)+".ask", p.Target, ip, changeReason(err))
+			s.auditChangeRefused(r, info, auditAction(p.Kind)+".ask", p.Target, undoOf, ip, changeReason(err))
 			jsonError(w, err.Error(), code)
 			return
 		}
@@ -617,6 +632,7 @@ func (s *Server) propose(w http.ResponseWriter, r *http.Request, info *authInfo,
 		s.notifyChangeAsked(rq)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
+		rq = s.shownRequest(info, rq)
 		json.NewEncoder(w).Encode(changeReply{Status: "asked", Request: &rq,
 			Message: fmt.Sprintf("Waiting for a person to approve it on the dashboard's Requests page (%s). Why: %s. Check with: phoenix changes status %s", rq.ID, why, rq.ID)})
 		return
@@ -660,6 +676,22 @@ func (s *Server) precheck(p change.Proposal) error {
 		return s.policy.EditedOnDisk()
 	}
 	return nil
+}
+
+// auditChangeRefused logs a change that was refused before it was tried. The
+// line's path is what the caller sent: for an undo the change's id, with what
+// that changed beside it.
+func (s *Server) auditChangeRefused(r *http.Request, info *authInfo, action, target, undoOf, ip, reason string) {
+	if undoOf == "" {
+		s.auditDenied(r, info, action, target, ip, reason)
+		return
+	}
+	md := callerAuditMetadata(r)
+	if md == nil {
+		md = map[string]string{}
+	}
+	md["target"] = target
+	s.auditDeniedMetadata(info, action, undoOf, ip, reason, md)
 }
 
 // changeReason is the audit reason for a refused change.
@@ -1037,6 +1069,7 @@ func (s *Server) handleListChanges(w http.ResponseWriter, r *http.Request) {
 	changes := []change.Change{}
 	for _, c := range s.changes.store.History(change.MaxHistory) {
 		if len(changes) < n && may[rightPath(c.Kind)] {
+			c.Proposal = s.shownProposal(info, c.Proposal)
 			changes = append(changes, c)
 		}
 	}
@@ -1048,6 +1081,9 @@ func (s *Server) handleListChanges(w http.ResponseWriter, r *http.Request) {
 	}, n)
 	if requests == nil {
 		requests = []change.Request{}
+	}
+	for i := range requests {
+		requests[i] = s.shownRequest(info, requests[i])
 	}
 	jsonOK(w, map[string]any{"changes": changes, "requests": requests})
 }
@@ -1070,6 +1106,7 @@ func (s *Server) handleChangeRequestStatus(w http.ResponseWriter, r *http.Reques
 		jsonError(w, "no such change request", http.StatusNotFound)
 		return
 	}
+	rq = s.shownRequest(info, rq)
 	jsonOK(w, map[string]any{"request": rq})
 }
 
@@ -1100,7 +1137,7 @@ func (s *Server) handleUndoChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, _, ok := s.route(info, c.Kind, false); !ok {
-		s.refuseNoRight(w, r, info, c.Kind, c.Target)
+		s.refuseNoRight(w, r, info, c.Kind, id) // what it sent, not what that names
 		return
 	}
 	if c.Kind == change.ReloadACL || c.Kind == change.ReloadPolicy {
@@ -1112,8 +1149,8 @@ func (s *Server) handleUndoChange(w http.ResponseWriter, r *http.Request) {
 	// same again. Base pins that until it applies.
 	undo := change.Proposal{Kind: c.Kind, Target: c.Target, Before: c.After, After: c.Before, Base: c.ID, TargetID: c.TargetID}
 	if latest := s.changes.store.Latest(c.Kind, c.Target); latest != c.ID {
-		s.auditDenied(r, info, auditAction(c.Kind), c.Target, clientIP(r), "changed_since")
-		jsonError(w, s.changedSinceText(c), http.StatusConflict)
+		s.auditChangeRefused(r, info, auditAction(c.Kind), c.Target, c.ID, clientIP(r), "changed_since")
+		jsonError(w, s.changedSinceText(info, c), http.StatusConflict)
 		return
 	}
 	if c.TargetID != "" && c.TargetID != s.identityID(c.Target) {
@@ -1135,8 +1172,8 @@ func (s *Server) handleUndoChange(w http.ResponseWriter, r *http.Request) {
 		undo.Summary = policy.Describe(c.Target, before, after)
 	}
 	if err := s.precheck(undo); errors.Is(err, acl.ErrChangedSince) || errors.Is(err, policy.ErrChangedSince) {
-		s.auditDenied(r, info, auditAction(c.Kind), c.Target, clientIP(r), "changed_since")
-		jsonError(w, s.changedSinceText(c), http.StatusConflict)
+		s.auditChangeRefused(r, info, auditAction(c.Kind), c.Target, c.ID, clientIP(r), "changed_since")
+		jsonError(w, s.changedSinceText(info, c), http.StatusConflict)
 		return
 	}
 	undo.Summary = "undo " + c.ID + ": " + undo.Summary
@@ -1145,7 +1182,8 @@ func (s *Server) handleUndoChange(w http.ResponseWriter, r *http.Request) {
 
 // changedSinceText says why a change can't be undone: what changed the same
 // thing after it.
-func (s *Server) changedSinceText(c change.Change) string {
+func (s *Server) changedSinceText(info *authInfo, c change.Change) string {
+	c.Proposal = s.shownProposal(info, c.Proposal)
 	msg := fmt.Sprintf("%s can't be undone: %s changed since", c.ID, c.Target)
 	later := s.changes.store.After(c.ID)
 	if len(later) == 0 {
@@ -1157,7 +1195,7 @@ func (s *Server) changedSinceText(c change.Change) string {
 		}
 	}
 	l := later[len(later)-1]
-	return fmt.Sprintf("%s, by %s (%s at %s UTC: %s). Undo that first, or change it directly.", msg, l.ID, l.By, l.At.UTC().Format("2006-01-02 15:04"), l.Summary)
+	return fmt.Sprintf("%s, by %s (%s at %s UTC: %s). Undo that first, or change it directly.", msg, l.ID, l.By, l.At.UTC().Format("2006-01-02 15:04"), s.shownProposal(info, l.Proposal).Summary)
 }
 
 // --- reloading a hand-edited file -----------------------------------------------
@@ -1208,7 +1246,7 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 		loaded, sum, err := s.acl.ReadFileForReload()
 		if err != nil {
 			s.auditDenied(r, info, auditAction(p.Kind), body.File, clientIP(r), reloadReason(err))
-			jsonError(w, err.Error(), reloadStatus(err))
+			jsonError(w, s.reloadError(info, p.Kind, err), reloadStatus(err))
 			return
 		}
 		old := s.acl.Snapshot()
@@ -1227,7 +1265,7 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			s.auditDenied(r, info, auditAction(p.Kind), body.File, clientIP(r), reloadReason(err))
-			jsonError(w, err.Error(), reloadStatus(err))
+			jsonError(w, s.reloadError(info, p.Kind, err), reloadStatus(err))
 			return
 		}
 		p.Target, p.After, p.Summary = "policy", mustJSON(sum), "load the hand-edited policy file: "+policy.DescribeReload(s.policy.Rules(), rules)

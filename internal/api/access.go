@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -37,6 +38,9 @@ var neverGrantable = []string{"list", "delete", "admin", "write"}
 // answers 501 REQUESTS_DISABLED and no grant is ever consulted.
 func (s *Server) SetGrantStore(st *grant.Store) {
 	s.grants = st
+	if st != nil {
+		st.SetSocketCheck(s.socketCurrent)
+	}
 	if s.grantMatch == nil {
 		s.grantMatch = func(c grant.Caller, path, action string) grant.MatchResult { return s.grants.Match(c, path, action) }
 	}
@@ -80,7 +84,11 @@ func (s *Server) grantsOn() bool {
 }
 
 // actionGrantable reports whether action may be requested under cfg.
+// Where using a secret may be asked for, so may a look at it.
 func actionGrantable(cfg config.AccessRequestsSettings, action string) bool {
+	if action == grant.ActionLook {
+		action = grant.ActionReadValue
+	}
 	return !slices.Contains(neverGrantable, action) && slices.Contains(cfg.GrantableActions, action)
 }
 
@@ -148,12 +156,15 @@ func (s *Server) isApprover(info *authInfo) bool {
 }
 
 // grantCaller describes the caller's credential for grant binding: the auth
-// method plus the bearer token fingerprint. Sessions get an empty Caller,
+// method plus the token fingerprint or socket binding. Sessions get an empty Caller,
 // which matches no grant and is refused by Create (a second guard behind
 // dataAccess step 1).
 func (s *Server) grantCaller(info *authInfo, ip string) grant.Caller {
 	if info.UsedSession {
 		return grant.Caller{}
+	}
+	if info.UsedMachine {
+		return socketCaller(info, ip)
 	}
 	c := grant.Caller{Agent: info.Agent, SourceIP: ip, AuthMethod: s.bootstrapMethod(info)}
 	switch c.AuthMethod {
@@ -179,8 +190,7 @@ type accessDecision struct {
 //  1. session caller: scope, action and the ACL; grants
 //     are never consulted, so a session with a caller-chosen seal key can
 //     never reach a grant.
-//  2. non-session caller the ACL allows: allowed. A machine caller stops
-//     here: grants are never consulted for it either.
+//  2. non-session caller the ACL allows: allowed.
 //  3. non-session, grants on, grantable action, store healthy, Match finds an
 //     active grant for this exact credential: allowed with Grant.
 //  4. otherwise denied; grant_expired / grant_used_up / grant_revoked when a
@@ -196,7 +206,7 @@ func (s *Server) dataAccess(info *authInfo, path, sessionAction string, aclActio
 	if reason == "" && aclAction == acl.ActionReadValue && s.requestOnly(path) {
 		reason = reasonRequestOnly
 	}
-	if (reason != "acl" && reason != reasonRequestOnly) || info.UsedSession || info.UsedMachine {
+	if (reason != "acl" && reason != reasonRequestOnly) || info.UsedSession {
 		return accessDecision{Reason: reason}
 	}
 	if !s.grantsOn() || !actionGrantable(s.accessSettings(), string(aclAction)) {
@@ -204,7 +214,7 @@ func (s *Server) dataAccess(info *authInfo, path, sessionAction string, aclActio
 	}
 	m := s.grantMatch(s.grantCaller(info, ip), path, string(aclAction))
 	if m.Grant != nil {
-		// The grant was the old token's: replacing the token ended it.
+		// The credential could have changed since the lookup.
 		if ended := s.loginEnded(info); ended != "" {
 			return accessDecision{Reason: ended}
 		}
@@ -298,7 +308,7 @@ func (s *Server) useGrants(info *authInfo, ip, action string, paths []string, gs
 	var items []grant.SpendItem
 	var at []int
 	for i, g := range gs {
-		if g != nil && g.MaxUses > 0 {
+		if g != nil && (g.MaxUses > 0 || info.UsedMachine) {
 			items, at = append(items, grant.SpendItem{GrantID: g.ID, Path: paths[i]}), append(at, i)
 		}
 	}
@@ -332,20 +342,30 @@ func (s *Server) spend(info *authInfo, ip, action string, items []grant.SpendIte
 		return nil
 	}
 	c := s.grantCaller(info, ip)
-	c.Current = func() bool { return s.sessionCredentialCurrent(info.Agent, info.SessionFP) }
+	if !info.UsedMachine {
+		c.Current = func() bool { return s.sessionCredentialCurrent(info.Agent, info.SessionFP) }
+	}
 	return s.grants.Spend(c, action, items, allOrNone)
 }
 
 // auditAllowedAccess logs an allowed read. Grant-backed reads carry metadata
 // grant_id and count as a use (useGrants already counted the limited ones).
-func (s *Server) auditAllowedAccess(r *http.Request, info *authInfo, action, path, ip string, sealed bool, g *grant.Grant) {
+// extra is more metadata for the line, or nil.
+func (s *Server) auditAllowedAccess(r *http.Request, info *authInfo, action, path, ip string, sealed bool, g *grant.Grant, extra map[string]string) {
+	md := callerAuditMetadata(r)
+	if g != nil {
+		md = grantAuditMetadata(r, g)
+	}
+	if md == nil {
+		md = map[string]string{}
+	}
+	maps.Copy(md, extra)
+	s.logAudit(s.writeAudit(r, audit.Entry{
+		Agent: info.Agent, Action: action, Path: path, Status: "allowed", IP: ip, Sealed: sealed, SessionID: info.SessionID, Metadata: md,
+	}))
 	if g == nil {
-		s.auditAllowedWithSeal(r, info, action, path, ip, sealed)
 		return
 	}
-	s.logAudit(s.writeAudit(r, audit.Entry{
-		Agent: info.Agent, Action: action, Path: path, Status: "allowed", IP: ip, Sealed: sealed, Metadata: grantAuditMetadata(r, g),
-	}))
 	if g.MaxUses == 0 && action != "dry-resolve" {
 		s.grants.RecordUse(g.ID)
 	}
@@ -394,12 +414,12 @@ func (s *Server) accessAuth(w http.ResponseWriter, r *http.Request, approverOnly
 
 // sessionRequestStep is the next step for SESSION_CANNOT_REQUEST: request_use
 // (resend with the agent's own identity) only when that request could
-// succeed under the current settings. For POST /v1/access-requests the
-// body's paths and action are checked; other endpoints name no path, so
+// succeed under the current settings. Both request routes supply paths
+// and an action in the body. Other endpoints name no path, so
 // only "feature on and read_value grantable" applies.
 func (s *Server) sessionRequestStep(r *http.Request) string {
 	action, paths := grant.ActionReadValue, []string(nil)
-	if r.Method == http.MethodPost && r.URL.Path == "/v1/access-requests" {
+	if r.Method == http.MethodPost && (r.URL.Path == "/v1/access-requests" || r.URL.Path == "/v1/ssh/request") {
 		var body accessRequestBody
 		if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body) != nil {
 			return NextAskUser
@@ -560,8 +580,11 @@ func requestNextStep(rq grant.Request, g *grant.Grant, now time.Time) (step, msg
 			if g.UsesLeft(g.Paths[0]) == 0 {
 				return NextRequestUse, "Every login certificate that was allowed has been issued. Request again for another."
 			}
-			return NextUseExec, fmt.Sprintf("Log in with phoenix ssh %s until %s.",
-				strings.TrimPrefix(g.Paths[0], sshPathPrefix), fmtTime(g.ExpiresAt))
+			return NextUseExec, fmt.Sprintf("Log in with phoenix ssh %s --request-id %s until %s.",
+				strings.TrimPrefix(g.Paths[0], sshPathPrefix), rq.ID, fmtTime(g.ExpiresAt))
+		}
+		if g.Action == grant.ActionLook {
+			return NextUseExec, fmt.Sprintf("Read it once with phoenix resolve phoenix://<path> until %s. The value will be in this conversation.", fmtTime(g.ExpiresAt))
 		}
 		// Name a path that can still be used.
 		path, limit := g.Paths[0], ""
@@ -624,6 +647,9 @@ func (s *Server) requestView(rq grant.Request, approver *authInfo) map[string]an
 		"next_step":     step,
 		"message":       msg,
 	}
+	if rq.Action == grant.ActionSSHLogin {
+		v["ssh_sign_by_request"] = true
+	}
 	if !rq.DecidedAt.IsZero() {
 		v["decided_at"] = fmtTime(rq.DecidedAt)
 	}
@@ -661,13 +687,16 @@ func (s *Server) requestView(rq grant.Request, approver *authInfo) map[string]an
 		v["agent"] = rq.Agent
 		v["source_ip"] = rq.SourceIP
 		v["auth_method"] = rq.AuthMethod
+		if rq.AuthMethod == grant.AuthSocket {
+			originView(v, rq.Origin)
+		}
 		if rq.DecidedBy != "" {
 			v["decided_by"] = rq.DecidedBy
 		}
 		// Per-path badge an approver needs: the agent's ACL already allows it.
 		var allowed []string
 		for _, p := range rq.Paths {
-			if rq.Action != grant.ActionSSHLogin && s.acl.Authorize(rq.Agent, p, acl.Action(rq.Action)) == nil && !s.requestOnly(p) {
+			if rq.Action == grant.ActionReadValue && s.acl.Authorize(rq.Agent, p, acl.Action(rq.Action)) == nil && !s.requestOnly(p) {
 				allowed = append(allowed, p)
 			}
 		}
@@ -726,6 +755,9 @@ func (s *Server) grantView(g grant.Grant, full bool) map[string]any {
 	if full {
 		v["approved_by"] = g.ApprovedBy
 		v["auth_method"] = g.AuthMethod
+		if g.AuthMethod == grant.AuthSocket {
+			originView(v, g.Origin)
+		}
 		v["bound_source_ip"] = g.BoundSourceIP
 		if g.RevokedBy != "" {
 			v["revoked_by"] = g.RevokedBy
@@ -763,7 +795,7 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 	ip := clientIP(r)
 	cfg := s.accessSettings()
 	if !cfg.Enabled {
-		if raw := s.accessCfg.Load(); raw != nil && raw.Enabled {
+		if raw := s.accessCfg.Load(); !info.UsedMachine && raw != nil && raw.Enabled {
 			s.notePausedKey(r, info, ip) // paused on the Settings page
 		}
 		writeAccessError(w, CodeRequestsDisabled, "access requests are turned off on this server", http.StatusNotImplemented)
@@ -793,9 +825,18 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 		s.auditRequestRejected(r, info, "access_request.create", body.Paths, ip, code)
 		writeAccessError(w, code, detail, status)
 	}
+	if info.UsedMachine && (!grant.SocketMayAsk(body.Action) || body.SealPublicKey != "") {
+		reject(CodeOperationNotAvailable, "Ask for read_value or look only. An admin sets up the identity's seal key.", http.StatusForbidden)
+		return
+	}
 	sshLogin := body.Action == grant.ActionSSHLogin
+	requestOnly := r.URL.Path == "/v1/ssh/request"
+	if requestOnly && !sshLogin {
+		reject(CodeInvalidRequest, "expected ssh_login", http.StatusBadRequest)
+		return
+	}
 	if !sshLogin && !actionGrantable(cfg, body.Action) {
-		reject(CodeActionNotGrantable, "only read_value can be requested", http.StatusBadRequest)
+		reject(CodeActionNotGrantable, "only read_value (use a secret) or look (see its value once) can be requested", http.StatusBadRequest)
 		return
 	}
 	paths, err := grant.NormalizePaths(body.Paths)
@@ -818,17 +859,25 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 		reject(CodeInvalidRequest, "seal_public_key is not a usable X25519 public key in base64", http.StatusBadRequest)
 		return
 	}
-	registered := s.sealKeyOf(info.Agent)
+	var registered string
+	if info.UsedMachine {
+		registered, _ = s.acl.SealKeyBySerial(info.Agent, info.Serial)
+	} else {
+		registered = s.sealKeyOf(info.Agent)
+	}
 	if s.writeLoginEnded(w, r, info) {
 		return // looked up by name, which may be another's now
 	}
 	c := s.grantCaller(info, ip)
 	in = grant.CreateInput{
+		Origin: c.Origin,
 		Labels: grantLabels(info.Caller),
 		Agent:  info.Agent, Paths: paths, Action: body.Action, Reason: body.Reason,
 		SourceIP: ip, AuthMethod: c.AuthMethod, CredentialFP: c.CredentialFP, IssueFP: c.IssueFP,
 		SealKey: key, KeyRegistered: key != "" && key == registered,
-		Current: func() bool { return s.sessionCredentialCurrent(info.Agent, info.SessionFP) },
+	}
+	if !info.UsedMachine {
+		in.Current = func() bool { return s.sessionCredentialCurrent(info.Agent, info.SessionFP) }
 	}
 	in.KeyRefused = key != "" && registered != "" && key != registered
 	if in.KeyRefused {
@@ -873,17 +922,22 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 				}
 			}
 		}
-		allAllowed := true
+		// Being allowed to use a secret is not being allowed to see it.
+		allAllowed := body.Action != grant.ActionLook || !s.mustNotSee(info)
 		for _, p := range paths {
 			// A request-only secret is never "already allowed": standing
 			// permission does not read it, so asking is the way in.
-			if s.authorize(info, p, acl.Action(body.Action)) != nil || s.requestOnly(p) {
+			if s.baseAccessReason(info, p, grant.ActionReadValue, acl.ActionReadValue) != "" || s.requestOnly(p) {
 				allAllowed = false
 				break
 			}
 		}
 		if allAllowed && (key == "" || registered != "" || !s.keyWouldHelp(r, info, paths)) {
 			reject(CodeAlreadyAllowed, "your ACL already allows this; no request needed", http.StatusConflict)
+			return
+		}
+		if info.UsedMachine && cfg.RequireSealed && registered == "" {
+			reject(CodeSealKeyNotRegistered, "Ask an admin to register a seal key with phoenix keypair generate and give this service the private file via PHOENIX_SEAL_KEY. Then ask again.", http.StatusBadRequest)
 			return
 		}
 		if cfg.RequireSealed && key == "" && registered == "" {
@@ -900,10 +954,28 @@ func (s *Server) handleAccessRequestCreate(w http.ResponseWriter, r *http.Reques
 	if s.writeLoginEnded(w, r, info) {
 		return
 	}
+	if requestOnly {
+		// Like a normal login, reuse an approval and respect revocation.
+		// Looking it up here issues no certificate and spends no use.
+		match := s.grants.Match(c, paths[0], grant.ActionSSHLogin)
+		if match.Grant != nil {
+			if rq, ok := s.grants.GetRequest(match.Grant.RequestID); ok {
+				jsonOK(w, s.requestView(rq, nil))
+				return
+			}
+		} else if match.Reason == grant.ReasonGrantRevoked && r.URL.Query().Get("ask_again") != "true" {
+			reject(CodeGrantRevoked, "a human revoked your access. Ask them before using --ask-again", http.StatusForbidden)
+			return
+		}
+	}
 	in.TTL = ttl
 	rq, created, alert, offReason, err := s.createRequest(in)
 	if offReason != "" { // switched off while the body was on its way
 		noteKey()
+		if offReason == CodeLocalServiceOff {
+			s.refuseLocalServiceOff(w, r)
+			return
+		}
 		if offReason == reasonSSHOff {
 			reject(CodeNotRequestable, "SSH logins are switched off on this server", http.StatusForbidden)
 			return
@@ -962,6 +1034,8 @@ func (s *Server) notePausedKey(r *http.Request, info *authInfo, ip string) {
 func (s *Server) createRequest(in grant.CreateInput) (rq grant.Request, created bool, alert config.AccessRequestsSettings, off string, err error) {
 	defer s.switches.Hold()()
 	switch {
+	case in.AuthMethod == grant.AuthSocket && s.switches.Off(settings.LocalService):
+		return rq, false, alert, CodeLocalServiceOff, nil
 	case !s.grantsOn():
 		return rq, false, alert, reasonRequestsOff, nil
 	case in.Action == grant.ActionSSHLogin && !s.sshRequestAllowed(in.Paths):
@@ -1007,6 +1081,9 @@ func (s *Server) handleAccessRequestList(w http.ResponseWriter, r *http.Request)
 	}
 	items := []map[string]any{}
 	for _, rq := range s.grants.ListRequests(agent, status) {
+		if !approver && !s.grantCaller(info, "").Owns(rq.AuthMethod, rq.CredentialFP) {
+			continue
+		}
 		items = append(items, s.requestView(rq, viewer))
 	}
 	if s.writeLoginEnded(w, r, info) {
@@ -1028,7 +1105,7 @@ func (s *Server) handleAccessRequestGet(w http.ResponseWriter, r *http.Request) 
 	if !approver {
 		viewer = nil
 	}
-	visible := found && (approver || rq.Agent == info.Agent)
+	visible := found && (approver || rq.Agent == info.Agent && s.grantCaller(info, "").Owns(rq.AuthMethod, rq.CredentialFP))
 	var view map[string]any
 	if visible {
 		view = s.requestView(rq, viewer)
@@ -1061,6 +1138,9 @@ func (s *Server) handleGrantList(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []map[string]any{}
 	for _, g := range s.grants.ListGrants(agent, q.Get("include") == "inactive") {
+		if !approver && !s.grantCaller(info, "").Owns(g.AuthMethod, g.CredentialFP) {
+			continue
+		}
 		items = append(items, s.grantView(g, approver))
 	}
 	if s.writeLoginEnded(w, r, info) {
@@ -1084,7 +1164,7 @@ func (s *Server) handleGrantRevoke(w http.ResponseWriter, r *http.Request) {
 	// Whether it may revoke others' grants is decided as the revoke happens.
 	release := s.switches.Hold()
 	g, err := s.grants.Revoke(grant.RevokeInput{
-		GrantID: r.PathValue("id"), By: info.Agent, IP: clientIP(r), OwnerOnly: !s.isApprover(info),
+		GrantID: r.PathValue("id"), By: info.Agent, IP: clientIP(r), OwnerOnly: !s.isApprover(info), Owner: s.grantCaller(info, clientIP(r)),
 		Labels: grantLabels(info.Caller),
 	})
 	release()
@@ -1202,7 +1282,7 @@ func (s *Server) listApprovalPaths(id, approver string, selected []string) ([]st
 		return nil, nil
 	}
 	rq, ok := s.grants.GetRequest(id)
-	if !ok || rq.Status != grant.StatusPending || rq.Action != grant.ActionReadValue || rq.Agent == approver {
+	if !ok || rq.Status != grant.StatusPending || rq.Action == grant.ActionSSHLogin || rq.Agent == approver {
 		return nil, nil
 	}
 	paths := rq.Paths
@@ -1257,6 +1337,9 @@ func (s *Server) approveRequest(id, approver, ip string, apiApprover bool, label
 	if rq.Agent == approver {
 		return reject(CodeSelfApproval, "an agent cannot approve its own request", http.StatusForbidden)
 	}
+	if how.Always && rq.AuthMethod == grant.AuthSocket {
+		return reject(CodeAlwaysNotAllowed, "A caller of a machine's local service can be allowed once or for a time. Always would give every machine using this identity access.", http.StatusBadRequest)
+	}
 	if how.Always && s.switches.Off(settings.Always) {
 		return reject(CodeAlwaysNotAllowed, "Always is switched off on this server", http.StatusBadRequest)
 	}
@@ -1270,6 +1353,13 @@ func (s *Server) approveRequest(id, approver, ip string, apiApprover bool, label
 				return reject(CodeAlwaysNotAllowed, p+" is request-only: allow it once or for a time; Always would be standing access", http.StatusBadRequest)
 			}
 		}
+	}
+	if rq.Action == grant.ActionLook {
+		// Shown once, whatever button or number was sent.
+		if how.Always || how.Uses > 1 {
+			return reject(CodeAlwaysNotAllowed, "a look shows the value once: approve it once, not always or for more uses", http.StatusBadRequest)
+		}
+		how.Uses = 1
 	}
 	sshLogin := rq.Action == grant.ActionSSHLogin
 	if !sshLogin && !actionGrantable(cfg, rq.Action) {
@@ -1285,7 +1375,11 @@ func (s *Server) approveRequest(id, approver, ip string, apiApprover bool, label
 	if err != nil {
 		return reject(CodeUnknownAgent, "requesting agent no longer exists", http.StatusForbidden)
 	}
-	if !tokenAsked(rq, a) {
+	if rq.AuthMethod == grant.AuthSocket {
+		if !s.RequestTokenCurrent(rq) {
+			return reject(CodeCredentialChanged, "The socket or rule, the machine or the identity changed. The agent has to ask again.", http.StatusConflict)
+		}
+	} else if !tokenAsked(rq, a) {
 		return reject(CodeCredentialChanged, "this agent's token was replaced after it asked; it has to ask again", http.StatusConflict)
 	}
 	if sshLogin {
@@ -1306,7 +1400,7 @@ func (s *Server) approveRequest(id, approver, ip string, apiApprover bool, label
 					"The rule has to change instead", rq.Agent, rq.SourceIP, p), http.StatusForbidden)
 			}
 		}
-		if cfg.RequireSealed && rq.SealKey == "" && !s.hasSealKey(rq.Agent) {
+		if cfg.RequireSealed && !s.requestHasKey(rq) {
 			return reject(CodeSealKeyNotRegistered, "sealed delivery is required and the agent has no registered seal key", http.StatusBadRequest)
 		}
 	}
@@ -1426,10 +1520,6 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 		handleAuthError(w, err)
 		return
 	}
-	if info.UsedMachine {
-		s.machineWhoami(w, r, info)
-		return
-	}
 	cfg := s.accessSettings()
 	enabled := s.grantsOn()
 	grantable := []string{}
@@ -1452,7 +1542,12 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	access := resp["access_requests"].(map[string]any)
-	key := s.sealKeyOf(info.Agent)
+	var key string
+	if info.UsedMachine {
+		key, _ = s.acl.SealKeyBySerial(info.Agent, info.Serial)
+	} else {
+		key = s.sealKeyOf(info.Agent)
+	}
 	access["seal_key_registered"] = key != ""
 	if info.UsedSession {
 		resp["auth_method"] = "session"
@@ -1472,7 +1567,11 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	access["seal_key_fingerprint"] = sealKeyFingerprint(key)
-	resp["auth_method"] = s.bootstrapMethod(info)
+	c := s.grantCaller(info, "")
+	resp["auth_method"] = c.AuthMethod
+	if info.UsedMachine {
+		originView(resp, c.Origin)
+	}
 	resp["acl"] = []map[string]any{}
 	if a, err := s.acl.GetAgent(info.Agent); err == nil {
 		resp["acl"] = aclRules(a)
@@ -1481,6 +1580,9 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 	pending := []map[string]any{}
 	if s.grants != nil {
 		for _, g := range s.grants.ListGrants(info.Agent, false) {
+			if !c.Owns(g.AuthMethod, g.CredentialFP) {
+				continue
+			}
 			v := map[string]any{
 				"id": g.ID, "paths": g.Paths, "action": g.Action,
 				"expires_at": fmtTime(g.ExpiresAt), "sealed_only": g.SealedOnly,
@@ -1489,6 +1591,9 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 			grants = append(grants, v)
 		}
 		for _, rq := range s.grants.ListRequests(info.Agent, grant.StatusPending) {
+			if !c.Owns(rq.AuthMethod, rq.CredentialFP) {
+				continue
+			}
 			pending = append(pending, map[string]any{"id": rq.ID, "paths": rq.Paths, "expires_at": fmtTime(rq.ExpiresAt)})
 		}
 	}
@@ -1599,7 +1704,7 @@ func (g grantAuditSink) Append(e grant.Event) error {
 	}
 	entry := audit.Entry{
 		Agent: actor, Action: e.Name, Path: strings.Join(e.Paths, ","), Status: "allowed", IP: e.ActorIP, Metadata: md,
-		Caller: audit.Caller{Who: e.ActorWho, Authority: e.ActorAuthority},
+		Caller: audit.Caller{Who: e.ActorWho, Authority: e.ActorAuthority, Host: e.ActorHost, Attested: e.ActorHost != ""},
 	}
 	if e.Phase == grant.PhaseFailed {
 		entry.Status, entry.Reason = "denied", "store_write_failed"

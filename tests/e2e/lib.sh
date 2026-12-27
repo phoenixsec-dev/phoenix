@@ -97,6 +97,9 @@ init_scenario() {
   "$PHOENIX_SERVER_BIN" --init "$RUN_DIR" >"$RUN_DIR/init.out" </dev/null
   ADMIN_TOKEN="$(token_from_init "$RUN_DIR/init.out")"
   [[ -n "$ADMIN_TOKEN" ]] || die "could not parse generated admin token"
+  # A new install shows agents no values (scenario 35). The others read them to
+  # check something else, so they start as an upgraded install does.
+  [[ -n "${KEEP_UNSEEN:-}" ]] || rm "$RUN_DIR/dashboard-settings.json"
   python3 - "$RUN_DIR/config.json" "$port" <<'PY'
 import json, sys
 p=sys.argv[1]; d=json.load(open(p, encoding='utf-8'))

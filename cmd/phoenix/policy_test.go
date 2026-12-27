@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -182,4 +183,28 @@ func TestCmdPolicyShowEmptyFile(t *testing.T) {
 	if calls.String() != "" {
 		t.Fatalf("the server was asked: %s", calls.String())
 	}
+}
+
+// Rules read without admin may leave some out, so none of the commands says
+// that nothing applies.
+func TestPartialRulesClaimNothing(t *testing.T) {
+	t.Setenv("PHOENIX_TOKEN", "test-token")
+	withMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"rules":{},"file":"/data/policy.json","partial":true}`))
+	}, func() {
+		show, err := run(t, "", func() error { return cmdPolicyShow([]string{"app/key"}) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules, err := run(t, "", func() error { return cmdPolicyRules(nil) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		mcp, _ := mcpToolPolicyRule(json.RawMessage(`{}`), nil)
+		for name, out := range map[string]string{"show": show, "rules": rules, "MCP": mcp} {
+			if !strings.Contains(out, "not shown") || strings.Contains(out, "no address or sealing limit") || strings.Contains(strings.ToLower(out), "no rules") {
+				t.Errorf("%s: %q", name, out)
+			}
+		}
+	})
 }

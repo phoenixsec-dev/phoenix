@@ -285,6 +285,10 @@ See [Dashboard](dashboard.md) for the full security model and deployment checkli
 
 ## 8. Verify the deployment
 
+When switching to the admin token, use the admin's own `PHOENIX_SEAL_KEY`
+or unset it if the admin has no key. Sending the agent's key with the admin
+token can cause a write to fail even on paths without a sealed-only rule.
+
 From each client machine:
 
 ```bash
@@ -295,10 +299,10 @@ phoenix status
 printf '%s' "test-value" | phoenix set build/test-key --value-stdin -d "deployment test"
 
 # Resolve from the appropriate agent
-phoenix resolve phoenix://build/test-key
+phoenix exec --env KEY=phoenix://build/test-key -- true && echo ok
 
 # Verify access control — this should fail for agents without build/** access
-phoenix get build/test-key
+phoenix exec --env KEY=phoenix://build/test-key -- true
 
 # Check audit trail (from admin)
 phoenix audit --last 20

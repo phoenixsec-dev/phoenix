@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -35,6 +36,7 @@ type options struct {
 	owners owners // whose files these must be (strict only)
 	binary string // "": installedBinary
 	limits limits
+	rec    *recognizer   // nil: the real one
 	poll   time.Duration // 0: pollActive plus jitter
 	// For tests: how long the config loop waits next, and each socket tried.
 	onDelay func(time.Duration)
@@ -67,7 +69,12 @@ type keeper struct {
 	opt   options
 	log   *log.Logger
 	gauge *gauge
-	kick  chan struct{} // poll now
+	// The common socket has a gauge and a recognizer of its own.
+	commonGauge *gauge
+	refusals    *refusals
+	rec         *recognizer
+	retest      atomic.Bool   // test what it rests on again, also if it works
+	kick        chan struct{} // poll now
 
 	mu sync.Mutex
 	// live is machine.json's credential and cur the one in use: live, or the
@@ -91,7 +98,10 @@ func newKeeper(opt options, l *log.Logger) *keeper {
 	if opt.limits == (limits{}) {
 		opt.limits = defaultLimits
 	}
-	return &keeper{opt: opt, log: l, gauge: newGauge(opt.limits), kick: make(chan struct{}, 1), stopped: true,
+	if opt.rec == nil {
+		opt.rec = newRecognizer(opt.paths.look, opt.paths.strict, func(s string) { l.Print(s) })
+	}
+	return &keeper{opt: opt, log: l, gauge: newGauge(opt.limits), commonGauge: newGauge(commonLimits), refusals: newRefusals(), rec: opt.rec, kick: make(chan struct{}, 1), stopped: true,
 		served: map[string]*endpoint{}, problems: map[string]string{}}
 }
 
@@ -130,7 +140,12 @@ func (k *keeper) start() error {
 		id = k.live.file.MachineID
 		k.stopped = false
 	}
-	names, whose, note := readSocketCache(p.cache(), id)
+	cached, note := readCache(p.cache(), id)
+	names, whose := cached.Sockets, cached.MachineID
+	if cached.Recognize {
+		names = append(slices.Clone(names), common)
+		k.rec.test(true)
+	}
 	if note != "" {
 		k.log.Printf("%s; waiting for the server's", note)
 	}
@@ -279,6 +294,7 @@ func (k *keeper) poll(ctx context.Context, backoff *time.Duration) time.Duration
 	switch c.state {
 	case configActive:
 		*backoff = backoffMin
+		k.testRecognizing(c)
 		if !k.take(gen, cur, c) {
 			return again
 		}
@@ -304,6 +320,14 @@ func (k *keeper) poll(ctx context.Context, backoff *time.Duration) time.Duration
 	}
 	k.log.Printf("config: %s", c.why)
 	return later(backoff)
+}
+
+// testRecognizing tries what the common socket rests on, if there is to be one:
+// at first, after a reload, and at every question to the server while it fails.
+func (k *keeper) testRecognizing(c config) {
+	if c.recognize {
+		k.rec.test(k.retest.Swap(false))
+	}
 }
 
 // later is the next wait after a question nobody answered.
@@ -378,6 +402,10 @@ func (k *keeper) take(gen uint64, c *credential, cfg config) bool {
 			k.log.Printf("the server sent a socket name that is not one; ignored")
 		}
 	}
+	saved := names
+	if cfg.recognize {
+		names = append(slices.Clone(names), common)
+	}
 	for n := range k.served {
 		if !slices.Contains(names, n) {
 			k.closeLocked(n)
@@ -388,7 +416,7 @@ func (k *keeper) take(gen uint64, c *credential, cfg config) bool {
 	for _, n := range names {
 		k.serveLocked(n)
 	}
-	if err := writeSocketCache(k.opt.paths.cache(), c.file.MachineID, names); err != nil {
+	if err := writeSocketCache(k.opt.paths.cache(), c.file.MachineID, saved, cfg.recognize); err != nil {
 		k.log.Printf("saving the socket list: %v", err)
 	}
 	return true
@@ -432,6 +460,7 @@ func (k *keeper) tryStaged(ctx context.Context, gen uint64) stagedResult {
 	cfg := c.fetchConfig(ctx)
 	switch cfg.state {
 	case configActive:
+		k.testRecognizing(cfg)
 		if k.take(gen, c, cfg) {
 			return stagedUsed
 		}
@@ -442,7 +471,12 @@ func (k *keeper) tryStaged(ctx context.Context, gen uint64) stagedResult {
 }
 
 // leaf is a socket's folder and sock the socket in it.
-func (p paths) leaf(name string) string { return filepath.Join(p.endpoints(), name) }
+func (p paths) leaf(name string) string {
+	if name == common {
+		return p.common
+	}
+	return filepath.Join(p.endpoints(), name)
+}
 func (p paths) sock(name string) string { return filepath.Join(p.leaf(name), "phoenix.sock") }
 
 // leafOwner is who owns a socket's folder; a test says something else.
@@ -459,6 +493,9 @@ func leafProblem(p paths, name string, uid int) string {
 	}
 	if fi.IsDir() && leafOwner(name, fi) == uid && modeBits(fi) == 0755 {
 		return ""
+	}
+	if name == common {
+		return fmt.Sprintf("%s is %s, not a folder owned by %s with mode 0755; run the installer again", p.common, describe(fi), serviceName)
 	}
 	return fmt.Sprintf("its folder is %s, not a folder owned by %s with mode 0755. If a container was started before this socket existed, "+
 		"stop that container, remove the folder as root, then run 'systemctl reload phoenix-local'.", describe(fi), serviceName)
@@ -479,14 +516,14 @@ func (k *keeper) serveLocked(name string) {
 	}
 	if err := k.bindLocked(name); err != "" {
 		k.problems[name] = err
-		k.log.Printf("socket %s: %s", name, err)
+		k.log.Printf("socket %s: %s", socketLabel(name), err)
 	}
 }
 
 // bindLocked does that and returns what is wrong, or "".
 func (k *keeper) bindLocked(name string) string {
 	p := k.opt.paths
-	if !machine.ValidSocket(name) {
+	if !machine.ValidSocket(name) && name != common {
 		return "that is not a socket name"
 	}
 	if n := len(p.sock(name)); n > maxSocketLen {
@@ -501,6 +538,9 @@ func (k *keeper) bindLocked(name string) string {
 	}
 	if why := leafProblem(p, name, os.Geteuid()); why != "" {
 		return why
+	}
+	if fi, err := os.Lstat(p.sock(name)); err == nil && name == common && fi.Mode()&os.ModeSocket == 0 {
+		return fmt.Sprintf("%s is %s, not a socket; it is not Phoenix's", p.sock(name), describe(fi))
 	}
 	if err := os.Remove(p.sock(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err.Error()
@@ -520,10 +560,14 @@ func (k *keeper) bindLocked(name string) string {
 	e.server = k.newSocketServer(e)
 	k.served[name] = e
 	go func() {
-		err := e.server.Serve(&callerListener{UnixListener: l, gauge: k.gauge, busy: make(chan struct{}, 32),
+		g := k.gauge
+		if name == common {
+			g = k.commonGauge
+		}
+		err := e.server.Serve(&callerListener{UnixListener: l, gauge: g, look: name == common, busy: make(chan struct{}, 32),
 			log: func(uid uint32, code, ref string) { k.logCaller(name, uid, code, ref) }})
 		if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
-			k.log.Printf("socket %s stopped: %v", name, err)
+			k.log.Printf("socket %s stopped: %v", socketLabel(name), err)
 		}
 	}()
 	return ""
@@ -537,15 +581,16 @@ func (k *keeper) closeLocked(name string) {
 	e.listener.Close()
 	if p := k.opt.paths; idOf(p.leaf(name)) == e.leaf && idOf(p.sock(name)) == e.sock && leafProblem(p, name, os.Geteuid()) == "" {
 		if err := os.Remove(p.sock(name)); err != nil {
-			k.log.Printf("socket %s: %v", name, err)
+			k.log.Printf("socket %s: %v", socketLabel(name), err)
 		}
 	}
-	k.log.Printf("socket %s is no longer served", name)
+	k.log.Printf("socket %s is no longer served", socketLabel(name))
 	go e.server.Shutdown(context.Background()) // lets requests under way finish
 }
 
 // reload re-reads machine.json and asks the server at once.
 func (k *keeper) reload() {
+	k.retest.Store(true)
 	if err := k.load(); err != nil {
 		k.log.Printf("reload: %v; carrying on with what was loaded", err)
 	}
@@ -578,7 +623,7 @@ func (k *keeper) logCaller(socket string, uid uint32, code, ref string) {
 	if ref != "" {
 		ref = " ref " + ref
 	}
-	k.log.Printf("socket %s uid %d: %s%s", socket, uid, code, ref)
+	k.log.Printf("socket %s uid %d: %s%s", socketLabel(socket), uid, code, ref)
 }
 
 // notifyReady tells systemd that the service is up.

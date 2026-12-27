@@ -214,3 +214,20 @@ func TestWaitForDecisionKeepsValidatedID(t *testing.T) {
 		t.Fatalf("calls = %q", got)
 	}
 }
+
+// TestApproverSeesSocket distinguishes two services that share one identity.
+func TestApproverSeesSocket(t *testing.T) {
+	useMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"requests":[{"machine":"box","socket":"jobs"}],"grants":[{"machine":"box","socket":"jobs"}]}`)
+	})
+	for _, cmd := range []func([]string) error{cmdPending, cmdGrants} {
+		out := captureStdout(t, func() {
+			if err := cmd(nil); err != nil {
+				t.Error(err)
+			}
+		})
+		if !strings.Contains(out, "socket=jobs machine=box") {
+			t.Error("socket origin missing")
+		}
+	}
+}

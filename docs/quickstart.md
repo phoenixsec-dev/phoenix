@@ -128,21 +128,25 @@ host's LAN IP and publish without the `127.0.0.1:` prefix. See
 
 ## Let an agent ask
 
-Make an agent that may read nothing, and let it ask. With Docker, run the
+Make an agent that sees names and descriptions but may read nothing, and let it ask. With Docker, run the
 `phoenix` commands through `docker exec -e PHOENIX_TOKEN phoenix phoenix ...`
 (add `-e PHOENIX_KEY_DIR=/data/agent-keys`, so the agent's key is kept, and `-i` for the line with `--token-stdin`).
 
 ```bash
 # as admin: the agent. It needs nothing but its token
 AGENT_TOKEN="$(openssl rand -hex 32)"
-printf %s "$AGENT_TOKEN" | phoenix agent create demo-agent --token-stdin --acl 'demo-none/*:list'
+printf %s "$AGENT_TOKEN" | phoenix agent create demo-agent --token-stdin
 
 # as the agent. The request makes its seal key and brings the public half
 export PHOENIX_TOKEN="$AGENT_TOKEN"
+phoenix list
 phoenix request demo/api-key --reason "trying it out" --ttl 15m
 # you: dashboard -> Requests -> Once. That also registers the key
 phoenix exec --env API_KEY=phoenix://demo/api-key -- sh -c 'echo "API_KEY has ${#API_KEY} chars"'
 ```
+
+A real agent also has to know that Phoenix is there and how to use it: paste the few lines
+in [Teach your agents Phoenix](agents.md) into its instructions, and install the skill.
 
 More in [Access Requests](access-requests.md).
 

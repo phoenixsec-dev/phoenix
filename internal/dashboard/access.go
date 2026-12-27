@@ -49,7 +49,8 @@ const historyWindow = 24 * time.Hour
 type pathFact struct {
 	Path           string
 	Missing        bool // no secret at this path
-	Hidden         bool // the agent's ACL has no "list" on it, so it cannot see the name
+	Hidden         bool // this agent cannot see the name: its ACL has no "list" on it
+	HiddenAll      bool // a policy rule hides it from every agent; replaces Hidden
 	AlreadyAllowed bool // the agent's ACL already allows the action
 	RequestOnly    bool // a policy rule makes it request-only: an approved request is the only way an agent reads it
 	SSHLogin       bool // not a secret: approving lets the agent log in to this machine
@@ -76,9 +77,13 @@ func (h *Handler) pathFacts(rq grant.Request, p string) pathFact {
 	}
 	if h.deps.ACL != nil {
 		f.Hidden = h.deps.ACL.Authorize(rq.Agent, p, acl.ActionList) != nil
-		f.AlreadyAllowed = h.deps.ACL.Authorize(rq.Agent, p, acl.Action(rq.Action)) == nil
+		// Being allowed to use a secret says nothing about a look at it.
+		f.AlreadyAllowed = rq.Action == grant.ActionReadValue && h.deps.ACL.Authorize(rq.Agent, p, acl.ActionReadValue) == nil
 	}
-	if _, ok := h.deps.Policy.RequestOnly(p); ok && rq.Action == grant.ActionReadValue {
+	if h.hiddenFromAgents(p) {
+		f.Hidden, f.HiddenAll = false, true
+	}
+	if _, ok := h.deps.Policy.RequestOnly(p); ok {
 		// Standing permission does not read it, so "already allowed" would mislead.
 		f.RequestOnly, f.AlreadyAllowed = true, false
 	}
@@ -215,7 +220,7 @@ var accessErrorText = map[string]string{
 	"SEAL_KEY_EXISTS":         "The agent has a different seal key now, and a request never replaces one. Answer No; an admin can replace the key.",
 	"SEAL_KEY_NOT_SHOWN":      "Something about the key this request brings was not on this page: a new key, or another one that was refused. Reload the page and answer again.",
 	"CREDENTIAL_CHANGED":      "This agent's token was replaced after it asked, so the answer would go to the wrong token. The agent has to ask again.",
-	"ALWAYS_NOT_ALLOWED":      "This request cannot be allowed always, or Always is switched off in Settings.",
+	"ALWAYS_NOT_ALLOWED":      "This request cannot be allowed always (a look at a value is only ever once), or Always is switched off in Settings.",
 	"ACL_WRITE_FAILED":        "The agent's access list could not be saved; nothing changed.",
 	"EMPTY_GRANT":             "Tick at least one path to allow, or answer No.",
 	"WIDENING_NOT_ALLOWED":    "An answer can only remove paths or shorten the time, never add.",

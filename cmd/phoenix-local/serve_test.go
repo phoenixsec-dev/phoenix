@@ -38,7 +38,16 @@ func TestForwardedRequests(t *testing.T) {
 		{"POST", "/v1/resolve", oneRef, true, "", []string{"Content-Type", sealHeader}},
 		{"POST", "/v1/resolve?dry_run=true", oneRef, true, "b3RoZXI=", []string{"Content-Type", sealHeader}},
 		{"POST", "/v1/resolve?dry_run=true", oneRef, false, "", []string{"Content-Type"}},
+		// What a read is for travels in the body and reaches the server as sent.
+		{"POST", "/v1/resolve", `{"all_or_nothing":true,"purpose":"exec","refs":["phoenix://a/b"]}`, false, "", []string{"Content-Type"}},
+		{"POST", "/v1/resolve-look", oneRef, true, "c2VhbA==", []string{"Content-Type", sealHeader}},
+		{"POST", "/v1/access-requests", `{"action":"look","paths":["a"],"reason":"job"}`, false, "", []string{"Content-Type"}},
 		{"GET", "/v1/whoami", "", false, "", nil},
+		{"GET", "/v1/metadata/app/?tag=blue", "", true, "c2VhbA==", []string{sealHeader}},
+		{"POST", "/v1/access-requests", `{"action":"read_value","paths":["a"],"reason":"job"}`, true, "junk", []string{"Content-Type"}},
+		{"GET", "/v1/access-requests/req_" + strings.Repeat("a", 32), "", true, "junk", nil},
+		{"GET", "/v1/grants", "", true, "junk", nil},
+		{"POST", "/v1/grants/gnt_" + strings.Repeat("a", 32) + "/revoke", "", true, "junk", nil},
 		{"GET", "/v1/whoami", "", true, "c2VhbA==", nil},
 	} {
 		r, f := ready(t, "a")
@@ -54,7 +63,7 @@ func TestForwardedRequests(t *testing.T) {
 		}
 		got := reqs[0]
 		want := append([]string{"Accept-Encoding", "Authorization", "User-Agent", "X-Phoenix-Caller"}, c.headers...)
-		if c.body != "" {
+		if c.method == "POST" {
 			want = append(want, "Content-Length")
 		}
 		facts, _ := base64.RawURLEncoding.DecodeString(got.Header.Get("X-Phoenix-Caller"))
@@ -81,12 +90,19 @@ func TestNotForwarded(t *testing.T) {
 	r, f := ready(t, "a")
 	asked := f.total()
 	for _, c := range []string{
-		"POST /v1/session/mint", "GET /v1/agents", "GET /v1/secrets/a", "GET /v1/machine/config", "POST /v1/machine/enroll", "GET /v1/unknown",
+		"POST /v1/session/mint", "POST /v1/session/renew", "POST /v1/agent-tokens/set", "POST /v1/keypair", "POST /v1/agents", "PATCH /v1/agents/a/identity", "DELETE /v1/agents/a",
+		"PUT /v1/secrets/a", "POST /v1/secrets/a", "DELETE /v1/secrets/a", "PATCH /v1/metadata/a", "POST /v1/ssh/sign", "GET /v1/access-requests",
+		"POST /v1/access-requests/req_" + strings.Repeat("a", 32) + "/approve", "POST /v1/access-requests/x/approve-limited", "POST /v1/access-requests/x/deny",
+		"POST /v1/machines", "POST /v1/machines/a/confirm", "DELETE /v1/machines/a", "PUT /v1/machines/a/addresses", "PUT /v1/machines/a/sockets/a", "DELETE /v1/machines/a/sockets/a",
+		"PUT /v1/policy/rules/a", "POST /v1/reload", "GET /v1/agents", "GET /v1/secrets/a", "GET /v1/machine/config", "POST /v1/machine/enroll", "GET /v1/unknown",
 		"POST /v1/agent-tokens/remove", "POST /v1/resolve-approved", "GET /v1/whoami/", "GET /v1/whoami?x=1", "GET //v1/whoami", "POST /v1/resolve?dry_run=false",
 		"POST http://other.example/v1/resolve", "OPTIONS *", "GET /v1/health",
 	} {
 		g := parse(r.raw("a", c+" HTTP/1.1\r\nHost: x\r\n\r\n"))
 		r.want(g, 403, "OPERATION_NOT_AVAILABLE")
+	}
+	for _, body := range []string{`{"action":"ssh_login"}`, `{"action":"write"}`, `{"seal_public_key":"junk"}`} {
+		r.want(r.ask("a", "POST", "/v1/access-requests", body), 403, "OPERATION_NOT_AVAILABLE")
 	}
 	head := r.raw("a", "HEAD /v1/whoami HTTP/1.1\r\nHost: x\r\n\r\n")
 	if !strings.HasPrefix(head, "HTTP/1.1 403 ") || !strings.HasSuffix(head, "\r\n\r\n") {
@@ -318,6 +334,10 @@ func TestServerFailures(t *testing.T) {
 		f.set(func() { f.data = h })
 		g := r.ask("a", "GET", "/v1/whoami", "")
 		r.want(g, 504, "NO_ANSWER")
+		if name == "closes" {
+			r.want(r.ask("a", "POST", "/v1/resolve", oneRef), 504, "ANSWER_LOST")
+			r.want(r.ask("a", "POST", "/v1/access-requests", `{"paths":["app/x"],"reason":"job"}`), 504, "ANSWER_LOST")
+		}
 		if g.header.Get("Content-Length") != fmt.Sprint(len(g.body)) || !json.Valid([]byte(g.body)) {
 			t.Errorf("%s: not one whole answer", name)
 		}

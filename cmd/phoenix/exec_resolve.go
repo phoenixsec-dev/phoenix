@@ -52,7 +52,7 @@ func ownIdentityRequest(method, path string, body []byte, headers map[string]str
 // role happens to be set. The server checks that the approval itself allows
 // each such read; the agent's other access never counts there.
 func resolveForExec(ctx context.Context, refs []string, sealKey *[32]byte) (execResolved, error) {
-	res, err := resolveBatch(ctx, currentRoleSend, refs, sealKey)
+	res, err := resolveBatch(ctx, currentRoleSend, "exec", true, refs, sealKey)
 	if err != nil || len(res.errs) == 0 || ownToken() == "" {
 		return res, err
 	}
@@ -74,12 +74,12 @@ func resolveForExec(ctx context.Context, refs []string, sealKey *[32]byte) (exec
 	}
 	out := execResolved{values: map[string]string{}}
 	if len(rest) > 0 {
-		if out, err = resolveBatch(ctx, currentRoleSend, rest, sealKey); err != nil || len(out.errs) > 0 {
+		if out, err = resolveBatch(ctx, currentRoleSend, "exec", true, rest, sealKey); err != nil || len(out.errs) > 0 {
 			return out, err
 		}
 	}
 	// Last, because it may spend a use.
-	mine, err := resolveBatch(ctx, approvedSend, refused, own)
+	mine, err := resolveBatch(ctx, approvedSend, "exec", true, refused, own)
 	if errors.Is(err, errNoApprovedResolve) {
 		return res, nil // an older server: the role's answer stands
 	}
@@ -123,10 +123,13 @@ func approvedSend(ctx context.Context, body string, headers map[string]string) (
 	return resp, err
 }
 
-// resolveBatch resolves refs in one call, decrypting sealed values.
-func resolveBatch(ctx context.Context, send resolveSender, refs []string, sealKey *[32]byte) (execResolved, error) {
+// resolveBatch resolves refs in one call, decrypting sealed values. purpose
+// tells the server what they are for: where agents use secrets without seeing
+// them, it refuses a read that does not say. With all, one refused ref means none
+// is handed over or spent.
+func resolveBatch(ctx context.Context, send resolveSender, purpose string, all bool, refs []string, sealKey *[32]byte) (execResolved, error) {
 	out := execResolved{values: map[string]string{}}
-	body, _ := json.Marshal(map[string]any{"refs": refs, "all_or_nothing": true})
+	body, _ := json.Marshal(map[string]any{"refs": refs, "all_or_nothing": all, "purpose": purpose})
 	resp, err := send(ctx, string(body), sealHeaders(sealKey))
 	if err != nil {
 		return out, fmt.Errorf("resolve request failed: %w", err)
@@ -152,16 +155,33 @@ func resolveBatch(ctx context.Context, send resolveSender, refs []string, sealKe
 		return out, nil
 	}
 	for ref, raw := range result.SealedValues {
-		if envMap, ok := raw.(map[string]any); ok {
-			if envRef, _ := envMap["ref"].(string); envRef != ref {
-				return out, fmt.Errorf("sealed envelope ref mismatch: map key %q, envelope %q", ref, envRef)
+		val, err := openSealedRef(ref, raw, sealKey)
+		switch {
+		case err == nil:
+			out.values[ref] = val
+		case all:
+			return out, err
+		default: // its own problem: the others may be spent by now
+			if out.errs == nil {
+				out.errs = map[string]string{}
 			}
+			out.errs[ref] = err.Error()
+			delete(out.codes, ref)
 		}
-		val, err := decryptSealedValue(raw, sealKey)
-		if err != nil {
-			return out, fmt.Errorf("decrypting %s: %w", displayRef(ref), err)
-		}
-		out.values[ref] = val
 	}
 	return out, nil
+}
+
+// openSealedRef opens one sealed answer, which must be for ref.
+func openSealedRef(ref string, raw any, sealKey *[32]byte) (string, error) {
+	if envMap, ok := raw.(map[string]any); ok {
+		if envRef, _ := envMap["ref"].(string); envRef != ref {
+			return "", fmt.Errorf("sealed envelope ref mismatch: map key %q, envelope %q", ref, envRef)
+		}
+	}
+	val, err := decryptSealedValue(raw, sealKey)
+	if err != nil {
+		return "", fmt.Errorf("decrypting %s: %w", displayRef(ref), err)
+	}
+	return val, nil
 }

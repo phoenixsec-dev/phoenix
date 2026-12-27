@@ -69,11 +69,16 @@ func fetchSecretInfos(prefix, tag string) ([]secretInfo, error) {
 	return result.Secrets, nil
 }
 
+// noSecretsSeen is the answer to a list that came back empty. It is the same
+// whatever the reason, and says what to do when a secret was expected.
+const noSecretsSeen = "No secrets you can see here. phoenix list without a folder shows all you can see. A secret that is missing may be hidden from you: ask the user for its exact path and use that with phoenix exec, which says so if a person has to allow it"
+
 // formatSecretList renders `phoenix list` output: each path, then its
 // description (and tags) indented underneath, or "(no description)".
 // Paths and descriptions go through listPath so stored text cannot inject
 // lines or terminal escapes.
 func formatSecretList(w io.Writer, infos []secretInfo) {
+	noteIfEmpty(len(infos))
 	for _, si := range infos {
 		fmt.Fprintln(w, listPath(si.Path))
 		desc := "(no description)"
@@ -84,6 +89,14 @@ func formatSecretList(w io.Writer, infos []secretInfo) {
 			desc += "  [" + listPath(strings.Join(si.Tags, ", ")) + "]"
 		}
 		fmt.Fprintln(w, "  "+desc)
+	}
+}
+
+// noteIfEmpty says on stderr what an empty list means, so output meant for a
+// script stays empty.
+func noteIfEmpty(n int) {
+	if n == 0 {
+		fmt.Fprintln(os.Stderr, noSecretsSeen)
 	}
 }
 
@@ -125,7 +138,7 @@ func cmdInfo(args []string) error {
 		return fmt.Errorf("usage: phoenix info <path>   (shows description, tags, username, link, dates; never the value)")
 	}
 	path := args[0]
-	if err := requireAuth(); err != nil {
+	if err := requireAnyAuth(); err != nil {
 		return err
 	}
 

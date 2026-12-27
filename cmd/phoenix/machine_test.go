@@ -73,6 +73,11 @@ func TestMachineCommandsSend(t *testing.T) {
 		{[]string{"addresses", "nas", "any"}, `PUT /v1/machines/nas/addresses {"any":true}`},
 		{[]string{"allow", "nas", "--socket", "app", "--as", "a/b"}, `PUT /v1/machines/nas/sockets/app {"identity":"a/b"}`},
 		{[]string{"disallow", "nas", "--socket", "app"}, `DELETE /v1/machines/nas/sockets/app`},
+		{[]string{"recognize", "nas", "--login", "dev", "--program", "codex", "--folder", "/srv/a", "--folder=/srv/b", "--as", "coder"},
+			`POST /v1/machines/nas/rules {"before":"","folders":["/srv/a","/srv/b"],"identity":"coder","login":"dev","program":"codex","unit":""}`},
+		{[]string{"recognize", "nas", "--login", "1001", "--unit", "backup.service", "--before", "0a0b0c0d", "--as", "nightly"},
+			`POST /v1/machines/nas/rules {"before":"0a0b0c0d","folders":[],"identity":"nightly","login":"1001","program":"","unit":"backup.service"}`},
+		{[]string{"forget", "nas", "--rule", "0a0b0c0d"}, `DELETE /v1/machines/nas/rules/0a0b0c0d`},
 		{[]string{"list"}, `GET /v1/machines`},
 	} {
 		_, _, errOut := runMain(t, append([]string{"machine"}, c.args...)...)
@@ -83,7 +88,7 @@ func TestMachineCommandsSend(t *testing.T) {
 			t.Errorf("%v did not show the warning", c.args)
 		}
 	}
-	for _, bad := range [][]string{{"add"}, {"confirm", "nas", "x"}, {"addresses", "nas"}, {"allow", "nas"}, {"disallow", "nas"}, {"nope"}} {
+	for _, bad := range [][]string{{"add"}, {"confirm", "nas", "x"}, {"addresses", "nas"}, {"allow", "nas"}, {"disallow", "nas"}, {"recognize", "nas", "--as", "x"}, {"recognize", "nas", "--login", "dev"}, {"forget", "nas"}, {"nope"}} {
 		n := len(log.String())
 		if err := cmdMachine(bad); err == nil || len(log.String()) != n {
 			t.Errorf("%v: %v", bad, err)
@@ -120,5 +125,20 @@ func TestMachineRemoveUsesID(t *testing.T) {
 	}
 	if err := cmdMachineRemove([]string{"ghost"}); err == nil || !strings.Contains(err.Error(), "no machine") {
 		t.Errorf("unknown: %v", err)
+	}
+}
+
+// Rules are listed in order, with what one by program is worth.
+func TestMachineListRules(t *testing.T) {
+	identityServer(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"machines":[{"id":"mch_0123456789ab","name":"box","status":"active","rules":[
+			{"id":"0a0b0c0d","login":"dev","program":"codex","folders":["/srv/a","/srv/b"],"identity":"coder","identity_ok":true,"name_tag":true},
+			{"id":"0a0b0c0e","login":"svc","unit":"backup.service","identity":"nightly","identity_ok":false}]}]}`)
+	})
+	_, out, _ := runMain(t, "machine", "list")
+	for _, want := range []string{"Rule:      0a0b0c0d  login dev, program codex, in /srv/a or /srv/b -> coder\n", "0a0b0c0e  login svc, unit backup.service -> nightly   (this identity was removed", "the first that applies counts", nameTagNote} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
 	}
 }

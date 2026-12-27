@@ -347,6 +347,8 @@ func TestEveryEndpointChecksSessionCredential(t *testing.T) {
 		{"GET", "/v1/access-requests", ""},
 		{"GET", "/v1/grants", ""},
 		{"POST", "/v1/ssh/sign", `{}`},
+		{"POST", "/v1/ssh/sign/req_x", `{}`},
+		{"POST", "/v1/ssh/request", `{}`},
 		{"GET", "/v1/ssh/machines", ""},
 		{"POST", "/v1/agents", `{}`},
 		{"DELETE", "/v1/agents/other", ""},
@@ -359,6 +361,8 @@ func TestEveryEndpointChecksSessionCredential(t *testing.T) {
 		{"POST", "/v1/grants/gnt_x/revoke", ""},
 		{"POST", "/v1/access-requests/req_x/approve-limited", `{}`},
 		{"POST", "/v1/resolve-approved", `{"refs":["phoenix://test/a"]}`},
+		{"POST", "/v1/resolve-look", `{"refs":["phoenix://test/a"]}`},
+		{"POST", "/v1/generate/test/made", `{}`},
 		{"PATCH", "/v1/agents/worker/identity", `{}`},
 		{"PATCH", "/v1/metadata/test/a", `{}`},
 		{"POST", "/v1/agent-tokens/remove", `{}`},
@@ -370,6 +374,8 @@ func TestEveryEndpointChecksSessionCredential(t *testing.T) {
 		{"PUT", "/v1/machines/nas/addresses", `{}`},
 		{"PUT", "/v1/machines/nas/sockets/app", `{}`},
 		{"DELETE", "/v1/machines/nas/sockets/app", ""},
+		{"POST", "/v1/machines/nas/rules", `{}`},
+		{"DELETE", "/v1/machines/nas/rules/0a0b0c0d", ""},
 		{"GET", "/v1/agents/worker/permissions", ""},
 		{"POST", "/v1/agents/worker/permissions", `{}`},
 		{"GET", "/v1/policy/rules", ""},
@@ -905,6 +911,8 @@ func TestSlowBodyAfterTokenReplaced(t *testing.T) {
 		{"POST", "/v1/access-requests/req_x/deny", `{}`},
 		{"POST", "/v1/resolve", `{"refs":["phoenix://test/a"]}`},
 		{"POST", "/v1/resolve-approved", `{"refs":["phoenix://test/a"]}`},
+		{"POST", "/v1/resolve-look", `{"refs":["phoenix://test/a"]}`},
+		{"POST", "/v1/generate/test/made", `{}`},
 		{"PATCH", "/v1/agents/admin/identity", `{"who":"someone-else"}`},
 		{"PATCH", "/v1/metadata/test/a", `{"description":"changed"}`},
 	} {
@@ -1084,5 +1092,39 @@ func TestRequestViewIsCheckedAfterBuilding(t *testing.T) {
 	}
 	if code, body := e.do("GET", "/v1/access-requests/"+m.ID, "old-token", ""); code != 401 || strings.Contains(body, "other/b") {
 		t.Errorf("%d %s, want 401", code, failBody(body))
+	}
+}
+
+// TestBoundSessionWrite requires the session's own key even on an ordinary path.
+func TestBoundSessionWrite(t *testing.T) {
+	e := newCredEnv(t)
+	makePublic := func() string {
+		pair, err := crypto.GenerateSealKeyPair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return crypto.EncodeSealKey(&pair.PublicKey)
+	}
+	key := makePublic()
+	code, body := e.do("POST", "/v1/session/mint", "old-token", `{"role":"dev","seal_public_key":"`+key+`"}`)
+	var m struct {
+		Token string `json:"session_token"`
+	}
+	if code != 200 || json.Unmarshal([]byte(body), &m) != nil || m.Token == "" {
+		t.Fatal("session mint failed")
+	}
+	for _, tc := range []struct {
+		header string
+		want   int
+	}{{"", 400}, {makePublic(), 403}, {key, 200}} {
+		req := httptest.NewRequest("PUT", "/v1/secrets/test/b", strings.NewReader(`{"value":"synthetic"}`))
+		req.RemoteAddr = "127.0.0.1:1234"
+		req.Header.Set("Authorization", "Bearer "+m.Token)
+		req.Header.Set("X-Phoenix-Seal-Key", tc.header)
+		w := httptest.NewRecorder()
+		e.srv.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Errorf("write status %d, want %d", w.Code, tc.want)
+		}
 	}
 }

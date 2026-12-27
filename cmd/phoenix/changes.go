@@ -27,6 +27,10 @@ import (
 
 const serverTooOldForChanges = "this server can't change permissions live (it is older than this phoenix); update it, or edit the file and restart it"
 
+// partialRules is shown with rules read without admin on "policy". The server
+// always says so then, whether or not it left any out.
+const partialRules = "There may be rules you are not shown: those that name hidden secrets need admin on \"policy\"."
+
 // changeReply is the server's answer to a change.
 type changeReply struct {
 	Status  string          `json:"status"`
@@ -66,9 +70,9 @@ func ownCall(method, path string, body any) (int, []byte, error) {
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
 		var e struct{ Error string }
 		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
-			return resp.StatusCode, nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, cleanServerText(e.Error))
+			return resp.StatusCode, nil, errors.New(withHint(fmt.Sprintf("HTTP %d: %s", resp.StatusCode, cleanServerText(e.Error)), "  ", statusHint(resp.StatusCode)))
 		}
-		return resp.StatusCode, nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return resp.StatusCode, nil, errors.New(withHint(fmt.Sprintf("HTTP %d", resp.StatusCode), "  ", statusHint(resp.StatusCode)))
 	}
 	return resp.StatusCode, raw, nil
 }
@@ -196,6 +200,8 @@ func cmdPolicyRules(args []string) error {
 	var v struct {
 		Rules map[string]policy.Rule `json:"rules"`
 		File  string                 `json:"file"`
+		// Partial: rules that name hidden secrets are not in it.
+		Partial bool `json:"partial"`
 	}
 	if err := ownJSON("GET", "/v1/policy/rules", nil, &v); err != nil {
 		return err
@@ -210,7 +216,7 @@ func cmdPolicyRules(args []string) error {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	if len(keys) == 0 {
+	if len(keys) == 0 && !v.Partial {
 		fmt.Println("No rules.")
 	}
 	for _, k := range keys {
@@ -223,12 +229,18 @@ func cmdPolicyRules(args []string) error {
 		if r.RequestOnly {
 			fmt.Printf("  request_only: true\n")
 		}
+		if r.Hidden {
+			fmt.Printf("  hidden: true\n")
+		}
+	}
+	if v.Partial {
+		fmt.Println(partialRules)
 	}
 	return nil
 }
 
 // cmdPolicySet: phoenix policy set <path> [--source-ip a,b] [--require-sealed]
-// [--allow-unseal] [--request-only] [--reason R]. It sets the whole rule on
+// [--allow-unseal] [--request-only] [--hidden] [--reason R]. It sets the whole rule on
 // that path.
 func cmdPolicySet(args []string) error {
 	usage := errors.New("usage: " + cmdSpecs["policy set"].usage)
@@ -252,6 +264,8 @@ func cmdPolicySet(args []string) error {
 			rule.AllowUnseal = true
 		case "--request-only":
 			rule.RequestOnly = true
+		case "--hidden":
+			rule.Hidden = true
 		case "--reason", "-r":
 			if i+1 >= len(args) {
 				return usage

@@ -43,8 +43,8 @@ const (
 // sooner. Only a test changes it.
 var socketTry = 60 * time.Second
 
-// noAnswer is the service's own text for an answer that did not arrive, used
-// also when it was the service that fell silent.
+// A lost reply may hide a spent use, a new request or a revocation.
+const answerLost = "The server may have acted. Check phoenix whoami and phoenix grants before trying again."
 const noAnswer = "No answer from the Phoenix server. Nothing was changed. Try again."
 
 // cliError is an error with its own exit status.
@@ -110,7 +110,7 @@ func usesSocket() bool {
 	return err == nil && path != ""
 }
 
-// refuseInSocketMode is for commands that need a token: a socket only reads.
+// refuseInSocketMode is for commands that need a token: a socket cannot administer Phoenix.
 func refuseInSocketMode() error {
 	path, err := authMode()
 	if err != nil || path == "" {
@@ -121,7 +121,7 @@ func refuseInSocketMode() error {
 
 // notAvailable is what a command that needs a token says.
 func notAvailable() error {
-	return &cliError{fmt.Sprintf("`phoenix %s` is not available through the local Phoenix service yet. Use `phoenix exec`, or a token (PHOENIX_TOKEN).", currentCommand), 2}
+	return &cliError{fmt.Sprintf("`phoenix %s` is not available through the local Phoenix service yet. Use a secret with `phoenix exec`; for anything else ask the user or Phoenix operator.", currentCommand), 2}
 }
 
 // socketWait is how long to wait and begin other tries.
@@ -142,15 +142,26 @@ func notAnswering(path, reason string) error {
 	return &cliError{fmt.Sprintf("Phoenix's local service isn't answering on this machine (%s: %s). Nothing was sent.", path, reason), exitNotAnswering}
 }
 
+// notDialed is what to say when the socket could not be connected to. "Operation
+// not permitted" does not come from the socket's owner or its file permissions but
+// from a limit on this very program, so the service is not the thing to look at.
+func notDialed(path string, err error) error {
+	if !errors.Is(err, syscall.EPERM) {
+		return notAnswering(path, dialReason(err))
+	}
+	return &cliError{withHint(fmt.Sprintf("This program is not allowed to open the socket of Phoenix's local service (%s: operation not permitted). Most likely it runs in a sandbox, such as the one a coding agent can put around its commands. Nothing was sent.", path), "  ", sandboxHint), exitNotAnswering}
+}
+
 // serviceCodes are the refusals the local service writes itself.
 var serviceCodes = map[string]bool{"NOT_RECOGNIZED": true, "NOT_SET_UP": true, "OPERATION_NOT_AVAILABLE": true,
-	"REQUEST_REFUSED": true, "BUSY": true, "SERVER_UNREACHABLE": true, "NO_ANSWER": true}
+	"REQUEST_REFUSED": true, "CALLER_UNCLEAR": true, "AGENT_IN_AGENT": true, "RECOGNIZING_OFF": true, "BUSY": true, "SERVER_UNREACHABLE": true, "NO_ANSWER": true}
 
 // sendOverSocket sends one request to the local service, waiting for it and
 // trying again within one budget: a try that begins within it may still take
-// socketTry. Both things it can ask for are reads, so asking twice is safe.
+// socketTry. Only retry an ambiguous result if the call cannot spend a grant or write.
 func sendOverSocket(ctx context.Context, path, method, target string, payload []byte, hasBody bool, headers map[string]string) (*http.Response, error) {
-	if op, ok := localops.Match(method, target); !ok || !op.Forwarded {
+	op, ok := localops.Match(method, target)
+	if !ok || !op.Forwarded {
 		return nil, notAvailable() // whoever asked; nothing is sent
 	}
 	budget, err := socketWait()
@@ -163,6 +174,8 @@ func sendOverSocket(ctx context.Context, path, method, target string, payload []
 		pause := busyPause
 		var dial *net.OpError
 		switch {
+		case op.MayChange(target) && (code == "NO_ANSWER" || code == "ANSWER_LOST"):
+			return nil, &cliError{answerLost, 1}
 		case err == nil && code != "BUSY" && code != "NO_ANSWER":
 			if serviceCodes[code] {
 				return nil, &cliError{cleanServerText(serviceText(resp)), 1}
@@ -172,7 +185,7 @@ func sendOverSocket(ctx context.Context, path, method, target string, payload []
 			err = &cliError{cleanServerText(serviceText(resp)), 1}
 			again++
 		case errors.As(err, &dial) && dial.Op == "dial":
-			err = notAnswering(path, dialReason(err))
+			err = notDialed(path, err)
 			if !errors.Is(dial, syscall.ECONNREFUSED) {
 				return nil, err
 			}
@@ -180,6 +193,9 @@ func sendOverSocket(ctx context.Context, path, method, target string, payload []
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
 		default:
+			if op.MayChange(target) {
+				return nil, &cliError{answerLost, 1}
+			}
 			err = &cliError{noAnswer, 1}
 			again++
 		}
@@ -191,7 +207,8 @@ func sendOverSocket(ctx context.Context, path, method, target string, payload []
 			return nil, err
 		case <-time.After(pause):
 		}
-		if time.Now().After(end) {
+		// The retry timer and the command deadline can fire together.
+		if ctx.Err() != nil || time.Now().After(end) {
 			return nil, err
 		}
 	}
@@ -233,10 +250,15 @@ func askSocketOnce(ctx context.Context, path, method, target string, payload []b
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
+	// Dial before handing this one request to HTTP. Otherwise a deadline
+	// can hide a failed dial, making it unclear whether anything was sent.
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	if err != nil {
+		return nil, "", err
+	}
+	defer conn.Close()
 	tr := &http.Transport{DisableKeepAlives: true, DisableCompression: true,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", path)
-		}}
+		DialContext: func(context.Context, string, string) (net.Conn, error) { return conn, nil }}
 	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -271,9 +293,10 @@ func serviceText(resp *http.Response) string {
 // whoamiOverSocket prints who the server says this socket is.
 func whoamiOverSocket() error {
 	var w struct {
-		Agent     string `json:"agent"`
-		Machine   string `json:"machine"`
-		Socket    string `json:"socket"`
+		Agent   string              `json:"agent"`
+		Pending []accessRequestView `json:"pending_requests"`
+		Grants  []grantView         `json:"grants"`
+		callerOrigin
 		Authority string `json:"authority"`
 		ACL       []struct {
 			Path    string   `json:"path"`
@@ -286,16 +309,34 @@ func whoamiOverSocket() error {
 	// Trimmed before it is cut to length: a name of blanks is none.
 	clean := func(s string) string { return cleanServerText(strings.TrimSpace(cleanTextMax(s, len(s)))) }
 	agent, machine, socket := clean(w.Agent), clean(w.Machine), clean(w.Socket)
-	if agent == "" || machine == "" || socket == "" {
+	rule := clean(w.Rule)
+	if agent == "" || machine == "" || socket == "" && rule == "" {
 		return errors.New("the answer does not say who this is; is that a socket of the local Phoenix service?")
 	}
 	identity := agent
 	if w.Authority != "" {
 		identity += "   (authority " + cleanServerText(w.Authority) + ")"
 	}
-	fmt.Printf("auth:      local service\nmachine:   %s\nsocket:    %s\nidentity:  %s\n", machine, socket, identity)
+	from := "socket:    " + socket
+	if rule != "" {
+		from = "login:     " + cleanServerText(w.login()) + "\nprogram:   " + orDash(w.Program) + "\nfolder:    " + orDash(w.Folder) + "\nrule:      " + rule
+	}
+	fmt.Printf("auth:      local service\nmachine:   %s\n%s\nidentity:  %s\n", machine, from, identity)
+	if w.Program != "" {
+		fmt.Println("           " + nameTagNote)
+	}
 	for _, r := range w.ACL {
 		fmt.Printf("access:    %s  %s\n", cleanPath(r.Path), cleanList(r.Actions, ","))
+	}
+	for _, r := range w.Pending {
+		fmt.Printf("pending:   %s  %s\n", cleanServerText(r.ID), cleanList(r.Paths, ", "))
+	}
+	for _, g := range w.Grants {
+		look := ""
+		if g.Action == "look" {
+			look = "  (to see the value once)"
+		}
+		fmt.Printf("grant:     %s  %s%s\n", cleanServerText(g.ID), cleanList(g.Paths, ", "), look)
 	}
 	return nil
 }

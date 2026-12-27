@@ -215,6 +215,11 @@ func TestCooldown(t *testing.T) {
 	if errors.As(err, &ge); ge.RetryAfter != 7*time.Minute {
 		t.Fatalf("retry-after = %v, want 7m", ge.RetryAfter)
 	}
+	// Nor is asking to see it instead of using it a way around the no.
+	look := bearerIn("courier", "ns/a")
+	look.Action = ActionLook
+	_, _, err = e.s.Create(look)
+	wantCode(t, err, CodeRequestCooldown)
 	// Non-overlapping path and other agents are not blocked.
 	e.create("courier", "ns/c")
 	e.create("echo", "ns/a")

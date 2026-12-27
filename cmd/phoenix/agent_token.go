@@ -13,7 +13,7 @@ import (
 // errAgentCreateUsage is shown when agent create lacks a name or token. -t is left
 // out on purpose: it works, but the token is then in the shell's history and
 // readable by every user in the process list.
-var errAgentCreateUsage = errors.New("usage: phoenix agent create <name> --acl <path:action,action;path:action> [--force]   (asks for the token)\n       phoenix agent create <name> --token-stdin --acl ... < token-file")
+var errAgentCreateUsage = errors.New("usage: phoenix agent create <name> [--acl <path:action,action;path:action> | --acl none] [--force]   (asks for the token)\n       phoenix agent create <name> --token-stdin [--acl ...] < token-file\n       without --acl it sees every secret's name and description and reads no values")
 
 // promptToken asks on the terminal without echo; stdinIsTerminal says whether
 // somebody can answer. Variables so tests can answer.

@@ -59,6 +59,7 @@ type Event struct {
 	// take a newer identity's.
 	ActorWho       string `json:"actor_who,omitempty"`
 	ActorAuthority string `json:"actor_authority,omitempty"`
+	ActorHost      string `json:"actor_host,omitempty"` // only a verified socket caller
 }
 
 // Labels are who an actor is and in what role, as its identity said when it

@@ -141,3 +141,34 @@ func TestCmdAgentCreateTokenSources(t *testing.T) {
 		})
 	}
 }
+
+// Without --acl the server decides what a new agent gets; "none" asks for
+// nothing in so many words. The answer says what the agent can do.
+func TestCmdAgentCreateWithoutACL(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args        []string
+		reply, sent string
+		says        string
+	}{
+		"left out":     {nil, `{"permissions":[{"path":"*","actions":["list"]}]}`, "", "read no values"},
+		"none":         {[]string{"--acl", "none"}, `{"permissions":[]}`, `"permissions":[]`, "sees no names"},
+		"older server": {nil, `{"status":"ok"}`, "", "older than this phoenix"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sent := ""
+			withMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				sent = string(b)
+				w.Write([]byte(tc.reply))
+			}, func() {
+				out, err := run(t, "tok", func() error { return cmdAgentCreate(append([]string{"bot", "--token-stdin"}, tc.args...)) })
+				if err != nil || !strings.Contains(out, tc.says) {
+					t.Errorf("err %v, output %q", err, out)
+				}
+				if strings.Contains(sent, "permissions") != (tc.sent != "") || !strings.Contains(sent, tc.sent) {
+					t.Errorf("wrong permissions sent")
+				}
+			})
+		})
+	}
+}

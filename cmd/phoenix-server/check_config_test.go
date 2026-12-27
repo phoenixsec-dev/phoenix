@@ -42,7 +42,17 @@ func TestRunCheckConfig(t *testing.T) {
 	if err := runCheckConfig(cfgPath); err == nil || !strings.Contains(err.Error(), "acl.json is not there") {
 		t.Fatalf("no ACL file: %v", err)
 	}
+	// The missing access list must not hide other missing data.
+	write(filepath.Join(dir, "audit.log"), `{"action":"machine.add","status":"allowed"}`+"\n")
+	err := runCheckConfig(cfgPath)
+	for _, name := range []string{"acl.json", "store.json", "machines.json"} {
+		if err == nil || !strings.Contains(err.Error(), name+" is not there") {
+			t.Errorf("missing %s not reported: %v", name, err)
+		}
+	}
+	write(filepath.Join(dir, "audit.log"), "")
 	write(filepath.Join(dir, "acl.json"), `{"agents": {}}`)
+	write(filepath.Join(dir, "store.json"), `{"version":1,"secrets":{},"namespaces":{}}`)
 	if err := runCheckConfig(cfgPath); err != nil {
 		t.Fatalf("clean config: %v", err)
 	}
@@ -163,6 +173,7 @@ func TestRunCheckConfigRequestOnlyDeadEnd(t *testing.T) {
 		}
 	}
 	write(filepath.Join(dir, "acl.json"), `{"agents": {}}`)
+	write(filepath.Join(dir, "store.json"), `{"version":1,"secrets":{},"namespaces":{}}`)
 	write(cfgPath, `{"server": {"listen": "127.0.0.1:9090"},
 		"store": {"path": "`+dir+`/store.json", "master_key": "`+dir+`/missing.key"},
 		"auth": {"bearer": {"enabled": true}},

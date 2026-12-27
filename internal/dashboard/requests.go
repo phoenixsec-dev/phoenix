@@ -70,6 +70,7 @@ func (h *Handler) requestRoutes() {
 
 // requestCard is one waiting request with everything needed to answer it.
 type requestCard struct {
+	Origin     grant.Origin
 	ID         string
 	CSRF       string
 	Agent      string
@@ -77,6 +78,7 @@ type requestCard struct {
 	AuthMethod string
 	Question   string // "May courier use infra/b2/app-key?"
 	Machine    string // the machine of an SSH login, else ""
+	Look       bool   // it asks to be shown the value, not only to use it
 	Reason     string
 	Paths      []pathFact
 	AskedAt    time.Time
@@ -100,6 +102,7 @@ type requestCard struct {
 
 // activeRow is one open grant.
 type activeRow struct {
+	Origin    grant.Origin
 	ID        string
 	CSRF      string
 	Agent     string
@@ -157,14 +160,19 @@ func (h *Handler) card(rq grant.Request, csrf string) requestCard {
 	cfg := h.deps.Access.AccessRequestSettings()
 	sshLogin := rq.Action == grant.ActionSSHLogin
 	c := requestCard{
-		ID: rq.ID, CSRF: csrf, Agent: rq.Agent, SourceIP: rq.SourceIP, AuthMethod: rq.AuthMethod,
+		Origin: rq.Origin, ID: rq.ID, CSRF: csrf, Agent: rq.Agent, SourceIP: rq.SourceIP, AuthMethod: rq.AuthMethod,
 		Reason: cleanDisplayText(rq.Reason, maxReasonDisplay), AskedAt: rq.CreatedAt, ExpiresAt: rq.ExpiresAt,
-		AlwaysOK: rq.Action == grant.ActionReadValue && !h.deps.Settings.Off(settings.Always),
+		Look:     rq.Action == grant.ActionLook,
+		AlwaysOK: rq.AuthMethod != grant.AuthSocket && rq.Action == grant.ActionReadValue && !h.deps.Settings.Off(settings.Always),
 	}
 	switch {
 	case sshLogin:
 		c.Machine = strings.TrimPrefix(rq.Paths[0], "ssh/")
 		c.Question = fmt.Sprintf("May %s have a root login on %s?", rq.Agent, c.Machine)
+	case c.Look && len(rq.Paths) == 1:
+		c.Question = fmt.Sprintf("May %s see the value of %s?", rq.Agent, rq.Paths[0])
+	case c.Look:
+		c.Question = fmt.Sprintf("May %s see the values of %d secrets?", rq.Agent, len(rq.Paths))
 	case len(rq.Paths) == 1:
 		c.Question = fmt.Sprintf("May %s use %s?", rq.Agent, rq.Paths[0])
 	default:
@@ -183,9 +191,15 @@ func (h *Handler) card(rq grant.Request, csrf string) requestCard {
 	if h.deps.ACL != nil {
 		k, err := h.deps.ACL.GetAgentSealKey(rq.Agent)
 		sealKeyOK = err == nil && k != ""
-		switch _, err := h.deps.ACL.GetAgent(rq.Agent); {
+		a, err := h.deps.ACL.GetAgent(rq.Agent)
+		if rq.AuthMethod == grant.AuthSocket {
+			sealKeyOK = err == nil && a.SealPublicKey != ""
+		}
+		switch {
 		case err != nil:
 			c.Problems = append(c.Problems, "This agent no longer exists.")
+		case rq.AuthMethod == grant.AuthSocket && !h.deps.Access.RequestTokenCurrent(rq):
+			c.Problems = append(c.Problems, "The socket or rule, or the machine changed. The agent has to ask again.")
 		case !h.deps.Access.RequestTokenCurrent(rq):
 			c.Problems = append(c.Problems, "This agent's token was replaced after it asked. It has to ask again.")
 		}
@@ -206,7 +220,7 @@ func (h *Handler) card(rq grant.Request, csrf string) requestCard {
 	switch {
 	case sshLogin:
 		c.Delivery = "Works from " + rq.SourceIP + " only. Revoking it here also ends logins that are still open."
-	case cfg.RequireSealed:
+	case cfg.RequireSealed && !c.Look:
 		c.Delivery = "Once and timed answers hand the value over sealed, for phoenix exec."
 	}
 	for _, p := range rq.Paths {
@@ -270,7 +284,7 @@ func (h *Handler) requestsView(csrf string) requestsView {
 			continue // replacing the agent's token ended it
 		}
 		v.Active = append(v.Active, activeRow{
-			ID: g.ID, CSRF: csrf, Agent: g.Agent, What: what(g.Action, g.Paths), Uses: usesText(g),
+			Origin: g.Origin, ID: g.ID, CSRF: csrf, Agent: g.Agent, What: what(g.Action, g.Paths), Uses: usesText(g),
 			ExpiresAt: g.ExpiresAt, LastUsed: g.LastUsedAt, By: g.ApprovedBy, Revoked: revoked,
 		})
 	}
@@ -406,8 +420,11 @@ func (h *Handler) alwaysNow(rq grant.Request) (listed, allowed bool) {
 
 // what names what a request or grant is for.
 func what(action string, paths []string) string {
-	if action == grant.ActionSSHLogin {
+	switch action {
+	case grant.ActionSSHLogin:
 		return "root login on " + strings.TrimPrefix(paths[0], "ssh/")
+	case grant.ActionLook:
+		return "a look at " + strings.Join(paths, ", ")
 	}
 	return strings.Join(paths, ", ")
 }
@@ -667,7 +684,7 @@ func (h *Handler) handleAlwaysRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	// Say so when something else goes on allowing it.
 	openGrant := slices.ContainsFunc(h.deps.Grants.ListGrants(agent, false), func(g grant.Grant) bool {
-		return g.Action == grant.ActionReadValue && slices.Contains(g.Paths, path) && g.UsesLeft(path) != 0 &&
+		return g.OpensSecrets() && slices.Contains(g.Paths, path) && g.UsesLeft(path) != 0 &&
 			h.deps.Access.GrantTokenCurrent(g)
 	})
 	switch {

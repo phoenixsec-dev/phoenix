@@ -13,7 +13,7 @@
 //	phoenix export <folder/> --format env
 //	phoenix import <file> --prefix <prefix>
 //	phoenix audit [--last N] [--agent <name>] [--since <RFC3339>] [--who W] [--host H] [--authority A]
-//	phoenix agent create <name> --acl <path:actions,...> [--token-stdin] [--force]
+//	phoenix agent create <name> [--acl <path:actions,...>|none] [--token-stdin] [--force]
 //	phoenix agent set <name> [--who W] [--authority A] [--kind K] [--formerly old1,old2]
 //	phoenix agent show [name]
 //	phoenix agent list
@@ -65,6 +65,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/store"
 	"github.com/phoenixsec/phoenix/internal/transport"
 	"github.com/phoenixsec/phoenix/internal/version"
+	"github.com/phoenixsec/phoenix/phoenix-skill"
 )
 
 var (
@@ -172,7 +173,7 @@ func main() {
 	// PHOENIX_ALLOW_PLAINTEXT=<host> opts out for hosts the operator knows
 	// are only reached over a host-local network (see PlaintextAllowed).
 	switch cmd {
-	case "version", "--version", "-V", "help", "--help", "-h":
+	case "skill", "version", "--version", "-V", "help", "--help", "-h":
 		// No server contact.
 	default:
 		// Commands that need no server do not ask how to reach it.
@@ -236,6 +237,8 @@ func main() {
 		}
 	case "machine":
 		err = cmdMachine(args)
+	case "generate":
+		err = cmdGenerate(args)
 	case "resolve":
 		err = cmdResolve(args)
 	case "openclaw-exec-provider":
@@ -332,6 +335,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "unknown keypair subcommand: %s\n", args[0])
 			os.Exit(1)
 		}
+	case "skill":
+		if len(args) != 0 {
+			usageExit("skill", cmdSpecs["skill"], "takes no arguments")
+		}
+		_, err = fmt.Print(skill.Guide)
 	case "version", "--version", "-V":
 		fmt.Printf("phoenix %s\n", version.Version)
 	case "help", "--help", "-h":
@@ -353,7 +361,7 @@ func main() {
 		os.Exit(own.exit)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		fmt.Fprintln(os.Stderr, "error: "+errorText(err, "  "))
 		os.Exit(1)
 	}
 }
@@ -362,11 +370,14 @@ func usage() {
 	fmt.Println(`phoenix — secrets management CLI
 
 Usage:
+  phoenix skill                               Print this version's agent guide (SKILL.md)
   phoenix get <path>                          Read a secret
-  phoenix set <path> [-d desc] [--username name] [--url link]
+  phoenix set <path> [--new | --overwrite] [-d desc] [--username name] [--url link]
                                               Create/update a secret (hidden prompt)
   phoenix set <path> --multiline              Hidden multi-line paste (PEM keys), end with Ctrl-D
   phoenix set <path> --value-stdin            Read secret value from stdin
+  phoenix generate <path> [--length N] [--chars safe|alnum|symbols|hex] [--overwrite] [-d desc]
+                                              Store a new random secret without showing it
   phoenix delete <path>                       Delete a secret
   phoenix list [folder/] [--tag <tag>]        List secrets in a folder with their descriptions
                                               (folder, folder/ or folder/* all list folder/)
@@ -379,14 +390,18 @@ Usage:
   phoenix import --from 1password --vault <v> --prefix <p> [--item <name>] [--dry-run] [--skip-existing]
   phoenix audit [-n N] [-a agent] [-s time] [--who W] [--host H] [--authority A]
                                               Query audit log
-  phoenix agent create <name> --acl <path:actions;path:actions> [--token-stdin] [--force]
-                                              ACL path globs: ns/* = one level, ns/** = recursive
+  phoenix audit --would-refuse                Identities that read values now and would be refused if
+                                              agents had to use secrets without seeing them
+  phoenix agent create <name> [--acl <path:actions;path:actions>] [--token-stdin] [--force]
+                                              ACL path globs: ns/* = one level, ns/** = recursive.
+                                              Without --acl it sees every secret's name and
+                                              description, never a value; --acl none: nothing
   phoenix agent set <name> [--who W] [--authority A] [--kind K] [--formerly old1,old2]
                                               Describe an identity; its token and sessions carry on
   phoenix agent show [name]                   Show who, authority, kind and former names
   phoenix agent list                          List agents
   phoenix agent delete <name>                 Delete an agent
-  phoenix agent create <name> --no-token --acl ...
+  phoenix agent create <name> --no-token [--acl ...]
                                               An identity for a machine's socket; no token logs in as it
   phoenix agent set-token <name> [--token-stdin]
                                               Give an agent a (new) token; nothing else changes
@@ -400,10 +415,16 @@ Usage:
   phoenix machine allow <name> --socket <s> --as <identity>
   phoenix machine disallow <name> --socket <s>
                                               Say which identity a machine's socket is, or that it is off
+  phoenix machine recognize <name> --login <l> [--program <p>] [--folder <f>]... [--unit <u>] --as <identity>
+  phoenix machine forget <name> --rule <id>   Recognize a coding agent on a machine by its login, and by its
+                                              program, folder or systemd unit, without a token; or stop.
+                                              A program or folder is a name tag, not a wall
   phoenix machine list | remove <name> | addresses <name> <ip>...|any
   phoenix resolve <ref> [ref...]               Resolve phoenix:// references to values
   phoenix openclaw-exec-provider               OpenClaw SecretRef exec provider (stdin/stdout JSON)
   phoenix ssh <machine> [-r "why"] [-- cmd]   Log in to a machine with a human's temporary approval
+  phoenix ssh <machine> --request-only -r "why"  Ask and return the request id
+  phoenix ssh <machine> --request-id <req_id> [-- cmd]  Use just this approval
   phoenix ssh --list                          Machines you can ask to log in to, and your approvals
   phoenix exec --env K=phoenix://n/s -- cmd   Run command with resolved secrets as env
   phoenix exec --timeout 5s --env ...         Fail if resolution exceeds duration
@@ -415,7 +436,7 @@ Usage:
   phoenix verify <file> [--dry-run]           Check phoenix:// refs in file are resolvable
   phoenix status                              Show server health, secrets, agents, policy (status:list)
   phoenix policy rules                        The rules for secrets in force on the server
-  phoenix policy set <path> [--source-ip ip,cidr] [--require-sealed] [--allow-unseal] [--request-only]
+  phoenix policy set <path> [--source-ip ip,cidr] [--require-sealed] [--allow-unseal] [--request-only] [--hidden]
   phoenix policy add-source-ip <path> <ip>    Let one more address read; keeps the rest of the rule
   phoenix policy remove <path>                Change a rule live (no restart); at once or waits for a person
   phoenix changes [-n N]                      Permission and rule changes: waiting and applied
@@ -431,8 +452,9 @@ Usage:
   phoenix sessions list [--role R] [--agent A]  List active sessions
   phoenix sessions info <session-id>            Show session details
   phoenix sessions revoke <session-id>          Revoke a session
-  phoenix request <path>... --reason "..." [--ttl 30m] [--wait]
-                                              Ask a human for temporary use of exact secrets
+  phoenix request <path>... --reason "..." [--look] [--ttl 30m] [--wait]
+                                              Ask a human for temporary use of exact secrets;
+                                              --look: to see their values once (get, resolve, export)
   phoenix request status <req_id>              Show a request's state and what to do next
   phoenix whoami                               Show identity, ACL rules, grants, pending requests
   phoenix pending                              List access requests waiting for a human (approver)
@@ -492,7 +514,7 @@ func requireAuth() error {
 		return nil
 	}
 
-	return fmt.Errorf("no auth configured: set PHOENIX_TOKEN (and optionally PHOENIX_ROLE)")
+	return errors.New(withHint("no auth configured: set PHOENIX_TOKEN (and optionally PHOENIX_ROLE)", "  ", noLoginHint))
 }
 
 func apiRequest(method, path string, body io.Reader) (*http.Response, error) {
@@ -542,7 +564,7 @@ func apiRequestCtx(ctx context.Context, method, path string, body io.Reader, hea
 
 	newTok, mintErr := remintSession(ctx, role, tok)
 	if mintErr != nil {
-		fmt.Fprintf(os.Stderr, "warning: role session %s got %s and a new one could not be minted: %v\n", role, code, mintErr)
+		fmt.Fprintf(os.Stderr, "warning: role session %s got %s and a new one could not be minted: %s\n", role, code, errorText(mintErr, "  "))
 		return resp, nil
 	}
 	resp.Body.Close()
@@ -597,14 +619,17 @@ func canRemintSession(tok string) bool {
 // peekDenialCode reads the denial code from a response body and gives back a
 // response whose body can still be read in full by the caller.
 func peekDenialCode(resp *http.Response) (string, *http.Response) {
+	d, resp := peekDenial(resp)
+	return d.Code, resp
+}
+
+// peekDenial is peekDenialCode for the whole denial.
+func peekDenial(resp *http.Response) (serverDenial, *http.Response) {
 	data, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(data))
-	var d struct {
-		Code string `json:"code"`
-	}
-	json.Unmarshal(data, &d)
-	return d.Code, resp
+	d, _ := parseServerDenial(data)
+	return d, resp
 }
 
 func cmdGet(args []string) error {
@@ -624,9 +649,18 @@ func cmdGet(args []string) error {
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { resp.Body.Close() }()
 
 	if resp.StatusCode != 200 {
+		var d serverDenial
+		if d, resp = peekDenial(resp); mayHaveLook(d.Code, d.lookInfo) {
+			if value, ok, err := approvedLook(args[0]); err != nil {
+				return err
+			} else if ok {
+				fmt.Print(value)
+				return nil
+			}
+		}
 		return handleErrorForPath(resp, args[0])
 	}
 
@@ -681,6 +715,20 @@ func maskedPreview(v string) string {
 	return fmt.Sprintf("%d chars, sha256 %x…", len(r), sum[:4])
 }
 
+// writeRequest presents the same public key as a read. MCP may already
+// have loaded its configured key, or a recent approval may have registered one.
+func writeRequest(method, path string, body io.Reader) (*http.Response, error) {
+	key := mcpSealPrivKey
+	if key == nil {
+		var err error
+		key, err = loadSealKeyForRequest()
+		if err != nil {
+			return nil, fmt.Errorf("loading seal key: %w", err)
+		}
+	}
+	return apiRequestWithHeaders(method, path, body, sealHeaders(key))
+}
+
 func cmdSet(args []string) error {
 	if err := requireAuth(); err != nil {
 		return err
@@ -689,7 +737,7 @@ func cmdSet(args []string) error {
 	var path, value, desc string
 	var tags []string
 	var login loginOptions
-	var valueStdin, multiline bool
+	var valueStdin, multiline, newOnly, overwrite bool
 
 	i := 0
 	if i < len(args) && !isOption("set", args[i]) {
@@ -699,6 +747,10 @@ func cmdSet(args []string) error {
 
 	for i < len(args) {
 		switch args[i] {
+		case "--new":
+			newOnly = true
+		case "--overwrite":
+			overwrite = true
 		case "--value-stdin":
 			valueStdin = true
 		case "--multiline":
@@ -722,6 +774,9 @@ func cmdSet(args []string) error {
 		i++
 	}
 
+	if newOnly && overwrite {
+		return errors.New("choose either --new or --overwrite")
+	}
 	if multiline && valueStdin {
 		return fmt.Errorf("--multiline is an interactive prompt; it cannot be combined with --value-stdin")
 	}
@@ -737,7 +792,7 @@ func cmdSet(args []string) error {
 		}
 	}
 
-	setUsage := fmt.Errorf("usage: phoenix set <path> [-d description] [--tags t1,t2] [--username name] [--url link]   (hidden prompt)\n       phoenix set <path> --multiline [-d description]   (hidden, ends with Ctrl-D)\n       phoenix set <path> --value-stdin [-d description] [--tags t1,t2]")
+	setUsage := fmt.Errorf("usage: phoenix set <path> [--new | --overwrite] [-d description] [--tags t1,t2] [--username name] [--url link]   (hidden prompt)\n       phoenix set <path> --multiline [-d description]   (hidden, ends with Ctrl-D)\n       phoenix set <path> --value-stdin [-d description] [--tags t1,t2]")
 	if path == "" {
 		return setUsage
 	}
@@ -764,17 +819,23 @@ func cmdSet(args []string) error {
 		"description": desc,
 		"tags":        tags,
 	}
+	method := http.MethodPut
+	if newOnly {
+		method = http.MethodPost
+	} else if overwrite {
+		body["overwrite"] = true
+	}
 	login.addTo(body)
 	bodyBytes, _ := json.Marshal(body)
 
-	resp, err := apiRequest("PUT", "/v1/secrets/"+escapeName(path), strings.NewReader(string(bodyBytes)))
+	resp, err := writeRequest(method, "/v1/secrets/"+escapeName(path), strings.NewReader(string(bodyBytes)))
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		return handleError(resp)
+		return handleWriteError(resp)
 	}
 
 	fmt.Printf("ok: %s\n", path)
@@ -803,14 +864,14 @@ func cmdDelete(args []string) error {
 		return fmt.Errorf("usage: phoenix delete <path>")
 	}
 
-	resp, err := apiRequest("DELETE", "/v1/secrets/"+escapeName(args[0]), nil)
+	resp, err := writeRequest("DELETE", "/v1/secrets/"+escapeName(args[0]), nil)
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		return handleError(resp)
+		return handleWriteError(resp)
 	}
 
 	fmt.Printf("deleted: %s\n", args[0])
@@ -851,15 +912,16 @@ func cmdList(args []string) error {
 		return err
 	}
 
-	if err := requireAuth(); err != nil {
+	if err := requireAnyAuth(); err != nil {
 		return err
 	}
 
-	if namesOnly && tag == "" {
+	if namesOnly && tag == "" && !usesSocket() {
 		paths, err := fetchListPaths(prefix)
 		if err != nil {
 			return err
 		}
+		noteIfEmpty(len(paths))
 		for _, p := range paths {
 			fmt.Println(p)
 		}
@@ -867,7 +929,7 @@ func cmdList(args []string) error {
 	}
 
 	infos, err := fetchSecretInfos(prefix, tag)
-	if err == errNoMetadataRoute && tag == "" {
+	if err == errNoMetadataRoute && tag == "" && !usesSocket() {
 		// Older server: still list the names rather than fail.
 		fmt.Fprintln(os.Stderr, "note: "+err.Error()+"; showing names only")
 		namesOnly = true
@@ -882,6 +944,7 @@ func cmdList(args []string) error {
 		return err
 	}
 	if namesOnly {
+		noteIfEmpty(len(infos))
 		for _, si := range infos {
 			fmt.Println(si.Path)
 		}
@@ -985,23 +1048,38 @@ func cmdExport(args []string) error {
 		names[name] = path
 	}
 
-	for _, path := range listResult.Paths {
-		resp, err := apiRequestWithHeaders("GET", "/v1/secrets/"+escapeName(path), nil, sealHeaders(sealPrivKey))
-		if err != nil {
-			return fmt.Errorf("request failed for %q: %w", path, err)
-		}
-		if resp.StatusCode != 200 {
-			err := handleError(resp)
-			resp.Body.Close()
-			return fmt.Errorf("exporting %q: %w", path, err)
-		}
-		value, err := readSecretValue(resp.Body, path, sealPrivKey)
-		resp.Body.Close()
-		if err != nil {
-			return fmt.Errorf("exporting %q: %w", path, err)
+	// Printed as it is read: a read can spend an approval, so its value must not
+	// be held back for something that may fail later.
+	var looks map[string]string // by reference, once something was refused
+	for i, path := range listResult.Paths {
+		value, shown := looks["phoenix://"+path]
+		if !shown {
+			resp, err := apiRequestWithHeaders("GET", "/v1/secrets/"+escapeName(path), nil, sealHeaders(sealPrivKey))
+			if err != nil {
+				return fmt.Errorf("request failed for %q: %w", path, err)
+			}
+			d, resp := peekDenial(resp)
+			switch {
+			case resp.StatusCode == 200:
+				if value, err = readSecretValue(resp.Body, path, sealPrivKey); err != nil {
+					return fmt.Errorf("exporting %q: %w", path, err)
+				}
+			case looks == nil && (d.Code == "USE_OR_ASK" || mayHaveLook(d.Code, d.lookInfo)):
+				later, err := refusedLater(listResult.Paths[i+1:], sealPrivKey)
+				if err != nil {
+					return err
+				}
+				if looks, err = approvedExport(append([]string{path}, later...), d.Code, handleErrorForPath(resp, path)); err != nil {
+					return err
+				}
+				value = looks["phoenix://"+path]
+			default:
+				return fmt.Errorf("exporting %q: %w", path, handleErrorForPath(resp, path))
+			}
 		}
 
 		envName := exportName(path)
+		var err error
 		switch format {
 		case "env":
 			_, err = fmt.Printf("%s=%s\n", envName, value)
@@ -1060,6 +1138,9 @@ func readSecretValue(body io.Reader, path string, sealKey *[32]byte) (string, er
 	}
 	return *secret.Value, nil
 }
+
+// Finish the batch, but let scripts distinguish refused replacements from success.
+var errImportConflict = errors.New("existing secrets were kept. To replace one deliberately, use phoenix set <path> --overwrite")
 
 func cmdImport(args []string) error {
 	if err := requireAuth(); err != nil {
@@ -1132,6 +1213,7 @@ func importEnvFile(filePath, prefix string) error {
 	}
 	defer f.Close()
 
+	var conflict error
 	scanner := bufio.NewScanner(f)
 	count := 0
 	for scanner.Scan() {
@@ -1157,7 +1239,7 @@ func importEnvFile(filePath, prefix string) error {
 			"description": fmt.Sprintf("Imported from %s", filePath),
 		})
 
-		resp, err := apiRequest("PUT", "/v1/secrets/"+escapeName(secretPath), strings.NewReader(string(body)))
+		resp, err := writeRequest("PUT", "/v1/secrets/"+escapeName(secretPath), strings.NewReader(string(body)))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "warning: failed to import %s: %v\n", key, err)
 			continue
@@ -1167,14 +1249,20 @@ func importEnvFile(filePath, prefix string) error {
 		if resp.StatusCode == 200 {
 			fmt.Printf("imported: %s → %s\n", key, secretPath)
 			count++
+		} else if resp.StatusCode == http.StatusConflict {
+			fmt.Fprintf(os.Stderr, "already exists: %s (kept)\n", cleanPath(secretPath))
+			conflict = errImportConflict
 		} else {
 			fmt.Fprintf(os.Stderr, "warning: failed to import %s (HTTP %d)\n", key, resp.StatusCode)
 		}
 	}
 
 	fmt.Printf("\nimported %d secrets\n", count)
-	return nil
+	return conflict
 }
+
+// maxAuditEntries is the most the server returns for one query.
+const maxAuditEntries = 10000
 
 func cmdAudit(args []string) error {
 	if err := requireAuth(); err != nil {
@@ -1200,6 +1288,8 @@ func cmdAudit(args []string) error {
 			if i < len(args) {
 				params.Set("since", args[i])
 			}
+		case "--would-refuse":
+			params.Set("would_refuse", "true")
 		case "--who", "--host", "--authority":
 			if i+1 < len(args) {
 				params.Set(strings.TrimPrefix(args[i], "--"), args[i+1])
@@ -1237,12 +1327,32 @@ func cmdAudit(args []string) error {
 		} `json:"entries"`
 		Truncated       bool `json:"truncated"`
 		IdentityFilters bool `json:"identity_filters"`
+		WouldRefuse     bool `json:"would_refuse_filter"`
 	}
 	json.NewDecoder(resp.Body).Decode(&result)
 	if !result.IdentityFilters && (params.Has("who") || params.Has("host") || params.Has("authority")) {
 		return errors.New(serverTooOldForIdentity) // it ignored the filter
 	}
 
+	if params.Has("would_refuse") {
+		if !result.WouldRefuse {
+			return errors.New("this server is too old to say who would be refused; update phoenix-server")
+		}
+		readers := map[string]*wouldRefuse{}
+		for _, e := range result.Entries {
+			w := readers[e.Agent]
+			if w == nil {
+				w = &wouldRefuse{}
+				readers[e.Agent] = w
+			}
+			w.reads, w.lastTime, w.lastPath = w.reads+1, e.Timestamp, e.Path // oldest first
+		}
+		printWouldRefuse(os.Stdout, readers)
+		if len(result.Entries) >= maxAuditEntries {
+			fmt.Fprintf(os.Stderr, "note: only the newest %d of these reads were counted, so an identity that reads rarely may be missing; label the ones above first and run this again later, or look at one with -a <agent>\n", len(result.Entries))
+		}
+		result.Entries = nil
+	}
 	for _, e := range result.Entries {
 		status := e.Status
 		if e.Reason != "" {
@@ -1298,7 +1408,7 @@ func cmdAgentCreate(args []string) error {
 	}
 
 	var name, agentToken, aclStr string
-	var force, noToken, tokenStdin, tokenGiven bool
+	var force, noToken, tokenStdin, tokenGiven, aclGiven bool
 	labels := map[string]any{}
 	i := 0
 	if i < len(args) && !isOption("agent create", args[i]) {
@@ -1317,7 +1427,7 @@ func cmdAgentCreate(args []string) error {
 		case "--acl":
 			i++
 			if i < len(args) {
-				aclStr = args[i]
+				aclStr, aclGiven = args[i], true
 			}
 		case "--force":
 			force = true
@@ -1350,6 +1460,11 @@ func cmdAgentCreate(args []string) error {
 		return errAgentCreateUsage
 	}
 
+	// "none" is no rules at all, on purpose. Leaving --acl out leaves the
+	// choice to the server: names and descriptions, no values.
+	if strings.TrimSpace(aclStr) == "none" {
+		aclStr = ""
+	}
 	permissions, err := parseACLSpec(aclStr, false)
 	if err != nil {
 		return err
@@ -1368,6 +1483,9 @@ func cmdAgentCreate(args []string) error {
 		"name":        name,
 		"token":       agentToken,
 		"permissions": permissions,
+	}
+	if !aclGiven {
+		delete(reqBody, "permissions")
 	}
 	if noToken {
 		delete(reqBody, "token")
@@ -1392,7 +1510,8 @@ func cmdAgentCreate(args []string) error {
 	}
 
 	var created struct {
-		Identity *identityView `json:"identity"`
+		Identity    *identityView    `json:"identity"`
+		Permissions []acl.Permission `json:"permissions"` // nil from an older server
 	}
 	json.NewDecoder(resp.Body).Decode(&created)
 
@@ -1401,10 +1520,26 @@ func cmdAgentCreate(args []string) error {
 	} else {
 		fmt.Printf("agent created: %s\n", name)
 	}
+	if len(permissions) == 0 {
+		fmt.Println("  " + startingAccess(name, aclGiven, created.Permissions))
+	}
 	if len(labels) > 0 && created.Identity == nil {
 		return fmt.Errorf("the agent was saved, but not its %s: %s", strings.Join(slices.Sorted(maps.Keys(labels)), ", "), serverTooOldForIdentity)
 	}
 	return nil
+}
+
+// startingAccess says what an agent made without rules can do. got is what the
+// server says it has now: nil when it is too old to say.
+func startingAccess(name string, aclGiven bool, got []acl.Permission) string {
+	add := fmt.Sprintf("phoenix agent permissions %s add \"*:list\"", shellQuote(name))
+	switch {
+	case acl.SamePermissions(got, acl.NewAgentPermissions()):
+		return "It can see every secret's name and description, and read no values. For an agent that sees nothing: --acl none"
+	case got == nil && !aclGiven:
+		return "This server is older than this phoenix, so the agent starts with no access. To let it see names and descriptions: " + add
+	}
+	return "It has no access: it sees no names and reads nothing. To let it see names and descriptions: " + add
 }
 
 func cmdAgentList() error {
@@ -1557,7 +1692,7 @@ func cmdOpenClawExecProvider(args []string) error {
 		return fmt.Errorf("loading seal key: %w", err)
 	}
 
-	body, _ := json.Marshal(map[string]interface{}{"refs": refs})
+	body, _ := json.Marshal(map[string]interface{}{"refs": refs, "purpose": "openclaw"})
 	resp, err := apiRequestWithHeaders("POST", "/v1/resolve", strings.NewReader(string(body)), sealHeaders(sealPrivKey))
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
@@ -1706,6 +1841,11 @@ func cmdResolve(args []string) error {
 		errCodes = result.ErrorCodes
 	}
 
+	if values == nil {
+		values = map[string]string{}
+	}
+	addApprovedLooks(refs, values, errs, errCodes)
+
 	// Single ref: output raw value for piping
 	if len(refs) == 1 {
 		if errMsg, ok := errs[refs[0]]; ok {
@@ -1830,7 +1970,7 @@ func cmdExec(args []string) error {
 	// Look for the command first: a typo in it must not cost a one-time use.
 	binary, err := exec.LookPath(cmdArgs[0])
 	if err != nil {
-		return fmt.Errorf("command not found: %s", cmdArgs[0])
+		return fmt.Errorf("command not found: %s (a line for the shell goes in single quotes: -- sh -c '...')", cmdArgs[0])
 	}
 	resolved, err := resolveForExec(ctx, refs, sealPrivKey)
 	if err != nil {
@@ -1842,8 +1982,12 @@ func cmdExec(args []string) error {
 	if len(resolveErrors) > 0 {
 		sealed := false
 		for ref, errMsg := range resolveErrors {
+			if d := resolveErrorCodes[ref]; d.Code == "SEALED_REQUIRED" {
+				sealed = true
+				d.NextStep = "ask_user" // this is phoenix exec: missingKeyHint says what is wrong
+				resolveErrorCodes[ref] = d
+			}
 			fmt.Fprintf(os.Stderr, "error resolving %s: %s\n", displayRef(ref), formatRefError(ref, errMsg, resolveErrorCodes))
-			sealed = sealed || resolveErrorCodes[ref].Code == "SEALED_REQUIRED"
 		}
 		if sealed {
 			if hint := missingKeyHint(ctx); hint != "" {
@@ -2186,6 +2330,7 @@ func cmdPolicyShow(args []string) error {
 		return usage
 	}
 	var pe *policy.Engine
+	partial := false
 	if file != "" {
 		data, err := os.ReadFile(file)
 		if err != nil {
@@ -2203,11 +2348,13 @@ func cmdPolicyShow(args []string) error {
 			return err
 		}
 		var v struct {
-			Rules map[string]policy.Rule `json:"rules"`
+			Rules   map[string]policy.Rule `json:"rules"`
+			Partial bool                   `json:"partial"`
 		}
 		if err := ownJSON("GET", "/v1/policy/rules", nil, &v); err != nil {
 			return err
 		}
+		partial = v.Partial
 		data, err := json.Marshal(map[string]any{"attestation": v.Rules})
 		if err != nil {
 			return err
@@ -2218,7 +2365,15 @@ func cmdPolicyShow(args []string) error {
 	}
 	rule, pattern := pe.RuleFor(path)
 	roPattern, ro := pe.RequestOnly(path)
-	if rule == nil && !ro {
+	hidPattern, hid := pe.Hidden(path)
+	if partial {
+		defer fmt.Println(partialRules)
+	}
+	if rule == nil && !ro && !hid && partial {
+		fmt.Printf("No rule you are shown matches %s.\n", cleanPath(path))
+		return nil
+	}
+	if rule == nil && !ro && !hid {
 		fmt.Printf("No rule matches %s: no address or sealing limit applies to it.\n", cleanPath(path))
 		return nil
 	}
@@ -2232,6 +2387,9 @@ func cmdPolicyShow(args []string) error {
 	// Any matching rule makes it request-only, not only the one above.
 	if ro {
 		fmt.Printf("Request-only (rule %s): agents read it only through a request a person approves (phoenix request).\n", cleanPath(roPattern))
+	}
+	if hid {
+		fmt.Printf("Hidden (rule %s): left out of what agents can list; people see it on the dashboard.\n", cleanPath(hidPattern))
 	}
 	return nil
 }
@@ -2299,6 +2457,9 @@ func cmdPolicyTest(args []string) error {
 	// Said first: it holds whatever the address and sealing checks say.
 	if roPattern, ro := pe.RequestOnly(path); ro {
 		fmt.Printf("Request-only (rule %s): only an approved request reads it, whatever the agent's permissions.\n", roPattern)
+	}
+	if hidPattern, hid := pe.Hidden(path); hid {
+		fmt.Printf("Hidden (rule %s): agents do not see it in lists; this does not limit reading it.\n", hidPattern)
 	}
 	if rule == nil {
 		fmt.Printf("No address or sealing check applies to %q.\n", path)
@@ -2486,9 +2647,9 @@ func mintSessionViaAPI(ctx context.Context, role, sealPubKeyB64 string) (string,
 		if d, ok := parseServerDenial(respBody); ok {
 			return "", time.Time{}, fmt.Errorf("session mint: %s", formatDenial(d, "  "))
 		} else if d.Error != "" {
-			return "", time.Time{}, fmt.Errorf("session mint: %s", cleanServerText(d.Error))
+			return "", time.Time{}, errors.New(withHint("session mint: "+cleanServerText(d.Error), "  ", statusHint(resp.StatusCode)))
 		}
-		return "", time.Time{}, fmt.Errorf("session mint: HTTP %d", resp.StatusCode)
+		return "", time.Time{}, errors.New(withHint(fmt.Sprintf("session mint: HTTP %d", resp.StatusCode), "  ", statusHint(resp.StatusCode)))
 	}
 
 	var result struct {
@@ -2523,7 +2684,7 @@ func autoMintSession() error {
 
 	// Need bootstrap auth to mint
 	if os.Getenv("PHOENIX_TOKEN") == "" {
-		return fmt.Errorf("PHOENIX_ROLE=%s set but no bootstrap auth available (set PHOENIX_TOKEN)", role)
+		return errors.New(withHint(fmt.Sprintf("PHOENIX_ROLE=%s set but no bootstrap auth available (set PHOENIX_TOKEN)", role), "  ", noLoginHint))
 	}
 	_, err := mintAndCacheSession(context.Background(), role)
 	return err
@@ -2595,7 +2756,7 @@ func renewSessionViaAPI() (string, time.Time, error) {
 		if d, ok := parseServerDenial(respBody); ok {
 			return "", time.Time{}, fmt.Errorf("session renew: %s", formatDenial(d, "  "))
 		}
-		return "", time.Time{}, fmt.Errorf("session renew: HTTP %d", resp.StatusCode)
+		return "", time.Time{}, errors.New(withHint(fmt.Sprintf("session renew: HTTP %d", resp.StatusCode), "  ", statusHint(resp.StatusCode)))
 	}
 
 	var result struct {
@@ -2635,7 +2796,7 @@ func renewSessionIfNeeded() {
 
 	newToken, newExpiry, err := renewSessionViaAPI()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: session renewal failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "warning: session renewal failed: %s\n", errorText(err, "  "))
 		return
 	}
 
@@ -2731,7 +2892,7 @@ func cmdEmergencyGet(args []string) error {
 		return fmt.Errorf("creating key provider: %w", err)
 	}
 
-	s, err := store.NewWithProvider(storePath, provider)
+	s, err := store.NewExisting(storePath, provider)
 	if err != nil {
 		return fmt.Errorf("opening store: %w", err)
 	}
@@ -2781,9 +2942,21 @@ func handleErrorForPath(resp *http.Response, path string) error {
 		return fmt.Errorf("HTTP %d %s", resp.StatusCode, formatDenialForPath(structured, "  ", path))
 	}
 	if structured.Error != "" {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, cleanServerText(structured.Error))
+		return errors.New(withHint(fmt.Sprintf("HTTP %d: %s", resp.StatusCode, cleanServerText(structured.Error)), "  ", statusHint(resp.StatusCode)))
 	}
-	return fmt.Errorf("HTTP %d", resp.StatusCode)
+	return errors.New(withHint(fmt.Sprintf("HTTP %d", resp.StatusCode), "  ", statusHint(resp.StatusCode)))
+}
+
+// handleWriteError is handleError for a write. A path that is only served sealed
+// can refuse one, and phoenix exec, the usual hint for that, writes nothing.
+func handleWriteError(resp *http.Response) error {
+	body, _ := io.ReadAll(resp.Body)
+	if d, ok := parseServerDenial(body); ok && d.Code == "SEALED_REQUIRED" {
+		d.NextStep = "ask_user"
+		return fmt.Errorf("HTTP %d %s", resp.StatusCode, formatDenial(d, "  "))
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return handleError(resp)
 }
 
 func cmdSessionList(args []string) error {

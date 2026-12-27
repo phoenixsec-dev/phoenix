@@ -26,6 +26,7 @@ import (
 	"github.com/phoenixsec/phoenix/internal/grant"
 	"github.com/phoenixsec/phoenix/internal/machine"
 	"github.com/phoenixsec/phoenix/internal/policy"
+	"github.com/phoenixsec/phoenix/internal/recognize"
 	"github.com/phoenixsec/phoenix/internal/session"
 	"github.com/phoenixsec/phoenix/internal/settings"
 	"github.com/phoenixsec/phoenix/internal/store"
@@ -152,6 +153,8 @@ type Deps struct {
 	// Machines says which identities without a token are used through a machine's
 	// socket; nil = none.
 	Machines *machine.Store
+	// CallerRules say the same of identities used by a rule; nil = none.
+	CallerRules *recognize.Store
 	// Notify pings the owner when a value is shown or copied; nil = nobody is.
 	Notify       RevealNotifier
 	Push         *webpush.Service
@@ -244,6 +247,7 @@ func New(cfg config.DashboardConfig, deps Deps) (*Handler, error) {
 		"join":      strings.Join,
 		"upper":     strings.ToUpper,
 		"hasPrefix": strings.HasPrefix,
+		"caller":    callerText,
 	}
 
 	pageTemplates := []string{

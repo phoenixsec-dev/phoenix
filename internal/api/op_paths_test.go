@@ -210,6 +210,41 @@ func TestOPPathGrant(t *testing.T) {
 	}
 }
 
+// A look at a 1Password field is approved, costs nothing when the vault fails,
+// and is shown once. An unseal check that was slow asks the setting again.
+func TestOPPathLook(t *testing.T) {
+	e, _ := opEnv(t)
+	e.srv.SetUseWithoutSeeing(true)
+	const refs = `{"refs":["phoenix://infra/key"]}`
+	rq := expect(t, e.do("POST", "/v1/access-requests", courierTok, `{"paths":["infra/key"],"action":"look","reason":"why"}`), 201, "")
+	gid := e.approve(t, rq["id"].(string), "")
+	for mode, code := range map[string]string{"down": CodeInternalError, "collision": CodeNotFound} {
+		t.Setenv("TEST_VAULT", mode)
+		m := expect(t, e.resolve("-look", refs), 200, "")
+		if len(handedOut(m)) != 0 || m["error_codes"].(map[string]any)["phoenix://infra/key"].(map[string]any)["code"] != code || e.left(t, gid, "infra/key") != 1 {
+			t.Fatalf("a failed look for %s", mode)
+		}
+	}
+	t.Setenv("TEST_VAULT", "up")
+	for _, want := range []int{1, 0} {
+		if m := expect(t, e.resolve("-look", refs), 200, ""); len(handedOut(m)) != want {
+			t.Fatalf("%d values, want %d", len(handedOut(m)), want)
+		}
+	}
+
+	// dev/api-key has allow_unseal, and courier may read it.
+	const check = "/v1/policy/check?path=dev/api-key&check=allow_unseal"
+	seal := "X-Phoenix-Seal-Key: " + e.sealPub
+	e.srv.SetUseWithoutSeeing(false)
+	if m := expect(t, e.do("GET", check, courierTok, "", seal), 200, ""); m["allowed"] != true {
+		t.Fatal("unsealing is refused while it is off")
+	}
+	e.srv.backend = flipBackend{e.srv.backend, func() { e.srv.SetUseWithoutSeeing(true) }}
+	if m := expect(t, e.do("GET", check, courierTok, "", seal), 200, ""); m["allowed"] != false {
+		t.Fatal("switched on during the listing, it may still unseal")
+	}
+}
+
 // File-backed paths remain literal, including mixed case and more than two segments.
 func TestOPPathFileParity(t *testing.T) {
 	e := newGrantEnv(t)
@@ -217,5 +252,51 @@ func TestOPPathFileParity(t *testing.T) {
 	seedSecret(t, e.srv, adminTok, path, "1")
 	if e.openSealed(t, e.sealedGet(path, courierTok)) != "1" {
 		t.Fatal("file path changed")
+	}
+}
+
+// A hidden 1Password item that can't be fetched answers like a missing one,
+// and so does one hidden field of an item that agents otherwise see.
+func TestOPHiddenFailsLikeMissing(t *testing.T) {
+	e, _ := opEnv(t)
+	for _, c := range []struct {
+		pattern, hidden, missing string
+		routes                   []string
+	}{
+		{"dev/*", "dev", "nil", []string{"/v1/metadata/%s/private", "/v1/metadata/%s/", "/v1/secrets/%s/", "/v1/metadata/%s/sub/x", "/v1/metadata/%s/sub/", "/v1/secrets/%s/sub/"}},
+		{"dev/private", "private", "nil", []string{"/v1/metadata/dev/%s"}},
+	} {
+		pe, err := policy.Load([]byte(`{"attestation":{"` + c.pattern + `":{"hidden":true}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.srv.SetPolicy(pe)
+		for _, vault := range []string{"up", "dev-down", "down"} {
+			t.Setenv("TEST_VAULT", vault)
+			for _, route := range c.routes {
+				at := func(name string) (int, string) {
+					w := e.do("GET", strings.Replace(route, "%s", name, 1), adminTok, "")
+					return w.Code, w.Body.String()
+				}
+				c1, b1 := at(c.hidden)
+				c2, b2 := at(c.missing)
+				if c1 != c2 || b1 != b2 {
+					t.Errorf("%s, vault %s: hidden %d %s, missing %d %s", route, vault, c1, failBody(b1), c2, failBody(b2))
+				}
+			}
+		}
+	}
+
+	// Nor does it break the lists of everything else.
+	pe, err := policy.Load([]byte(`{"attestation":{"dev/**":{"hidden":true}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.SetPolicy(pe)
+	t.Setenv("TEST_VAULT", "dev-down")
+	for _, route := range []string{"/v1/secrets/", "/v1/metadata/", "/v1/metadata/?tag=x"} {
+		if w := e.do("GET", route, adminTok, ""); w.Code != 200 || strings.Contains(w.Body.String(), "dev/") {
+			t.Errorf("%s with a hidden item down: %d %s", route, w.Code, failBody(w.Body.String()))
+		}
 	}
 }
