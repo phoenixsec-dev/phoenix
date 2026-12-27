@@ -19,6 +19,7 @@ if docker version >/dev/null 2>&1; then
   chmod 0755 "$RUN_DIR" "$RUN_DIR/local.test"
   # SYS_PTRACE is for the looking part. Without Docker's own profiles an ordinary
   # login in there can make the private mount namespaces that two attacks need.
+  # Ubuntu 23.10 and later also need sysctl kernel.apparmor_restrict_unprivileged_userns=0.
   out="$(docker run --rm --network none --cap-add SYS_PTRACE --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
     -e PHOENIX_E2E_ALLOW_ROOT=1 -v "$RUN_DIR/local.test:/local.test:ro" "$IMAGE" /local.test -test.v -test.run '^TestRecognizeAsRoot$' 2>&1)" ||
     { printf '%s\n' "$out" >&2; die "the attacks in a container"; }

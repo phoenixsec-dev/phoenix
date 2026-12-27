@@ -92,6 +92,11 @@ jobs:
         with:
           go-version: "1.25"
 
+      # Ubuntu keeps ordinary logins from making private mount namespaces. Two attacks
+      # in scenario 36 need one, or they never start and prove nothing.
+      - name: Let scenario 36 make private namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: End-to-end scenarios
         run: ./tests/e2e/run-all.sh --skip 09,12,26,31 --no-skips
 
@@ -113,6 +118,11 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: "1.25"
+
+      # Ubuntu keeps ordinary logins from making private mount namespaces. Two attacks
+      # in scenario 36 need one, or they never start and prove nothing.
+      - name: Let scenario 36 make private namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Installs, as root
         run: |
